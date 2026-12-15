@@ -18,6 +18,7 @@ class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QPushButton;
 class QScrollArea;
 class QSlider;
 class QStackedWidget;
@@ -40,6 +41,7 @@ public:
 
 protected:
   void closeEvent(QCloseEvent* e) override;
+  void resizeEvent(QResizeEvent* e) override;
   bool eventFilter(QObject* o, QEvent* e) override;
 
 private:
@@ -128,6 +130,19 @@ private:
   QWidget* chipsHost = nullptr;
   QHBoxLayout* chipsLay = nullptr;
   QScrollArea* chipsScroll = nullptr;
+  QScrollArea* ribbonScroll = nullptr;
+  QScrollArea* jointScroll = nullptr;
+  // narrow screens (laptops 1366 px and smaller): shorter labels in the header
+  // 0 = full labels, 1 = short labels, 2 = workspace buttons as icons only
+  void setCompact(int level);
+  int compact = 0;
+  int headerNeed[3] = {0, 0, 0};  // header width each level needed, measured when it was in use
+  QWidget* headerW = nullptr;
+  void fitHeader();
+  QLabel* brandLbl = nullptr;
+  QPushButton* impBtn = nullptr;
+  QPushButton* expBtn = nullptr;
+  QLabel* navHint = nullptr;
   QLabel* toastLabel = nullptr;
   QToolButton* undoBtn = nullptr;
   QToolButton* redoBtn = nullptr;

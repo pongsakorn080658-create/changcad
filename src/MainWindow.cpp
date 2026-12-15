@@ -243,8 +243,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   QVBoxLayout* v = new QVBoxLayout(root);
   v->setContentsMargins(0, 0, 0, 0);
   v->setSpacing(0);
-  v->addWidget(buildHeader());
-  v->addWidget(buildRibbon());
+  headerW = buildHeader();
+  // the header picks short labels when the window is narrow, so it must not hold the window wide
+  headerW->setMinimumWidth(760);
+  v->addWidget(headerW);
+  // the ribbon scrolls sideways (mouse wheel) when the window is narrower than all its tools
+  ribbonScroll = new QScrollArea;
+  ribbonScroll->setObjectName("ribbonScroll");
+  ribbonScroll->setFrameShape(QFrame::NoFrame);
+  ribbonScroll->setWidgetResizable(true);
+  ribbonScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  ribbonScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  ribbonScroll->setWidget(buildRibbon());
+  ribbonScroll->setFixedHeight(ribbonStack->sizeHint().height());
+  ribbonScroll->viewport()->installEventFilter(this);
+  v->addWidget(ribbonScroll);
   QSplitter* sp = new QSplitter(Qt::Horizontal);
   sp->setHandleWidth(1);
   sp->addWidget(buildLeft());
@@ -369,6 +382,7 @@ QWidget* MainWindow::buildHeader() {
   QLabel* brand = new QLabel("ช่างแคด");
   brand->setObjectName("brand");
   l->addWidget(brand);
+  brandLbl = brand;
 
   undoBtn = new QToolButton;
   undoBtn->setObjectName("flat");
@@ -401,6 +415,7 @@ QWidget* MainWindow::buildHeader() {
     b->setCheckable(true);
     b->setCursor(Qt::PointingHandCursor);
     b->setProperty("ws", QString(w.id));
+    b->setToolTip(QString::fromUtf8(w.name));
     wsGroup->addButton(b);
     pl->addWidget(b);
     QString id = w.id;
@@ -442,8 +457,11 @@ QWidget* MainWindow::buildHeader() {
   imp->setObjectName("import");
   imp->setCursor(Qt::PointingHandCursor);
   connect(imp, &QPushButton::clicked, this, [this] { importFile(); });
+  imp->setToolTip("นำเข้า DXF / STEP / IGES / STL (Ctrl+I)");
   l->addWidget(imp);
+  impBtn = imp;
   QPushButton* exb = new QPushButton("ส่งออกไฟล์ 3D");
+  expBtn = exb;
   exb->setObjectName("export");
   exb->setCursor(Qt::PointingHandCursor);
   exb->setMenu(ex);
@@ -709,6 +727,9 @@ QWidget* MainWindow::buildCenter() {
   bl->addStretch(1);
   QLabel* nav = new QLabel("เมาส์ขวา = หมุน · ปุ่มกลาง = เลื่อน · ล้อ = ซูม");
   nav->setObjectName("muted");
+  nav->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  nav->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  navHint = nav;
   bl->addWidget(nav);
   l->addWidget(bar);
 
@@ -961,6 +982,8 @@ QWidget* MainWindow::buildPlayBar() {
   sc->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   sc->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   sc->setFixedHeight(44);
+  sc->viewport()->installEventFilter(this);
+  jointScroll = sc;
   QWidget* host = new QWidget;
   host->setObjectName("chips");
   jointLay = new QHBoxLayout(host);
@@ -1339,9 +1362,12 @@ void MainWindow::onEditLast(const QString& text) {
 }
 
 bool MainWindow::eventFilter(QObject* o, QEvent* e) {
-  if (chipsScroll && o == chipsScroll->viewport() && e->type() == QEvent::Wheel) {
+  QScrollArea* side = nullptr;
+  for (QScrollArea* a : {chipsScroll, ribbonScroll, jointScroll})
+    if (a && o == a->viewport()) side = a;
+  if (side && e->type() == QEvent::Wheel) {
     QWheelEvent* w = static_cast<QWheelEvent*>(e);
-    QScrollBar* sb = chipsScroll->horizontalScrollBar();
+    QScrollBar* sb = side->horizontalScrollBar();
     sb->setValue(sb->value() - (w->angleDelta().y() + w->angleDelta().x()));
     return true;
   }
@@ -2360,4 +2386,35 @@ void MainWindow::showAssembly(double seconds, double explode, bool play) {
   if (playTime) playTime->setText(QString::number(seconds, 'f', 1) + " วิ");
   explodeSlider->setValue(int(std::lround(explode * 100)));
   if (play) setPlaying(true);
+}
+
+// ---------------------------------------------------------------- narrow screens
+void MainWindow::resizeEvent(QResizeEvent* e) {
+  QMainWindow::resizeEvent(e);
+  fitHeader();
+}
+
+void MainWindow::fitHeader() {
+  if (!headerW) return;
+  for (int guard = 0; guard < 3; ++guard) {
+    int need = headerW->layout()->minimumSize().width();
+    headerNeed[compact] = need;
+    if (need > width() && compact < 2) setCompact(compact + 1);
+    else if (compact > 0 && headerNeed[compact - 1] > 0 && width() >= headerNeed[compact - 1]) setCompact(compact - 1);
+    else break;
+  }
+}
+
+void MainWindow::setCompact(int level) {
+  if (level == compact || !impBtn) return;
+  compact = level;
+  const bool shortText = level >= 1, iconsOnly = level >= 2;
+  for (QAbstractButton* b : wsGroup->buttons())
+    static_cast<QToolButton*>(b)->setToolButtonStyle(iconsOnly ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+  brandLbl->setVisible(!shortText);
+  stageBtn[0]->setText(shortText ? "ออกแบบ" : "ออกแบบชิ้นงาน");
+  stageBtn[1]->setText(shortText ? "ประกอบ" : "ประกอบ && เล่นการทำงาน");
+  impBtn->setText(shortText ? "นำเข้า" : "นำเข้า DXF / STEP / STL");
+  expBtn->setText(shortText ? "ส่งออก 3D" : "ส่งออกไฟล์ 3D");
+  headerW->layout()->invalidate();
 }
