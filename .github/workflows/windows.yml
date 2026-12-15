@@ -90,6 +90,30 @@ jobs:
           if (Test-Path "$out\selftest.log") { Get-Content "$out\selftest.log" }
           if ($p.ExitCode -ne 0) { throw "self test failed (exit code $($p.ExitCode))" }
 
+      - name: Window test (opens the program and saves a screenshot)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # the build machine has no graphics card: borrow Qt's software OpenGL (Mesa) for this test only
+          New-Item -ItemType Directory -Force guitest | Out-Null
+          Copy-Item -Recurse dist\* guitest\
+          $sw = Join-Path $env:QT_ROOT_DIR 'bin\opengl32sw.dll'
+          if (Test-Path $sw) { Copy-Item $sw guitest\opengl32.dll } else { Write-Host "no opengl32sw.dll in Qt" }
+          $shot = Join-Path $PWD 'screenshots\windows-mech.png'
+          New-Item -ItemType Directory -Force screenshots | Out-Null
+          $p = Start-Process -FilePath guitest\changcad.exe -ArgumentList '--demo', 'mech', '--size', '1400x860', '--shot', "`"$shot`"" -PassThru
+          if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw "the program did not finish" }
+          Write-Host "exit code $($p.ExitCode)"
+          if (-not (Test-Path $shot)) { throw "no screenshot" }
+
+      - name: Upload screenshot
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-screenshot
+          path: screenshots/*
+          if-no-files-found: ignore
+
       - name: Installer
         shell: pwsh
         run: |

@@ -23,6 +23,8 @@ while ($queue.Count -gt 0) {
   foreach ($dll in $deps) {
     $key = $dll.ToLowerInvariant()
     if ($seen.ContainsKey($key)) { continue }
+    # Windows API sets and the universal C runtime come with Windows 10/11
+    if ($key.StartsWith('api-ms-win-') -or $key.StartsWith('ext-ms-') -or $key -eq 'ucrtbase.dll') { $seen[$key] = $true; continue }
     $seen[$key] = $true
     foreach ($dir in $SearchDirs) {
       $src = Join-Path $dir $dll
