@@ -11,7 +11,9 @@
 namespace FileIO {
 
 // Export the visible bodies. fmt: step | iges | stl | obj | glb | brep
-bool exportModel(const Model& m, const QString& path, const QString& fmt, const QVector<int>& bodyIds, QString* err);
+// assembled: put each part where it sits in the assembly instead of where it was modelled.
+bool exportModel(const Model& m, const QString& path, const QString& fmt, const QVector<int>& bodyIds, QString* err,
+                 bool assembled = false);
 
 // Import a solid from STEP / IGES / STL / BREP.
 bool importShape(const QString& path, TopoDS_Shape& out, QString* err);

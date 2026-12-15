@@ -44,7 +44,9 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Pln.hxx>
+#include <TopLoc_Location.hxx>
 
 #include <sstream>
 
@@ -447,6 +449,7 @@ int Model::addBody(const QString& name, const QString& mat) {
 void Model::clear() {
   feats.clear();
   bodies.clear();
+  joints.clear();
   nextId = 1;
   stopAt = -1;
   shape.clear();
@@ -454,6 +457,107 @@ void Model::clear() {
   sketchEdges.clear();
   usedSketch.clear();
   bodyOwner.clear();
+}
+
+// ---------------------------------------------------------------- assembly
+Joint* Model::joint(int id) {
+  for (Joint& j : joints)
+    if (j.id == id) return &j;
+  return nullptr;
+}
+Joint* Model::jointOf(int bodyId) {
+  for (Joint& j : joints)
+    if (j.body == bodyId) return &j;
+  return nullptr;
+}
+const Joint* Model::jointOf(int bodyId) const {
+  for (const Joint& j : joints)
+    if (j.body == bodyId) return &j;
+  return nullptr;
+}
+
+double Model::jointValue(const Joint& j, double t, int depth) const {
+  if (depth > 16 || j.type == Joint::Fixed) return 0;
+  if (j.follow) {
+    for (const Joint& f : joints)
+      if (f.id == j.follow && f.id != j.id) return j.ratio * jointValue(f, t, depth + 1);
+  }
+  if (!j.drive) return 0;
+  if (j.type == Joint::Revolute) return j.speed * 2 * M_PI / 60.0 * t;
+  // sliding: smooth back and forth over the stroke at the given average speed
+  double s = std::max(1e-6, std::abs(j.stroke));
+  double period = 2 * s / std::max(1e-6, std::abs(j.speed));
+  return (j.stroke >= 0 ? 1 : -1) * s * 0.5 * (1 - std::cos(2 * M_PI * t / period));
+}
+
+gp_Trsf Model::motion(int bodyId, double t, int depth) const {
+  const Joint* j = jointOf(bodyId);
+  if (!j || depth > 16) return gp_Trsf();
+  gp_Trsf base;
+  if (j->base && j->base != bodyId) base = motion(j->base, t, depth + 1);
+  gp_Trsf own;
+  double v = jointValue(*j, t);
+  if (j->type == Joint::Revolute) own.SetRotation(gp_Ax1(j->o, j->d), v);
+  else if (j->type == Joint::Slider) own.SetTranslation(gp_Vec(j->d) * v);
+  return base * own;
+}
+
+gp_Trsf Model::placed(int bodyId, double t) const {
+  for (const Body& b : bodies)
+    if (b.id == bodyId) return motion(bodyId, t) * b.place;
+  return gp_Trsf();
+}
+
+bool Model::dependsOn(int bodyId, int ancestor) const {
+  int cur = bodyId;
+  for (int guard = 0; guard < 64; ++guard) {
+    const Joint* j = jointOf(cur);
+    if (!j || !j->base) return false;
+    if (j->base == ancestor) return true;
+    cur = j->base;
+  }
+  return false;
+}
+
+void Model::moveBody(int bodyId, const gp_Trsf& delta) {
+  for (Body& b : bodies) {
+    if (b.id != bodyId && !dependsOn(b.id, bodyId)) continue;
+    b.place = delta * b.place;
+    if (Joint* j = jointOf(b.id)) {
+      j->o.Transform(delta);
+      j->d.Transform(delta);
+    }
+  }
+}
+
+void Model::pruneJoints() {
+  QSet<int> ids;
+  for (const Body& b : bodies) ids.insert(b.id);
+  QVector<Joint> keep;
+  for (Joint j : joints) {
+    if (!ids.contains(j.body)) continue;
+    if (j.base && !ids.contains(j.base)) j.base = 0;
+    keep.push_back(j);
+  }
+  QSet<int> jids;
+  for (const Joint& j : keep) jids.insert(j.id);
+  for (Joint& j : keep)
+    if (j.follow && !jids.contains(j.follow)) j.follow = 0;
+  joints = keep;
+}
+
+int Model::gearTeeth(int bodyId, double* module) const {
+  for (const Feature& f : feats)
+    if (f.type == FT::Gear && f.body == bodyId && !f.off) {
+      if (module) *module = f.m;
+      return f.z;
+    }
+  return 0;
+}
+
+TopoDS_Shape Model::placedShape(int bodyId) const {
+  if (!shape.contains(bodyId)) return TopoDS_Shape();
+  return shape[bodyId].Moved(TopLoc_Location(placed(bodyId, 0)));
 }
 
 void Model::rebuild() {
@@ -773,9 +877,33 @@ QJsonObject Model::toJson() const {
     j["name"] = b.name;
     j["mat"] = b.mat;
     j["visible"] = b.visible;
+    if (b.place.Form() != gp_Identity) {
+      QJsonArray m;
+      for (int r = 1; r <= 3; ++r)
+        for (int c = 1; c <= 4; ++c) m.append(b.place.Value(r, c));
+      j["place"] = m;
+    }
     bs.append(j);
   }
   o["bodies"] = bs;
+  QJsonArray js;
+  for (const Joint& jt : joints) {
+    QJsonObject j;
+    j["id"] = jt.id;
+    j["type"] = jt.type == Joint::Revolute ? "revolute" : jt.type == Joint::Slider ? "slider" : "fixed";
+    j["body"] = jt.body;
+    j["base"] = jt.base;
+    j["axis"] = arr({jt.o.X(), jt.o.Y(), jt.o.Z(), jt.d.X(), jt.d.Y(), jt.d.Z()});
+    j["drive"] = jt.drive;
+    j["speed"] = jt.speed;
+    j["stroke"] = jt.stroke;
+    if (jt.follow) {
+      j["follow"] = jt.follow;
+      j["ratio"] = jt.ratio;
+    }
+    js.append(j);
+  }
+  if (!js.isEmpty()) o["joints"] = js;
   QJsonArray fs;
   for (const Feature& f : feats) {
     QJsonObject j;
@@ -876,7 +1004,38 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     b.name = j["name"].toString();
     b.mat = j["mat"].toString();
     b.visible = j["visible"].toBool(true);
+    QJsonArray m = j["place"].toArray();
+    if (m.size() == 12) {
+      double v[12];
+      for (int i = 0; i < 12; ++i) v[i] = m[i].toDouble();
+      try {
+        b.place.SetValues(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+      } catch (...) {
+        b.place = gp_Trsf();
+      }
+    }
     bodies.push_back(b);
+  }
+  for (const QJsonValue& v : o["joints"].toArray()) {
+    QJsonObject j = v.toObject();
+    Joint jt;
+    jt.id = j["id"].toInt();
+    QString t = j["type"].toString();
+    jt.type = t == "slider" ? Joint::Slider : t == "fixed" ? Joint::Fixed : Joint::Revolute;
+    jt.body = j["body"].toInt();
+    jt.base = j["base"].toInt();
+    QJsonArray a = j["axis"].toArray();
+    if (a.size() == 6) {
+      jt.o = gp_Pnt(a[0].toDouble(), a[1].toDouble(), a[2].toDouble());
+      gp_Vec d(a[3].toDouble(), a[4].toDouble(), a[5].toDouble());
+      if (d.Magnitude() > 1e-9) jt.d = gp_Dir(d);
+    }
+    jt.drive = j["drive"].toBool(true);
+    jt.speed = j["speed"].toDouble(30);
+    jt.stroke = j["stroke"].toDouble(50);
+    jt.follow = j["follow"].toInt(0);
+    jt.ratio = j["ratio"].toDouble(-1);
+    if (jt.id && jt.body) joints.push_back(jt);
   }
   for (const QJsonValue& v : o["features"].toArray()) {
     QJsonObject j = v.toObject();

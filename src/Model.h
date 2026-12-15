@@ -11,6 +11,7 @@
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
@@ -88,12 +89,30 @@ struct Body {
   QString name;
   QString mat;
   bool visible = true;
+  gp_Trsf place;                    // where the part sits in the assembly (identity = where it was modelled)
+};
+
+// Assembly: how a part is connected to the ground or to another part, and how it moves.
+struct Joint {
+  enum T { Revolute = 0, Slider = 1, Fixed = 2 };
+  int id = 0;
+  int type = Revolute;
+  int body = 0;                     // the part that moves (one joint per part)
+  int base = 0;                     // 0 = the ground, else the part it rides on
+  gp_Pnt o;                         // axis point, assembly coordinates, at rest
+  gp_Dir d{0, 0, 1};                // axis direction
+  bool drive = true;                // has a motor
+  double speed = 30;                // rpm (turning) or average mm/s (sliding)
+  double stroke = 50;               // sliding travel, back and forth (mm)
+  int follow = 0;                   // joint it is geared to (gears in mesh, rack and pinion)
+  double ratio = -1;                // value = ratio x the followed joint's value
 };
 
 class Model {
 public:
   QVector<Feature> feats;
   QVector<Body> bodies;
+  QVector<Joint> joints;
   int nextId = 1;
   QString ws = "mech";
   int stopAt = -1;                  // rollback marker: rebuild features [0, stopAt)
@@ -112,6 +131,19 @@ public:
   int indexOf(int fid) const;
   int addBody(const QString& name, const QString& mat);
   void clear();
+
+  // assembly
+  Joint* joint(int id);
+  Joint* jointOf(int bodyId);                       // the joint that moves this part, if any
+  const Joint* jointOf(int bodyId) const;
+  double jointValue(const Joint& j, double t, int depth = 0) const;  // radians or mm at time t (s)
+  gp_Trsf motion(int bodyId, double t, int depth = 0) const;         // movement on top of the placement
+  gp_Trsf placed(int bodyId, double t) const;                         // full transform at time t
+  bool dependsOn(int bodyId, int ancestor) const;                     // rides (directly or not) on ancestor
+  void moveBody(int bodyId, const gp_Trsf& delta);                    // move a part and what rides on it
+  void pruneJoints();                                                 // drop joints of deleted parts
+  int gearTeeth(int bodyId, double* module = nullptr) const;          // 0 if the part is not a gear
+  TopoDS_Shape placedShape(int bodyId) const;
 
   void rebuild();
   QJsonObject toJson() const;

@@ -62,13 +62,13 @@ static std::string nativePath(const QString& p) { return p.toUtf8().toStdString(
 
 static Quantity_Color qcol(const QColor& c) { return Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB); }
 
-bool exportModel(const Model& m, const QString& path, const QString& fmt, const QVector<int>& ids, QString* err) {
+bool exportModel(const Model& m, const QString& path, const QString& fmt, const QVector<int>& ids, QString* err, bool assembled) {
   QVector<QPair<const Body*, TopoDS_Shape>> items;
   for (const Body& b : m.bodies) {
     if (!ids.isEmpty() && !ids.contains(b.id)) continue;
     if (ids.isEmpty() && !b.visible) continue;
     if (!m.shape.contains(b.id) || m.shape[b.id].IsNull()) continue;
-    items.push_back({&b, m.shape[b.id]});
+    items.push_back({&b, assembled ? m.placedShape(b.id) : m.shape[b.id]});
   }
   if (items.isEmpty()) {
     if (err) *err = "ยังไม่มีชิ้นงานให้ส่งออก";

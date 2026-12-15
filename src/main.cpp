@@ -209,6 +209,56 @@ static int selftest(const QString& outDir) {
   m.rebuild();
   check(m.feats.last().err.isEmpty(), "shell " + m.feats.last().err);
 
+  // assembly: two gears in mesh, a sliding part and a part fixed on top of it
+  Feature gear2;
+  gear2.type = FT::Gear;
+  gear2.id = m.newId();
+  gear2.z = 10;
+  gear2.pl.o = gp_Pnt(100 + 2.0 * (20 + 10) / 2, 0, 0);
+  gear2.body = m.addBody("pinion", "steel");
+  m.feats.push_back(gear2);
+  m.rebuild();
+  check(m.gearTeeth(gear.body) == 20 && m.gearTeeth(gear2.body) == 10, "gear teeth lookup");
+  Joint j1;
+  j1.id = m.newId();
+  j1.body = gear.body;
+  j1.o = gp_Pnt(100, 0, 0);
+  j1.speed = 60;
+  m.joints.push_back(j1);
+  Joint j2;
+  j2.id = m.newId();
+  j2.body = gear2.body;
+  j2.o = gear2.pl.o;
+  j2.drive = false;
+  j2.follow = j1.id;
+  j2.ratio = -20.0 / 10.0;
+  m.joints.push_back(j2);
+  Joint js;
+  js.id = m.newId();
+  js.type = Joint::Slider;
+  js.body = brick.body;
+  js.d = gp_Dir(1, 0, 0);
+  js.speed = 40;
+  js.stroke = 20;
+  m.joints.push_back(js);
+  Joint jf;
+  jf.id = m.newId();
+  jf.type = Joint::Fixed;
+  jf.body = ex.body;
+  jf.base = brick.body;
+  m.joints.push_back(jf);
+  check(std::abs(m.jointValue(m.joints[0], 0.5) - M_PI) < 1e-9, "motor 60 rpm turns half a turn in 0.5 s");
+  check(std::abs(m.jointValue(m.joints[1], 0.5) + 2 * M_PI) < 1e-9, "pinion follows at -2x");
+  gp_Pnt tip = gp_Pnt(130, 0, 0).Transformed(m.placed(gear.body, 0.5));
+  check(tip.Distance(gp_Pnt(70, 0, 0)) < 1e-6, "gear rotates about its own axis");
+  check(std::abs(m.jointValue(m.joints[2], 0.5) - 20) < 1e-6, "slider reaches its full stroke after half a cycle");
+  gp_Pnt onBox = gp_Pnt(0, 0, 0).Transformed(m.placed(ex.body, 0.5));
+  check(onBox.Distance(gp_Pnt(20, 0, 0)) < 1e-6, "fixed part rides on the slider");
+  gp_Trsf up;
+  up.SetTranslation(gp_Vec(0, 0, 5));
+  m.moveBody(brick.body, up);
+  check(m.placedShape(ex.body).Location().Transformation().TranslationPart().Z() > 4.99, "moving a part moves what is fixed to it");
+
   // save / load round trip keeps the result
   QByteArray json = QJsonDocument(m.toJson()).toJson();
   Model m2;
@@ -220,6 +270,9 @@ static int selftest(const QString& outDir) {
   GProp_GProps g1;
   BRepGProp::VolumeProperties(m.shape[ex.body], g1);
   check(std::abs(g1.Mass() - g2.Mass()) < 1e-6, "round trip volume");
+  check(m2.joints.size() == 4 && std::abs(m2.jointValue(m2.joints[1], 0.5) + 2 * M_PI) < 1e-9 &&
+            gp_Pnt(0, 0, 0).Transformed(m2.placed(ex.body, 0)).Distance(gp_Pnt(0, 0, 5)) < 1e-6,
+        "round trip joints and placement");
 
   QDir().mkpath(outDir);
   for (QString f : {"step", "iges", "stl", "obj", "glb", "brep"}) {
