@@ -1,0 +1,116 @@
+// ChangCAD - main window: workspaces, ribbon, part tree, viewport, properties, materials, timeline.
+#pragma once
+
+#include <QMainWindow>
+#include <QMap>
+
+#include "Model.h"
+#include "Viewer.h"
+
+class QButtonGroup;
+class QComboBox;
+class QFormLayout;
+class QFrame;
+class QHBoxLayout;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QScrollArea;
+class QTabWidget;
+class QToolButton;
+class QTreeWidget;
+class QVBoxLayout;
+
+class MainWindow : public QMainWindow {
+  Q_OBJECT
+public:
+  explicit MainWindow(QWidget* parent = nullptr);
+  bool openFile(const QString& path);
+  void loadDemo(const QString& which);
+  Viewer* viewer() const { return view; }
+  Model& doc() { return model; }
+
+protected:
+  void closeEvent(QCloseEvent* e) override;
+  bool eventFilter(QObject* o, QEvent* e) override;
+
+private:
+  // building the UI
+  QWidget* buildHeader();
+  QWidget* buildRibbon();
+  QWidget* buildLeft();
+  QWidget* buildCenter();
+  QWidget* buildRight();
+  QWidget* buildTimeline();
+  void rebuildWorkspaceGroup();
+  QToolButton* toolButton(const QString& icon, const QString& label, Tool t, const QString& key = QString());
+
+  // document
+  void pushUndo();
+  void undo();
+  void redo();
+  void rebuild(bool keepCamera = true);
+  void setWorkspace(const QString& ws, bool fromDoc = false);
+  bool maybeSave();
+  bool save(bool as);
+  void newDoc();
+  void open();
+  void importFile();
+  void exportFile(const QString& fmt, bool selectedOnly = false);
+  void saveImage();
+  void setTitle();
+  QString defaultMat() const;
+  QString bodyName(FT t);
+
+  // handlers
+  void onCommit(Feature f);
+  void onAppendShape(int sketchId, SkShape s);
+  void onEditLast(const QString& text);
+  void selectBody(int id);
+  void selectFeature(int id);
+  void deleteFeature(int id);
+  void paintBody(int id, const QString& mat);
+  void setTool(Tool t);
+
+  // panels
+  void fillTree();
+  void fillTimeline();
+  void fillProps();
+  void fillMaterials();
+  void toast(const QString& s, bool error = false);
+
+  Model model;
+  Viewer* view = nullptr;
+  QString filePath;
+  bool dirty = false;
+  QVector<QByteArray> undoStack, redoStack;
+  int selFeature = 0;
+  int selBody = 0;
+  QString curMat;
+
+  QButtonGroup* wsGroup = nullptr;
+  QButtonGroup* toolGroup = nullptr;
+  QMap<Tool, QToolButton*> toolBtns;
+  QFrame* wsFrame = nullptr;
+  QHBoxLayout* wsTools = nullptr;
+  QLabel* wsLabel = nullptr;
+  QTreeWidget* tree = nullptr;
+  QLabel* treeSub = nullptr;
+  QLabel* hintTitle = nullptr;
+  QLabel* hintText = nullptr;
+  QLabel* statusText = nullptr;
+  QLineEdit* valueEdit = nullptr;
+  QTabWidget* tabs = nullptr;
+  QWidget* propsHost = nullptr;
+  QVBoxLayout* propsLay = nullptr;
+  QComboBox* matCat = nullptr;
+  QLineEdit* matSearch = nullptr;
+  QListWidget* matList = nullptr;
+  QLabel* matInfo = nullptr;
+  QWidget* chipsHost = nullptr;
+  QHBoxLayout* chipsLay = nullptr;
+  QScrollArea* chipsScroll = nullptr;
+  QLabel* toastLabel = nullptr;
+  QToolButton* undoBtn = nullptr;
+  QToolButton* redoBtn = nullptr;
+};

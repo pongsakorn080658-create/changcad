@@ -1,0 +1,8 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/">
+    <file>fonts/Prompt-Regular.ttf</file>
+    <file>fonts/Prompt-Medium.ttf</file>
+    <file>fonts/Prompt-SemiBold.ttf</file>
+  </qresource>
+</RCC>

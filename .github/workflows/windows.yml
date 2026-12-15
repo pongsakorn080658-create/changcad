@@ -1,0 +1,113 @@
+# Builds the Windows program and its installer (ChangCAD-x.y.z-Setup.exe).
+# Every push: the installer and a portable zip are attached to the workflow run (Actions tab -> run -> Artifacts).
+# A tag such as v0.1.0: the same files are also published as a GitHub release.
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    env:
+      QT_VERSION: '6.8.3'
+      OCCT_SPEC: 'occt=7.9.3=novtk*'
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: MSVC developer shell
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: OpenCascade (conda-forge)
+        id: occt
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: occt
+          create-args: ${{ env.OCCT_SPEC }}
+          cache-environment: true
+          init-shell: none
+
+      - name: Version
+        id: ver
+        shell: pwsh
+        run: |
+          $m = Select-String -Path CMakeLists.txt -Pattern 'project\(ChangCAD VERSION ([0-9.]+)'
+          $v = $m.Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "ChangCAD $v"
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $occt = Join-Path '${{ steps.occt.outputs.environment-path }}' 'Library'
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DOpenCASCADE_DIR=$occt/lib/cmake/opencascade" `
+            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Collect program files
+        shell: pwsh
+        run: |
+          $occtBin = Join-Path '${{ steps.occt.outputs.environment-path }}' 'Library\bin'
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build\changcad.exe dist\
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations --no-system-d3d-compiler --no-opengl-sw dist\changcad.exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          # headless mode (--selftest, command-line export) needs the offscreen platform plugin
+          New-Item -ItemType Directory -Force dist\platforms | Out-Null
+          Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" dist\platforms\
+          # OpenCascade and the libraries it uses
+          .\scripts\collect-dlls.ps1 -Exe dist\changcad.exe -SearchDirs $occtBin -Dest dist
+          # Visual C++ runtime next to the program, so no separate redistributable is needed
+          Copy-Item "$env:VCToolsRedistDir\x64\Microsoft.VC143.CRT\*.dll" dist\
+          Copy-Item README.md, THIRD-PARTY-NOTICES.txt dist\
+          Copy-Item resources\fonts\OFL.txt dist\Prompt-font-OFL.txt
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Self test (modelling kernel and every file format)
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD 'selftest-out'
+          $p = Start-Process -FilePath dist\changcad.exe -ArgumentList '--selftest', "`"$out`"" -Wait -PassThru -NoNewWindow
+          if (Test-Path "$out\selftest.log") { Get-Content "$out\selftest.log" }
+          if ($p.ExitCode -ne 0) { throw "self test failed (exit code $($p.ExitCode))" }
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DSourceDir=$PWD\dist" "/DOutputDir=$PWD\out" installer\changcad.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          Compress-Archive -Path dist\* -DestinationPath "out\ChangCAD-${{ steps.ver.outputs.version }}-portable.zip"
+          Get-ChildItem out | Format-Table Name, Length
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ChangCAD-${{ steps.ver.outputs.version }}-windows
+          path: out/*
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*

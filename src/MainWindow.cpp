@@ -1,0 +1,1786 @@
+// ChangCAD - main window.
+#include "MainWindow.h"
+
+#include "FileIO.h"
+#include "Materials.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QKeyEvent>
+#include <QWheelEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QRegularExpression>
+#include <QScrollBar>
+#include <QScrollArea>
+#include <QSettings>
+#include <QShortcut>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QStandardPaths>
+#include <QStyle>
+#include <QSvgRenderer>
+#include <QTabWidget>
+#include <QTimer>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
+#include <BRepBndLib.hxx>
+#include <BRepGProp.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <functional>
+
+// ---------------------------------------------------------------- icons (24x24 stroke paths)
+static const QMap<QString, QString>& iconPaths() {
+  static const QMap<QString, QString> I{
+      {"select", "M6 3l13 8-6 1.6L9.6 19z"},
+      {"rect", "M4 6h16v12H4z"},
+      {"circle", "M20 12a8 8 0 1 1-16 0a8 8 0 1 1 16 0"},
+      {"poly", "M12 3.5l7.4 4.25v8.5L12 20.5l-7.4-4.25v-8.5z"},
+      {"line", "M4 19 9 8h6a5 5 0 0 1 5 5v6"},
+      {"push", "M3 15l9 4.5 9-4.5-9-4.5zM12 13V3M8.5 6.5 12 3l3.5 3.5"},
+      {"revolve", "M12 2v20M9 4h6M9 4c0 3-3 4-3 8s3 5 3 8h6c0-3 3-4 3-8s-3-5-3-8"},
+      {"fillet", "M4 20V11a7 7 0 0 1 7-7h9M4 20h3M20 4v3"},
+      {"chamfer", "M4 20V10l6-6h10M4 20h3M20 4v3"},
+      {"shell", "M4 8l8-4 8 4v8l-8 4-8-4zM7 9.5l5-2.5 5 2.5v5l-5 2.5-5-2.5z"},
+      {"measure", "M3 16 16 3l5 5L8 21zM7 12l2 2M10 9l2 2M13 6l2 2"},
+      {"paint", "M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-1.3-1.2-1.6-1.2-3 0-1.1.9-2 2-2H17a4 4 0 0 0 4-4c0-3.9-4-7-9-7zM7.5 11.5h.01M10 7.5h.01M15 7.5h.01"},
+      {"wall", "M3 6h18v12H3zM3 10h18M3 14h18M9 6v4M15 10v4M9 14v4"},
+      {"door", "M6 21V3h12v18M3 21h18M15 12v1"},
+      {"window", "M4 4h16v16H4zM12 4v16M4 12h16"},
+      {"roof", "M2 12 12 4l10 8M5 10v10h14V10"},
+      {"stair", "M3 20h5v-5h5v-5h5V5h3"},
+      {"room", "M4 4h16v16H4zM4 10h7v10"},
+      {"profile", "M4 4h16v16H4zM10 4v3h4V4M10 20v-3h4v3M4 10h3v4H4M20 10h-3v4h3"},
+      {"frame", "M3 3h18v18H3zM7 7h10v10H7zM3 3l4 4M21 3l-4 4M3 21l4-4M21 21l-4-4"},
+      {"miter", "M3 17h18v3H3zM8 17l9-9M14 5l5 5"},
+      {"sash", "M3 4h18v16H3zM12 4v16M9 11v2M15 11v2"},
+      {"glass", "M4 4h16v16H4zM8 15l7-7M8 10l2-2"},
+      {"cut", "M3 6h18M3 12h12M3 18h8M18 12v6M15 15h6"},
+      {"gear", "M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1M17.2 12a5.2 5.2 0 1 1-10.4 0a5.2 5.2 0 1 1 10.4 0"},
+      {"shaft", "M2 10h5v4H2zM7 8h10v8H7zM17 10h5v4h-5z"},
+      {"hole", "M8 3h8M8 21h8M8 6l8 2M8 10l8 2M8 14l8 2M8 18l8 2"},
+      {"bolt", "M7 3h10l2 4H5zM10 7v14h4V7M10 11h4M10 15h4"},
+      {"bearing", "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0"},
+      {"spring", "M6 3h12M6 21h12M6 6l12 2-12 2 12 2-12 2 12 2-12 2"},
+      {"handle", "M7 4v16M7 7h5a5 5 0 0 1 0 10H7"},
+      {"lid", "M4 11h16v9H4zM4 8l14-4 1 3"},
+      {"text", "M5 19 12 5l7 14M8 14h8"},
+      {"loft", "M4 19c4 0 4-14 8-14s4 14 8 14M4 19h16"},
+      {"divider", "M4 4h16v16H4zM12 4v16M4 12h8"},
+      {"wheel", "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0M12 3v6M12 15v6M3 12h6M15 12h6"},
+      {"brick", "M3 10h18v9H3zM6 7h3v3H6zM15 7h3v3h-3z"},
+      {"joint", "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0M12 9V3M14.5 13.5l5 5"},
+      {"snap", "M7 3v18M7 6h6l4 4-4 1H7"},
+      {"pip", "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M2 12h3M19 12h3"},
+      {"safe", "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4"},
+      {"menu", "M4 6h16M4 12h16M4 18h16"},
+      {"undo", "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"},
+      {"redo", "M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"},
+      {"fit", "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"},
+      {"ws_arch", "M3 11l9-7 9 7M5 10v10h14V10M10 20v-6h4v6"},
+      {"ws_alu", "M4 3h16v18H4zM12 3v18M8 10v4"},
+      {"ws_goods", "M5 8h11v8a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4zM16 10h2a2 2 0 0 1 0 4h-2M8 3v2M12 3v2"},
+      {"ws_toy", "M3 16v-4l2-4h9l4 4h3v4zM5.5 17a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M15.5 17a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0"},
+      {"sketch", "M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"},
+      {"import", "M12 3v12M7 10l5 5 5-5M4 21h16"},
+  };
+  return I;
+}
+
+static QPixmap renderPath(const QString& d, const QColor& c, int px) {
+  QString svg = QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='%1' fill='none' stroke='%2' "
+                        "stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/></svg>")
+                    .arg(d, c.name());
+  QSvgRenderer r(svg.toUtf8());
+  QPixmap pm(px * 2, px * 2);
+  pm.fill(Qt::transparent);
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing);
+  r.render(&p);
+  p.end();
+  pm.setDevicePixelRatio(2);
+  return pm;
+}
+
+static QIcon icon(const QString& name, int px = 24) {
+  QString d = iconPaths().value(name, iconPaths()["select"]);
+  QIcon ic;
+  ic.addPixmap(renderPath(d, QColor(0x16181d), px), QIcon::Normal, QIcon::Off);
+  ic.addPixmap(renderPath(d, QColor(0x16181d), px), QIcon::Active, QIcon::Off);
+  ic.addPixmap(renderPath(d, Qt::white, px), QIcon::Normal, QIcon::On);
+  ic.addPixmap(renderPath(d, Qt::white, px), QIcon::Active, QIcon::On);
+  ic.addPixmap(renderPath(d, QColor(0xb3b7c0), px), QIcon::Disabled, QIcon::Off);
+  return ic;
+}
+
+static QIcon logoIcon(int px) {
+  QString svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'><rect width='34' height='34' rx='9' fill='#2546f0'/>"
+                "<path d='M17 6 27 11.5 17 17 7 11.5Z' fill='#ffc82e'/><path d='M7 11.5v11L17 28V17Z' fill='#fff' opacity='.9'/>"
+                "<path d='M27 11.5v11L17 28V17Z' fill='#fff' opacity='.6'/></svg>";
+  QSvgRenderer r(svg.toUtf8());
+  QPixmap pm(px * 2, px * 2);
+  pm.fill(Qt::transparent);
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing);
+  r.render(&p);
+  p.end();
+  pm.setDevicePixelRatio(2);
+  return QIcon(pm);
+}
+
+static QString fmt(double v) {
+  QString s = QString::number(v, 'f', 2);
+  while (s.contains('.') && (s.endsWith('0') || s.endsWith('.'))) s.chop(1);
+  return s == "-0" ? "0" : s;
+}
+
+// ---------------------------------------------------------------- workspaces
+namespace {
+struct WsTool {
+  const char* icon;
+  const char* label;
+  Tool tool;
+  bool ready;
+  const char* tip;
+};
+struct Ws {
+  const char* id;
+  const char* name;
+  const char* icon;
+  const char* mat;
+  double grid, extent, snap;
+  QVector<WsTool> tools;
+};
+const QVector<Ws>& workspaces() {
+  static const QVector<Ws> W{
+      {"arch", "สถาปัตย์", "ws_arch", "plaster", 1000, 20000, 50,
+       {{"wall", "ผนัง", Tool::Wall, true, "คลิกจุดต่อกันเป็นแนวผนัง หนา 150 สูง 2800 มม. (W)"},
+        {"door", "ประตู", Tool::Select, false, "วางประตูบนผนัง ผนังถูกเจาะให้เอง · มาในช่วงที่ 3"},
+        {"window", "หน้าต่าง", Tool::Select, false, "วางหน้าต่างบนผนัง · มาในช่วงที่ 3"},
+        {"roof", "หลังคา", Tool::Select, false, "หลังคาจั่ว ปั้นหยา เพิงแหงน · มาในช่วงที่ 3"},
+        {"stair", "บันได", Tool::Select, false, "คำนวณลูกตั้งลูกนอนให้อัตโนมัติ · มาในช่วงที่ 3"},
+        {"room", "ห้อง", Tool::Select, false, "พื้นห้องพร้อมป้ายพื้นที่ ตร.ม. · มาในช่วงที่ 3"}}},
+      {"alu", "อลูมิเนียม", "ws_alu", "alu_white", 10, 1500, 1,
+       {{"profile", "โปรไฟล์", Tool::Select, false, "คลังหน้าตัดอลูมิเนียม · มาในช่วงที่ 3"},
+        {"frame", "วงกบ", Tool::Select, false, "วงกบ 4 ท่อนตัด 45° · มาในช่วงที่ 3"},
+        {"miter", "ตัดมุม", Tool::Select, false, "ตัดมุม 45°/90° หักใบเลื่อย · มาในช่วงที่ 3"},
+        {"sash", "บาน", Tool::Select, false, "บานเลื่อน บานเปิด บานกระทุ้ง · มาในช่วงที่ 3"},
+        {"glass", "กระจก", Tool::Select, false, "คำนวณขนาดกระจก · มาในช่วงที่ 3"},
+        {"cut", "ใบตัด", Tool::Select, false, "จัดท่อนลงเส้น 6 ม. ให้เศษน้อยสุด · มาในช่วงที่ 3"}}},
+      {"mech", "เครื่องกล", "gear", "alu_raw", 10, 200, 1,
+       {{"gear", "เฟือง", Tool::Gear, true, "วางเฟืองฟันอินโวลูต แก้จำนวนฟันและโมดูลในแผงค่า"},
+        {"hole", "รูเจาะ", Tool::Hole, true, "คลิกบนหน้าชิ้นงานเพื่อเจาะรู (H)"},
+        {"shaft", "เพลา", Tool::Select, false, "เพลาขั้นบันได ร่องลิ่ม · มาในรอบถัดไป"},
+        {"bolt", "น็อต", Tool::Select, false, "คลังน็อต สกรู แหวน · มาในรอบถัดไป"},
+        {"bearing", "ลูกปืน", Tool::Select, false, "ลูกปืนตามเบอร์ เช่น 6204 · มาในรอบถัดไป"},
+        {"spring", "สปริง", Tool::Select, false, "สปริงขด · มาในรอบถัดไป"}}},
+      {"goods", "ของใช้", "ws_goods", "ceramic", 10, 200, 1,
+       {{"shell", "เปลือกบาง", Tool::Shell, true, "คลิกหน้าที่จะเปิด แล้วพิมพ์ความหนาผนัง"},
+        {"handle", "หูจับ", Tool::Select, false, "หูจับตามเส้นทาง · มาในรอบถัดไป"},
+        {"lid", "ฝา", Tool::Select, false, "แยกฝาพร้อมบ่าสวม · มาในรอบถัดไป"},
+        {"text", "ตัวอักษร", Tool::Select, false, "ตัวอักษรนูน/จม · มาในรอบถัดไป"},
+        {"loft", "ผิวโค้ง", Tool::Select, false, "ต่อผิวโค้งระหว่าง 2 รูป · มาในช่วงที่ 4"},
+        {"divider", "แบ่งช่อง", Tool::Select, false, "แบ่งช่องในกล่อง · มาในรอบถัดไป"}}},
+      {"toy", "ของเล่น", "ws_toy", "abs_red", 10, 200, 1,
+       {{"brick", "ตัวต่อ", Tool::Brick, true, "คลิกเพื่อวางตัวต่อ ปรับจำนวนปุ่มในแผงค่า"},
+        {"wheel", "ล้อ+เพลา", Tool::Select, false, "ล้อพร้อมเพลาและระยะเผื่อ · มาในรอบถัดไป"},
+        {"joint", "ข้อต่อ", Tool::Select, false, "บานพับ ลูกหมาก · มาพร้อมหน้าประกอบ"},
+        {"snap", "สแนปล็อก", Tool::Select, false, "เขี้ยวล็อกกดติด · มาในรอบถัดไป"},
+        {"pip", "ขยับในชิ้นเดียว", Tool::Select, false, "พิมพ์ 3D ครั้งเดียวขยับได้ · มาในรอบถัดไป"},
+        {"safe", "ตรวจปลอดภัย", Tool::Select, false, "หาชิ้นเล็กและมุมแหลม · มาในรอบถัดไป"}}},
+  };
+  return W;
+}
+const Ws& wsById(const QString& id) {
+  for (const Ws& w : workspaces()) if (id == w.id) return w;
+  return workspaces()[2];
+}
+}  // namespace
+
+// ---------------------------------------------------------------- construction
+MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+  setWindowIcon(logoIcon(32));
+  QWidget* root = new QWidget;
+  root->setObjectName("root");
+  QVBoxLayout* v = new QVBoxLayout(root);
+  v->setContentsMargins(0, 0, 0, 0);
+  v->setSpacing(0);
+  v->addWidget(buildHeader());
+  v->addWidget(buildRibbon());
+  QSplitter* sp = new QSplitter(Qt::Horizontal);
+  sp->setHandleWidth(1);
+  sp->addWidget(buildLeft());
+  sp->addWidget(buildCenter());
+  sp->addWidget(buildRight());
+  sp->setStretchFactor(0, 0);
+  sp->setStretchFactor(1, 1);
+  sp->setStretchFactor(2, 0);
+  sp->setSizes({240, 1000, 320});
+  sp->setCollapsible(1, false);
+  v->addWidget(sp, 1);
+  v->addWidget(buildTimeline());
+  setCentralWidget(root);
+
+  view->setModel(&model);
+  connect(view, &Viewer::commit, this, &MainWindow::onCommit);
+  connect(view, &Viewer::appendShape, this, &MainWindow::onAppendShape);
+  connect(view, &Viewer::editLast, this, &MainWindow::onEditLast);
+  connect(view, &Viewer::bodyPicked, this, &MainWindow::selectBody);
+  connect(view, &Viewer::paintBody, this, [this](int id) { paintBody(id, curMat); });
+  connect(view, &Viewer::hint, this, [this](const QString& t, const QString& s) {
+    hintTitle->setText(t + ":");
+    hintText->setText(s);
+  });
+  connect(view, &Viewer::status, this, [this](const QString& s) {
+    statusText->setStyleSheet("color:#2546f0;font-weight:600");
+    statusText->setText(s);
+  });
+  view->installEventFilter(this);
+
+  // keyboard shortcuts (single keys like Fusion / SketchUp)
+  auto sc = [&](const QKeySequence& k, std::function<void()> f) {
+    QShortcut* s = new QShortcut(k, this);
+    s->setContext(Qt::WindowShortcut);
+    connect(s, &QShortcut::activated, this, f);
+  };
+  sc(QKeySequence::Undo, [this] { undo(); });
+  sc(QKeySequence::Redo, [this] { redo(); });
+  sc(QKeySequence("Ctrl+Y"), [this] { redo(); });
+  sc(QKeySequence::Save, [this] { save(false); });
+  sc(QKeySequence("Ctrl+Shift+S"), [this] { save(true); });
+  sc(QKeySequence::Open, [this] { open(); });
+  sc(QKeySequence::New, [this] { newDoc(); });
+  sc(QKeySequence("Ctrl+I"), [this] { importFile(); });
+  sc(QKeySequence("Ctrl+E"), [this] { exportFile("step"); });
+  sc(QKeySequence("R"), [this] { setTool(Tool::Rect); });
+  sc(QKeySequence("C"), [this] { setTool(Tool::Circle); });
+  sc(QKeySequence("L"), [this] { setTool(Tool::Line); });
+  sc(QKeySequence("P"), [this] { setTool(Tool::Push); });
+  sc(QKeySequence("F"), [this] { setTool(Tool::Fillet); });
+  sc(QKeySequence("H"), [this] { setTool(Tool::Hole); });
+  sc(QKeySequence("W"), [this] { setTool(Tool::Wall); });
+  sc(QKeySequence("M"), [this] { setTool(Tool::Paint); });
+  sc(QKeySequence("Space"), [this] { setTool(Tool::Select); });
+  sc(QKeySequence("Ctrl+0"), [this] { view->fitAll(); });
+
+  MatLib::get().init();
+  curMat = defaultMat();
+  setWorkspace("mech");
+  fillMaterials();
+  rebuild();
+  setTool(Tool::Select);
+  setTitle();
+}
+
+QToolButton* MainWindow::toolButton(const QString& ic, const QString& label, Tool t, const QString& key) {
+  QToolButton* b = new QToolButton;
+  b->setObjectName("tb");
+  b->setIcon(icon(ic));
+  b->setIconSize(QSize(24, 24));
+  b->setText(label);
+  b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+  b->setCheckable(true);
+  b->setAutoRaise(true);
+  b->setCursor(Qt::PointingHandCursor);
+  if (!key.isEmpty()) b->setToolTip(QString("%1 (%2)").arg(label, key));
+  b->setProperty("tool", int(t));
+  connect(b, &QToolButton::clicked, this, [this, t] { setTool(t); });
+  return b;
+}
+
+QWidget* MainWindow::buildHeader() {
+  QWidget* h = new QWidget;
+  h->setObjectName("header");
+  QHBoxLayout* l = new QHBoxLayout(h);
+  l->setContentsMargins(14, 8, 14, 8);
+  l->setSpacing(10);
+
+  QToolButton* menuBtn = new QToolButton;
+  menuBtn->setObjectName("flat");
+  menuBtn->setIcon(icon("menu", 22));
+  menuBtn->setIconSize(QSize(22, 22));
+  menuBtn->setToolTip("ไฟล์");
+  menuBtn->setPopupMode(QToolButton::InstantPopup);
+  QMenu* m = new QMenu(menuBtn);
+  m->addAction("งานใหม่", this, [this] { newDoc(); }, QKeySequence::New);
+  m->addAction("เปิดงาน…", this, [this] { open(); }, QKeySequence::Open);
+  m->addAction("บันทึก", this, [this] { save(false); }, QKeySequence::Save);
+  m->addAction("บันทึกเป็น…", this, [this] { save(true); }, QKeySequence("Ctrl+Shift+S"));
+  m->addSeparator();
+  m->addAction("นำเข้า DXF / STEP / IGES / STL…", this, [this] { importFile(); }, QKeySequence("Ctrl+I"));
+  QMenu* ex = m->addMenu("ส่งออก");
+  ex->addAction("STEP (.step) – ส่งต่อโปรแกรม CAD", this, [this] { exportFile("step"); });
+  ex->addAction("IGES (.igs)", this, [this] { exportFile("iges"); });
+  ex->addAction("STL (.stl) – พิมพ์ 3D", this, [this] { exportFile("stl"); });
+  ex->addAction("OBJ + วัสดุ (.obj)", this, [this] { exportFile("obj"); });
+  ex->addAction("GLB + วัสดุ (.glb)", this, [this] { exportFile("glb"); });
+  ex->addAction("BREP (.brep)", this, [this] { exportFile("brep"); });
+  m->addAction("บันทึกภาพหน้าจอ (PNG)…", this, [this] { saveImage(); });
+  m->addSeparator();
+  m->addAction("ออกจากโปรแกรม", this, [this] { close(); });
+  menuBtn->setMenu(m);
+  l->addWidget(menuBtn);
+
+  QLabel* logo = new QLabel;
+  logo->setPixmap(logoIcon(30).pixmap(30, 30));
+  l->addWidget(logo);
+  QLabel* brand = new QLabel("ช่างแคด");
+  brand->setObjectName("brand");
+  l->addWidget(brand);
+
+  undoBtn = new QToolButton;
+  undoBtn->setObjectName("flat");
+  undoBtn->setIcon(icon("undo", 20));
+  undoBtn->setToolTip("ย้อนกลับ (Ctrl+Z)");
+  connect(undoBtn, &QToolButton::clicked, this, [this] { undo(); });
+  redoBtn = new QToolButton;
+  redoBtn->setObjectName("flat");
+  redoBtn->setIcon(icon("redo", 20));
+  redoBtn->setToolTip("ทำซ้ำ (Ctrl+Y)");
+  connect(redoBtn, &QToolButton::clicked, this, [this] { redo(); });
+  l->addWidget(undoBtn);
+  l->addWidget(redoBtn);
+  l->addSpacing(8);
+
+  QFrame* pill = new QFrame;
+  pill->setObjectName("pill");
+  QHBoxLayout* pl = new QHBoxLayout(pill);
+  pl->setContentsMargins(3, 3, 3, 3);
+  pl->setSpacing(2);
+  wsGroup = new QButtonGroup(this);
+  wsGroup->setExclusive(true);
+  for (const Ws& w : workspaces()) {
+    QToolButton* b = new QToolButton;
+    b->setObjectName("ws");
+    b->setText(QString::fromUtf8(w.name));
+    b->setIcon(icon(w.icon, 20));
+    b->setIconSize(QSize(20, 20));
+    b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    b->setCheckable(true);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setProperty("ws", QString(w.id));
+    wsGroup->addButton(b);
+    pl->addWidget(b);
+    QString id = w.id;
+    connect(b, &QToolButton::clicked, this, [this, id] {
+      if (model.ws != id) {
+        model.ws = id;
+        dirty = true;
+        setWorkspace(id);
+      }
+    });
+  }
+  l->addWidget(pill);
+  l->addStretch(1);
+
+  QFrame* stage = new QFrame;
+  stage->setObjectName("pill");
+  QHBoxLayout* sl = new QHBoxLayout(stage);
+  sl->setContentsMargins(3, 3, 3, 3);
+  sl->setSpacing(2);
+  QToolButton* s1 = new QToolButton;
+  s1->setObjectName("stageOn");
+  s1->setText("ออกแบบชิ้นงาน");
+  QToolButton* s2 = new QToolButton;
+  s2->setObjectName("stage");
+  s2->setText("ประกอบ && เล่นการทำงาน");
+  s2->setEnabled(false);
+  s2->setToolTip("หน้าประกอบและเล่นการทำงาน มาในรอบถัดไปของช่วงที่ 1");
+  sl->addWidget(s1);
+  sl->addWidget(s2);
+  l->addWidget(stage);
+
+  QPushButton* imp = new QPushButton("นำเข้า DXF / STEP / STL");
+  imp->setObjectName("import");
+  imp->setCursor(Qt::PointingHandCursor);
+  connect(imp, &QPushButton::clicked, this, [this] { importFile(); });
+  l->addWidget(imp);
+  QPushButton* exb = new QPushButton("ส่งออกไฟล์ 3D");
+  exb->setObjectName("export");
+  exb->setCursor(Qt::PointingHandCursor);
+  exb->setMenu(ex);
+  l->addWidget(exb);
+  return h;
+}
+
+QWidget* MainWindow::buildRibbon() {
+  QWidget* r = new QWidget;
+  r->setObjectName("ribbon");
+  QHBoxLayout* l = new QHBoxLayout(r);
+  l->setContentsMargins(12, 6, 12, 6);
+  l->setSpacing(6);
+  toolGroup = new QButtonGroup(this);
+  toolGroup->setExclusive(false);
+  auto group = [&](const QString& label, const QVector<QToolButton*>& btns, const QString& obj = "grp") {
+    QFrame* g = new QFrame;
+    g->setObjectName(obj);
+    QVBoxLayout* gv = new QVBoxLayout(g);
+    gv->setContentsMargins(5, 4, 5, 2);
+    gv->setSpacing(0);
+    QHBoxLayout* row = new QHBoxLayout;
+    row->setSpacing(2);
+    for (auto* b : btns) {
+      row->addWidget(b);
+      toolGroup->addButton(b);
+      toolBtns.insert(Tool(b->property("tool").toInt()), b);
+    }
+    gv->addLayout(row);
+    QLabel* lab = new QLabel(label);
+    lab->setObjectName("grpLabel");
+    lab->setAlignment(Qt::AlignCenter);
+    gv->addWidget(lab);
+    l->addWidget(g);
+    return g;
+  };
+  group(" ", {toolButton("select", "เลือก", Tool::Select, "Space")});
+  group("1 วาด", {toolButton("rect", "สี่เหลี่ยม", Tool::Rect, "R"), toolButton("circle", "วงกลม", Tool::Circle, "C"),
+                  toolButton("poly", "หลายเหลี่ยม", Tool::Poly), toolButton("line", "เส้น", Tool::Line, "L")});
+  group("2 ขึ้นรูป", {toolButton("push", "ดึง / ดัน", Tool::Push, "P"), toolButton("revolve", "กลึง", Tool::Revolve)});
+  group("3 แต่ง", {toolButton("fillet", "มน", Tool::Fillet, "F"), toolButton("chamfer", "ลบเหลี่ยม", Tool::Chamfer),
+                   toolButton("shell", "เปลือก", Tool::Shell)});
+
+  wsFrame = new QFrame;
+  wsFrame->setObjectName("grpY");
+  QVBoxLayout* wv = new QVBoxLayout(wsFrame);
+  wv->setContentsMargins(5, 4, 5, 2);
+  wv->setSpacing(0);
+  wsTools = new QHBoxLayout;
+  wsTools->setSpacing(2);
+  wv->addLayout(wsTools);
+  wsLabel = new QLabel;
+  wsLabel->setObjectName("grpLabelY");
+  wsLabel->setAlignment(Qt::AlignCenter);
+  wv->addWidget(wsLabel);
+  l->addWidget(wsFrame);
+
+  group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "M")});
+  group("ตรวจ", {toolButton("measure", "วัดระยะ", Tool::Measure)});
+  l->addStretch(1);
+  return r;
+}
+
+void MainWindow::rebuildWorkspaceGroup() {
+  while (QLayoutItem* it = wsTools->takeAt(0)) {
+    if (QWidget* w = it->widget()) {
+      toolGroup->removeButton(qobject_cast<QAbstractButton*>(w));
+      w->deleteLater();
+    }
+    delete it;
+  }
+  const Ws& w = wsById(model.ws);
+  for (const WsTool& t : w.tools) {
+    QToolButton* b = toolButton(t.icon, QString::fromUtf8(t.label), t.tool);
+    b->setToolTip(QString::fromUtf8(t.tip));
+    if (!t.ready) {
+      b->setEnabled(false);
+      b->setCheckable(false);
+    } else {
+      toolGroup->addButton(b);
+    }
+    wsTools->addWidget(b);
+  }
+  wsLabel->setText(QString("เฉพาะงาน%1").arg(QString::fromUtf8(w.name)));
+}
+
+QWidget* MainWindow::buildLeft() {
+  QWidget* w = new QWidget;
+  w->setObjectName("side");
+  w->setMinimumWidth(200);
+  QVBoxLayout* l = new QVBoxLayout(w);
+  l->setContentsMargins(12, 12, 8, 12);
+  l->setSpacing(6);
+  QHBoxLayout* top = new QHBoxLayout;
+  QLabel* t = new QLabel("ชิ้นส่วน");
+  t->setObjectName("h2");
+  top->addWidget(t);
+  top->addStretch(1);
+  QLabel* unit = new QLabel("หน่วย มม.");
+  unit->setObjectName("muted");
+  top->addWidget(unit);
+  l->addLayout(top);
+  treeSub = new QLabel;
+  treeSub->setObjectName("muted");
+  l->addWidget(treeSub);
+  tree = new QTreeWidget;
+  tree->setHeaderHidden(true);
+  tree->setIndentation(14);
+  tree->setIconSize(QSize(18, 18));
+  tree->setContextMenuPolicy(Qt::CustomContextMenu);
+  l->addWidget(tree, 1);
+  connect(tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
+    int b = it->data(0, Qt::UserRole).toInt(), f = it->data(0, Qt::UserRole + 1).toInt();
+    if (b) selectBody(b);
+    else if (f) selectFeature(f);
+  });
+  connect(tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it) {
+    int b = it->data(0, Qt::UserRole).toInt();
+    if (!b) return;
+    Body* body = model.body(b);
+    bool vis = it->checkState(0) == Qt::Checked;
+    if (body && body->visible != vis) {
+      body->visible = vis;
+      dirty = true;
+      view->refresh();
+      setTitle();
+    }
+  });
+  connect(tree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& p) {
+    QTreeWidgetItem* it = tree->itemAt(p);
+    if (!it) return;
+    int b = it->data(0, Qt::UserRole).toInt();
+    if (!b) return;
+    QMenu m;
+    m.addAction("เปลี่ยนชื่อ…", [this, b] {
+      Body* body = model.body(b);
+      if (!body) return;
+      bool ok;
+      QString n = QInputDialog::getText(this, "เปลี่ยนชื่อ", "ชื่อชิ้นงาน", QLineEdit::Normal, body->name, &ok);
+      if (ok && !n.trimmed().isEmpty()) {
+        pushUndo();
+        body->name = n.trimmed();
+        fillTree();
+        fillProps();
+      }
+    });
+    m.addAction("ส่งออกเฉพาะชิ้นนี้ (STL)…", [this, b] {
+      selBody = b;
+      exportFile("stl", true);
+    });
+    m.addAction("ลบชิ้นนี้", [this, b] {
+      pushUndo();
+      for (int i = model.feats.size() - 1; i >= 0; --i)
+        if (model.feats[i].body == b && model.feats[i].type != FT::Sketch) model.feats.remove(i);
+      if (selBody == b) selBody = 0;
+      rebuild();
+    });
+    m.exec(tree->viewport()->mapToGlobal(p));
+  });
+  QLabel* tip = new QLabel("ทุกงานใช้หลักเดียวกัน: <b>วาด → ขึ้นรูป → แต่ง</b> ต่างกันแค่เครื่องมือเฉพาะงานแถบสีเหลือง");
+  tip->setObjectName("tipbox");
+  tip->setWordWrap(true);
+  l->addWidget(tip);
+  return w;
+}
+
+QWidget* MainWindow::buildCenter() {
+  QWidget* c = new QWidget;
+  QVBoxLayout* l = new QVBoxLayout(c);
+  l->setContentsMargins(0, 0, 0, 0);
+  l->setSpacing(0);
+
+  QWidget* bar = new QWidget;
+  bar->setObjectName("viewbar");
+  QHBoxLayout* bl = new QHBoxLayout(bar);
+  bl->setContentsMargins(10, 6, 10, 6);
+  bl->setSpacing(6);
+  QFrame* pill = new QFrame;
+  pill->setObjectName("pill");
+  QHBoxLayout* pl = new QHBoxLayout(pill);
+  pl->setContentsMargins(3, 3, 3, 3);
+  pl->setSpacing(2);
+  const char* names[] = {"เอียง", "บน", "หน้า", "ขวา"};
+  for (int i = 0; i < 4; ++i) {
+    QToolButton* b = new QToolButton;
+    b->setObjectName("seg");
+    b->setText(QString::fromUtf8(names[i]));
+    b->setCursor(Qt::PointingHandCursor);
+    connect(b, &QToolButton::clicked, this, [this, i] { view->setViewDir(i); });
+    pl->addWidget(b);
+  }
+  QToolButton* fit = new QToolButton;
+  fit->setObjectName("seg");
+  fit->setIcon(icon("fit", 18));
+  fit->setText("พอดีจอ");
+  fit->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  fit->setToolTip("ซูมให้เห็นทั้งหมด (Ctrl+0)");
+  connect(fit, &QToolButton::clicked, this, [this] { view->fitAll(); });
+  pl->addWidget(fit);
+  bl->addWidget(pill);
+  QComboBox* style = new QComboBox;
+  style->addItems({"ผิว + เส้นขอบ", "ผิวอย่างเดียว", "เส้นโครง"});
+  connect(style, &QComboBox::currentIndexChanged, this, [this](int i) { view->setStyle(i); });
+  bl->addWidget(style);
+  QComboBox* proj = new QComboBox;
+  proj->addItems({"มุมมองขนาน", "มุมมองสมจริง"});
+  connect(proj, &QComboBox::currentIndexChanged, this, [this](int i) { view->setProjection(i == 1); });
+  bl->addWidget(proj);
+  bl->addStretch(1);
+  QLabel* nav = new QLabel("เมาส์ขวา = หมุน · ปุ่มกลาง = เลื่อน · ล้อ = ซูม");
+  nav->setObjectName("muted");
+  bl->addWidget(nav);
+  l->addWidget(bar);
+
+  view = new Viewer;
+  l->addWidget(view, 1);
+
+  QWidget* hb = new QWidget;
+  hb->setObjectName("hintbar");
+  QHBoxLayout* hl = new QHBoxLayout(hb);
+  hl->setContentsMargins(14, 8, 10, 8);
+  hl->setSpacing(10);
+  QVBoxLayout* txt = new QVBoxLayout;
+  txt->setSpacing(2);
+  QHBoxLayout* line1 = new QHBoxLayout;
+  line1->setSpacing(6);
+  hintTitle = new QLabel;
+  hintTitle->setObjectName("hintTitle");
+  hintText = new QLabel;
+  hintText->setObjectName("hintText");
+  hintText->setWordWrap(true);
+  line1->addWidget(hintTitle, 0, Qt::AlignTop);
+  line1->addWidget(hintText, 1);
+  txt->addLayout(line1);
+  statusText = new QLabel;
+  statusText->setObjectName("status");
+  txt->addWidget(statusText);
+  hl->addLayout(txt, 1);
+  QLabel* vl = new QLabel("ค่า");
+  hl->addWidget(vl);
+  valueEdit = new QLineEdit;
+  valueEdit->setObjectName("value");
+  valueEdit->setPlaceholderText("พิมพ์ตัวเลข");
+  valueEdit->setFixedWidth(150);
+  connect(valueEdit, &QLineEdit::returnPressed, this, [this] {
+    QString t = valueEdit->text().trimmed();
+    valueEdit->clear();
+    if (t.isEmpty()) view->enter();
+    else view->typed(t);
+    view->setFocus();
+  });
+  hl->addWidget(valueEdit);
+  l->addWidget(hb);
+  return c;
+}
+
+QWidget* MainWindow::buildRight() {
+  tabs = new QTabWidget;
+  tabs->setObjectName("rtabs");
+  tabs->setMinimumWidth(280);
+  QScrollArea* ps = new QScrollArea;
+  ps->setWidgetResizable(true);
+  ps->setFrameShape(QFrame::NoFrame);
+  propsHost = new QWidget;
+  propsLay = new QVBoxLayout(propsHost);
+  propsLay->setContentsMargins(14, 12, 14, 12);
+  propsLay->setSpacing(10);
+  ps->setWidget(propsHost);
+  tabs->addTab(ps, "ค่า");
+
+  QWidget* mw = new QWidget;
+  QVBoxLayout* ml = new QVBoxLayout(mw);
+  ml->setContentsMargins(12, 12, 12, 12);
+  ml->setSpacing(8);
+  QHBoxLayout* filt = new QHBoxLayout;
+  matCat = new QComboBox;
+  matSearch = new QLineEdit;
+  matSearch->setPlaceholderText("ค้นหาวัสดุ");
+  filt->addWidget(matCat, 1);
+  filt->addWidget(matSearch, 1);
+  ml->addLayout(filt);
+  matList = new QListWidget;
+  matList->setViewMode(QListView::IconMode);
+  matList->setIconSize(QSize(54, 54));
+  matList->setGridSize(QSize(88, 100));
+  matList->setResizeMode(QListView::Adjust);
+  matList->setMovement(QListView::Static);
+  matList->setWordWrap(true);
+  matList->setUniformItemSizes(true);
+  ml->addWidget(matList, 1);
+  matInfo = new QLabel;
+  matInfo->setObjectName("muted");
+  matInfo->setWordWrap(true);
+  ml->addWidget(matInfo);
+  QPushButton* apply = new QPushButton("ใส่ให้ชิ้นที่เลือก");
+  apply->setObjectName("primary");
+  ml->addWidget(apply);
+  QPushButton* impTex = new QPushButton("นำเข้ารูปพื้นผิว (JPG/PNG)…");
+  QPushButton* impLib = new QPushButton("นำเข้าคลังวัสดุ (.json / .mtl)…");
+  QPushButton* expLib = new QPushButton("ส่งออกคลังวัสดุ…");
+  QPushButton* del = new QPushButton("ลบวัสดุที่นำเข้า");
+  ml->addWidget(impTex);
+  ml->addWidget(impLib);
+  QHBoxLayout* row = new QHBoxLayout;
+  row->addWidget(expLib);
+  row->addWidget(del);
+  ml->addLayout(row);
+  tabs->addTab(mw, "วัสดุ");
+
+  connect(matCat, &QComboBox::currentIndexChanged, this, [this] { fillMaterials(); });
+  connect(matSearch, &QLineEdit::textChanged, this, [this] { fillMaterials(); });
+  connect(matList, &QListWidget::itemClicked, this, [this](QListWidgetItem* it) {
+    curMat = it->data(Qt::UserRole).toString();
+    view->setPaintMaterial(curMat);
+    const Mat* m = MatLib::get().find(curMat);
+    if (m)
+      matInfo->setText(QString("<b>%1</b> · %2%3").arg(m->name, m->cat,
+                                                       m->tex.isEmpty() ? QString() : QString(" · ลายขนาด %1 มม.").arg(fmt(m->texSize))));
+    if (selBody) paintBody(selBody, curMat);
+    else if (view->tool() != Tool::Paint) setTool(Tool::Paint);
+  });
+  connect(apply, &QPushButton::clicked, this, [this] {
+    if (!selBody) {
+      toast("เลือกชิ้นงานก่อน หรือใช้เครื่องมือใส่วัสดุคลิกที่ชิ้นงาน");
+      return;
+    }
+    paintBody(selBody, curMat);
+  });
+  connect(impTex, &QPushButton::clicked, this, [this] {
+    QString f = QFileDialog::getOpenFileName(this, "เลือกรูปพื้นผิว", QString(), "รูปภาพ (*.jpg *.jpeg *.png *.bmp)");
+    if (f.isEmpty()) return;
+    bool ok;
+    QString name = QInputDialog::getText(this, "ตั้งชื่อวัสดุ", "ชื่อวัสดุ", QLineEdit::Normal, QFileInfo(f).completeBaseName(), &ok);
+    if (!ok) return;
+    double size = QInputDialog::getDouble(this, "ขนาดลาย", "รูปนี้ 1 แผ่นกว้างจริงกี่มิลลิเมตร", 500, 1, 100000, 0, &ok);
+    if (!ok) return;
+    QString err;
+    QString id = MatLib::get().importTexture(f, name, size, &err);
+    if (id.isEmpty()) {
+      toast(err, true);
+      return;
+    }
+    curMat = id;
+    view->setPaintMaterial(id);
+    matCat->setCurrentIndex(0);
+    fillMaterials();
+    toast("เพิ่มวัสดุ " + name + " แล้ว คลิกชิ้นงานเพื่อใส่");
+    if (selBody) paintBody(selBody, id);
+  });
+  connect(impLib, &QPushButton::clicked, this, [this] {
+    QString f = QFileDialog::getOpenFileName(this, "นำเข้าคลังวัสดุ", QString(), "คลังวัสดุ (*.json *.ccmat *.mtl)");
+    if (f.isEmpty()) return;
+    int n = 0;
+    QString err;
+    if (!MatLib::get().importLibrary(f, &n, &err)) {
+      toast(err, true);
+      return;
+    }
+    fillMaterials();
+    toast(QString("นำเข้าวัสดุ %1 รายการ").arg(n));
+  });
+  connect(expLib, &QPushButton::clicked, this, [this] {
+    QString f = QFileDialog::getSaveFileName(this, "ส่งออกคลังวัสดุ", "วัสดุ-ช่างแคด.json", "คลังวัสดุ (*.json)");
+    if (f.isEmpty()) return;
+    QString err;
+    if (!MatLib::get().exportLibrary(f, &err)) toast(err, true);
+    else toast("ส่งออกคลังวัสดุแล้ว");
+  });
+  connect(del, &QPushButton::clicked, this, [this] {
+    if (!MatLib::get().removeUser(curMat)) {
+      toast("ลบได้เฉพาะวัสดุที่นำเข้าเอง");
+      return;
+    }
+    curMat = defaultMat();
+    fillMaterials();
+    view->refresh();
+  });
+  return tabs;
+}
+
+QWidget* MainWindow::buildTimeline() {
+  QWidget* t = new QWidget;
+  t->setObjectName("timeline");
+  QHBoxLayout* l = new QHBoxLayout(t);
+  l->setContentsMargins(14, 6, 14, 6);
+  l->setSpacing(10);
+  QLabel* lab = new QLabel("ขั้นตอน");
+  lab->setObjectName("h3");
+  l->addWidget(lab);
+  chipsScroll = new QScrollArea;
+  chipsScroll->setFrameShape(QFrame::NoFrame);
+  chipsScroll->setWidgetResizable(true);
+  chipsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  chipsScroll->viewport()->installEventFilter(this);
+  chipsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  chipsScroll->setFixedHeight(44);
+  chipsHost = new QWidget;
+  chipsHost->setObjectName("chips");
+  chipsLay = new QHBoxLayout(chipsHost);
+  chipsLay->setContentsMargins(0, 0, 0, 0);
+  chipsLay->setSpacing(6);
+  chipsScroll->setWidget(chipsHost);
+  l->addWidget(chipsScroll, 1);
+  QLabel* tip = new QLabel("คลิกขั้นไหนก็แก้ตัวเลขได้ · คลิกขวาเพื่อลบหรือปิดชั่วคราว");
+  tip->setObjectName("muted");
+  l->addWidget(tip);
+  return t;
+}
+
+// ---------------------------------------------------------------- document state
+void MainWindow::pushUndo() {
+  undoStack.push_back(QJsonDocument(model.toJson()).toJson(QJsonDocument::Compact));
+  if (undoStack.size() > 200) undoStack.removeFirst();
+  redoStack.clear();
+  dirty = true;
+}
+
+void MainWindow::undo() {
+  if (undoStack.isEmpty()) return;
+  redoStack.push_back(QJsonDocument(model.toJson()).toJson(QJsonDocument::Compact));
+  QString err;
+  model.fromJson(QJsonDocument::fromJson(undoStack.takeLast()).object(), &err);
+  dirty = true;
+  setWorkspace(model.ws, true);
+  rebuild();
+}
+
+void MainWindow::redo() {
+  if (redoStack.isEmpty()) return;
+  undoStack.push_back(QJsonDocument(model.toJson()).toJson(QJsonDocument::Compact));
+  QString err;
+  model.fromJson(QJsonDocument::fromJson(redoStack.takeLast()).object(), &err);
+  dirty = true;
+  setWorkspace(model.ws, true);
+  rebuild();
+}
+
+void MainWindow::rebuild(bool) {
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  model.rebuild();
+  QApplication::restoreOverrideCursor();
+  if (selBody && !model.body(selBody)) selBody = 0;
+  if (selFeature && !model.feat(selFeature)) selFeature = 0;
+  view->setSelectedBody(selBody);
+  view->refresh();
+  fillTree();
+  fillTimeline();
+  fillProps();
+  setTitle();
+  undoBtn->setEnabled(!undoStack.isEmpty());
+  redoBtn->setEnabled(!redoStack.isEmpty());
+}
+
+void MainWindow::setWorkspace(const QString& ws, bool) {
+  model.ws = ws;
+  const Ws& w = wsById(ws);
+  for (QAbstractButton* b : wsGroup->buttons()) b->setChecked(b->property("ws").toString() == ws);
+  rebuildWorkspaceGroup();
+  view->setGrid(w.grid, w.extent, w.snap);
+  if (!view->isVisible()) return;
+  curMat = defaultMat();
+  setTool(view->tool());
+  treeSub->setText(QString("โหมด%1").arg(QString::fromUtf8(w.name)));
+}
+
+QString MainWindow::defaultMat() const { return QString::fromUtf8(wsById(model.ws).mat); }
+
+QString MainWindow::bodyName(FT t) {
+  QString base = t == FT::Gear ? "เฟือง" : t == FT::Brick ? "ตัวต่อ" : t == FT::Wall ? "ผนัง" : t == FT::Import ? "ชิ้นนำเข้า" : "ชิ้นงาน";
+  int n = 1;
+  for (const Body& b : model.bodies) if (b.name.startsWith(base)) ++n;
+  return QString("%1 %2").arg(base).arg(n);
+}
+
+void MainWindow::setTitle() {
+  QString name = filePath.isEmpty() ? QString("งานใหม่") : QFileInfo(filePath).completeBaseName();
+  setWindowTitle(QString("%1%2 — ช่างแคด").arg(name, dirty ? " *" : ""));
+  if (treeSub) treeSub->setText(QString("%1 · โหมด%2").arg(name, QString::fromUtf8(wsById(model.ws).name)));
+}
+
+bool MainWindow::maybeSave() {
+  if (!dirty || model.feats.isEmpty()) return true;
+  auto r = QMessageBox::question(this, "ช่างแคด", "งานนี้ยังไม่ได้บันทึก จะบันทึกก่อนไหม",
+                                 QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+  if (r == QMessageBox::Cancel) return false;
+  if (r == QMessageBox::Save) return save(false);
+  return true;
+}
+
+bool MainWindow::save(bool as) {
+  QString path = filePath;
+  if (as || path.isEmpty()) {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    path = QFileDialog::getSaveFileName(this, "บันทึกงาน", dir + "/งานใหม่.ccad", "งานช่างแคด (*.ccad)");
+    if (path.isEmpty()) return false;
+    if (!path.endsWith(".ccad", Qt::CaseInsensitive)) path += ".ccad";
+  }
+  QFile f(path);
+  if (!f.open(QIODevice::WriteOnly)) {
+    toast("บันทึกไม่ได้: " + f.errorString(), true);
+    return false;
+  }
+  f.write(QJsonDocument(model.toJson()).toJson(QJsonDocument::Indented));
+  filePath = path;
+  dirty = false;
+  setTitle();
+  toast("บันทึกแล้ว");
+  return true;
+}
+
+void MainWindow::newDoc() {
+  if (!maybeSave()) return;
+  QString ws = model.ws;
+  model.clear();
+  model.ws = ws;
+  filePath.clear();
+  undoStack.clear();
+  redoStack.clear();
+  selBody = selFeature = 0;
+  dirty = false;
+  rebuild();
+  view->fitAll();
+}
+
+void MainWindow::open() {
+  if (!maybeSave()) return;
+  QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+  QString path = QFileDialog::getOpenFileName(this, "เปิดงาน", dir, "งานช่างแคด (*.ccad)");
+  if (!path.isEmpty()) openFile(path);
+}
+
+bool MainWindow::openFile(const QString& path) {
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) {
+    toast("เปิดไฟล์ไม่ได้", true);
+    return false;
+  }
+  QJsonParseError pe;
+  QJsonDocument d = QJsonDocument::fromJson(f.readAll(), &pe);
+  QString err;
+  if (d.isNull() || !model.fromJson(d.object(), &err)) {
+    toast(err.isEmpty() ? "ไฟล์เสียหรือไม่ใช่ไฟล์ช่างแคด" : err, true);
+    return false;
+  }
+  filePath = path;
+  dirty = false;
+  undoStack.clear();
+  redoStack.clear();
+  selBody = selFeature = 0;
+  setWorkspace(model.ws, true);
+  rebuild();
+  view->fitAll();
+  return true;
+}
+
+void MainWindow::importFile() {
+  QString path = QFileDialog::getOpenFileName(this, "นำเข้าไฟล์", QString(),
+                                              "ไฟล์ที่รองรับ (*.dxf *.step *.stp *.iges *.igs *.stl *.brep);;DXF (*.dxf);;STEP (*.step *.stp);;IGES (*.iges *.igs);;STL (*.stl)");
+  if (path.isEmpty()) return;
+  QString ext = QFileInfo(path).suffix().toLower();
+  if (ext == "dxf") {
+    FileIO::DxfResult r;
+    QString err;
+    if (!FileIO::importDxf(path, r, &err)) {
+      QMessageBox::warning(this, "นำเข้า DXF", err);
+      return;
+    }
+    QDialog dlg(this);
+    dlg.setWindowTitle("นำเข้า DXF");
+    QVBoxLayout* l = new QVBoxLayout(&dlg);
+    QLabel* info = new QLabel(QString("พบรูปปิด <b>%1</b> รูป · ขนาด %2 × %3 มม.%4%5")
+                                  .arg(r.loops.size())
+                                  .arg(fmt(r.w), fmt(r.h))
+                                  .arg(r.open ? QString("<br>ข้ามเส้นที่ไม่ปิด %1 ชุด").arg(r.open) : QString())
+                                  .arg(r.skipped ? QString("<br>ข้ามบล็อก/วัตถุที่อ่านไม่ได้ %1 ชิ้น").arg(r.skipped) : QString()));
+    l->addWidget(info);
+    QRadioButton* asSolid = new QRadioButton("ขึ้นรูปเป็นชิ้นงานเลย หนา");
+    QRadioButton* asSketch = new QRadioButton("วางเป็นภาพร่าง แล้วค่อยดึงเอง");
+    asSolid->setChecked(true);
+    QDoubleSpinBox* th = new QDoubleSpinBox;
+    th->setRange(0.01, 100000);
+    th->setValue(10);
+    th->setSuffix(" มม.");
+    QHBoxLayout* row = new QHBoxLayout;
+    row->addWidget(asSolid);
+    row->addWidget(th);
+    l->addLayout(row);
+    l->addWidget(asSketch);
+    QDialogButtonBox* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    l->addWidget(bb);
+    if (dlg.exec() != QDialog::Accepted) return;
+    pushUndo();
+    Feature sk;
+    sk.type = FT::Sketch;
+    sk.id = model.newId();
+    sk.shapes = r.loops;
+    sk.name = QFileInfo(path).completeBaseName();
+    model.feats.push_back(sk);
+    if (asSolid->isChecked()) {
+      Feature ex;
+      ex.type = FT::Extrude;
+      ex.id = model.newId();
+      ex.sketch = sk.id;
+      ex.picks = FileIO::solidPicks(sk);
+      ex.dist = th->value();
+      ex.body = model.addBody(QFileInfo(path).completeBaseName(), defaultMat());
+      model.feats.push_back(ex);
+    } else {
+      setTool(Tool::Push);
+    }
+    rebuild();
+    view->fitAll();
+    return;
+  }
+  TopoDS_Shape s;
+  QString err;
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  bool ok = FileIO::importShape(path, s, &err);
+  QApplication::restoreOverrideCursor();
+  if (!ok) {
+    QMessageBox::warning(this, "นำเข้า", err);
+    return;
+  }
+  pushUndo();
+  Feature f;
+  f.type = FT::Import;
+  f.id = model.newId();
+  f.name = QFileInfo(path).fileName();
+  f.data = Model::shapeToText(s);
+  f.mode = M_NEW;
+  f.body = model.addBody(QFileInfo(path).completeBaseName(), defaultMat());
+  model.feats.push_back(f);
+  rebuild();
+  view->fitAll();
+}
+
+void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
+  static const QMap<QString, QPair<QString, QString>> F{{"step", {"step", "STEP (*.step *.stp)"}}, {"iges", {"igs", "IGES (*.igs *.iges)"}},
+                                                       {"stl", {"stl", "STL (*.stl)"}},           {"obj", {"obj", "OBJ (*.obj)"}},
+                                                       {"glb", {"glb", "glTF Binary (*.glb)"}},  {"brep", {"brep", "BREP (*.brep)"}}};
+  auto it = F.find(fmtName);
+  if (it == F.end()) return;
+  QString base = filePath.isEmpty() ? QString("งานช่างแคด") : QFileInfo(filePath).completeBaseName();
+  if (selectedOnly && model.body(selBody)) base = model.body(selBody)->name;
+  QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+  QString path = QFileDialog::getSaveFileName(this, "ส่งออก", dir + "/" + base + "." + it->first, it->second);
+  if (path.isEmpty()) return;
+  QString err;
+  QVector<int> ids;
+  if (selectedOnly && selBody) ids = {selBody};
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  bool ok = FileIO::exportModel(model, path, fmtName, ids, &err);
+  QApplication::restoreOverrideCursor();
+  if (ok) toast("ส่งออกแล้ว: " + QFileInfo(path).fileName());
+  else QMessageBox::warning(this, "ส่งออก", err);
+}
+
+void MainWindow::saveImage() {
+  QImage img;
+  if (!view->grab(img, view->width() * 2, view->height() * 2)) {
+    toast("บันทึกภาพไม่สำเร็จ", true);
+    return;
+  }
+  QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+  QString path = QFileDialog::getSaveFileName(this, "บันทึกภาพ", dir + "/ช่างแคด.png", "PNG (*.png)");
+  if (path.isEmpty()) return;
+  if (img.save(path)) toast("บันทึกภาพแล้ว");
+}
+
+void MainWindow::closeEvent(QCloseEvent* e) {
+  if (maybeSave()) e->accept();
+  else e->ignore();
+}
+
+// ---------------------------------------------------------------- viewer events
+void MainWindow::setTool(Tool t) {
+  for (QAbstractButton* b : toolGroup->buttons()) b->setChecked(Tool(b->property("tool").toInt()) == t && b->isEnabled());
+  view->setTool(t);
+  view->setPaintMaterial(curMat);
+  statusText->clear();
+}
+
+void MainWindow::onCommit(Feature f) {
+  pushUndo();
+  f.id = model.newId();
+  switch (f.type) {
+    case FT::Extrude:
+    case FT::Revolve:
+      if (f.body == 0 || !model.body(f.body)) f.body = model.addBody(bodyName(f.type), curMat.isEmpty() ? defaultMat() : defaultMat());
+      break;
+    case FT::Gear:
+      f.body = model.addBody(bodyName(f.type), model.ws == "mech" ? "brass" : defaultMat());
+      break;
+    case FT::Brick: {
+      static const char* cols[] = {"abs_red", "abs_yellow", "abs_blue", "abs_green", "abs_white"};
+      int n = 0;
+      for (const Feature& g : model.feats) if (g.type == FT::Brick) ++n;
+      f.body = model.addBody(bodyName(f.type), cols[n % 5]);
+      break;
+    }
+    case FT::Wall:
+      f.body = model.addBody(bodyName(f.type), model.ws == "arch" ? "plaster" : defaultMat());
+      break;
+    default:
+      break;
+  }
+  model.feats.push_back(f);
+  selFeature = f.id;
+  rebuild();
+  const Feature* nf = model.feat(f.id);
+  if (nf && !nf->err.isEmpty()) toast(nf->err, true);
+  else if (f.type == FT::Sketch) toast("วาดต่อได้ หรือกด P เพื่อดึงขึ้นเป็นชิ้นงาน");
+  if (model.bodies.size() == 1 && model.feats.size() <= 3) view->fitAll();
+}
+
+void MainWindow::onAppendShape(int sketchId, SkShape s) {
+  Feature* f = model.feat(sketchId);
+  if (!f) return;
+  pushUndo();
+  f->shapes.push_back(s);
+  selFeature = sketchId;
+  rebuild();
+}
+
+void MainWindow::onEditLast(const QString& text) {
+  QVector<double> n;
+  QRegularExpression re("[-+]?\\d*\\.?\\d+");
+  auto it = re.globalMatch(text);
+  while (it.hasNext()) n.push_back(it.next().captured(0).toDouble());
+  if (n.isEmpty()) return;
+  int id = selFeature ? selFeature : (model.feats.isEmpty() ? 0 : model.feats.last().id);
+  Feature* f = model.feat(id);
+  if (!f) return;
+  pushUndo();
+  double a = n[0], b = n.size() > 1 ? n[1] : n[0];
+  switch (f->type) {
+    case FT::Extrude: f->dist = f->dist < 0 && a > 0 ? -a : a; break;
+    case FT::Revolve: f->angle = std::clamp(a, 1.0, 360.0); break;
+    case FT::Fillet:
+    case FT::Chamfer:
+    case FT::Shell: f->r = std::abs(a); break;
+    case FT::Hole: f->dia = std::abs(a); if (n.size() > 1) f->depth = std::abs(b); break;
+    case FT::Gear: f->z = std::max(6, int(a)); if (n.size() > 1) f->m = std::abs(b); break;
+    case FT::Brick: f->nx = std::max(1, int(a)); f->ny = std::max(1, int(b)); break;
+    case FT::Wall: f->th = std::abs(a); if (n.size() > 1) f->h = std::abs(b); break;
+    case FT::Sketch:
+      if (!f->shapes.isEmpty()) {
+        SkShape& s = f->shapes.last();
+        if (s.t == "rect") { s.v[2] = (s.v[2] < 0 ? -1 : 1) * std::abs(a); s.v[3] = (s.v[3] < 0 ? -1 : 1) * std::abs(b); }
+        else if (s.t == "circle") s.v[2] = std::abs(a) / 2;
+        else if (s.t == "poly") { s.v[2] = std::abs(a); if (n.size() > 1) s.v[3] = std::max(3, int(b)); }
+      }
+      break;
+    default: break;
+  }
+  selFeature = id;
+  rebuild();
+  toast("แก้ " + Model::featureTitle(*model.feat(id)));
+}
+
+bool MainWindow::eventFilter(QObject* o, QEvent* e) {
+  if (chipsScroll && o == chipsScroll->viewport() && e->type() == QEvent::Wheel) {
+    QWheelEvent* w = static_cast<QWheelEvent*>(e);
+    QScrollBar* sb = chipsScroll->horizontalScrollBar();
+    sb->setValue(sb->value() - (w->angleDelta().y() + w->angleDelta().x()));
+    return true;
+  }
+  if (o == view && e->type() == QEvent::KeyPress) {
+    QKeyEvent* k = static_cast<QKeyEvent*>(e);
+    QString t = k->text();
+    if (!t.isEmpty() && (t[0].isDigit() || t == "." || t == "-" || t == "," ) && !(k->modifiers() & Qt::ControlModifier)) {
+      valueEdit->setFocus();
+      valueEdit->insert(t);
+      return true;
+    }
+    if (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter) {
+      view->enter();
+      return true;
+    }
+    if (k->key() == Qt::Key_Escape) {
+      if (view->tool() == Tool::Select) selectBody(0);
+      setTool(Tool::Select);
+      return true;
+    }
+    if (k->key() == Qt::Key_Delete && selFeature) {
+      deleteFeature(selFeature);
+      return true;
+    }
+  }
+  return QMainWindow::eventFilter(o, e);
+}
+
+void MainWindow::selectBody(int id) {
+  selBody = id;
+  if (id) selFeature = 0;
+  view->setSelectedBody(id);
+  fillTree();
+  fillProps();
+  if (id) tabs->setCurrentIndex(tabs->currentIndex());
+}
+
+void MainWindow::selectFeature(int id) {
+  selFeature = id;
+  const Feature* f = model.feat(id);
+  int sk = 0;
+  if (f) sk = f->type == FT::Sketch ? f->id : ((f->type == FT::Extrude || f->type == FT::Revolve) && !f->fromFace ? f->sketch : 0);
+  view->showSketch(sk);
+  view->refresh();
+  fillTimeline();
+  fillProps();
+  tabs->setCurrentIndex(0);
+}
+
+void MainWindow::deleteFeature(int id) {
+  int idx = model.indexOf(id);
+  if (idx < 0) return;
+  pushUndo();
+  int removed = 1;
+  if (model.feats[idx].type == FT::Sketch) {
+    for (int i = model.feats.size() - 1; i > idx; --i)
+      if ((model.feats[i].type == FT::Extrude || model.feats[i].type == FT::Revolve) && !model.feats[i].fromFace && model.feats[i].sketch == id) {
+        model.feats.remove(i);
+        ++removed;
+      }
+  }
+  model.feats.remove(model.indexOf(id));
+  selFeature = 0;
+  rebuild();
+  toast(removed > 1 ? QString("ลบภาพร่างพร้อมขั้นที่ใช้ภาพร่างนี้ รวม %1 ขั้น").arg(removed) : QString("ลบขั้นตอนแล้ว · กด Ctrl+Z เพื่อเอาคืน"));
+}
+
+void MainWindow::paintBody(int id, const QString& mat) {
+  Body* b = model.body(id);
+  if (!b || mat.isEmpty()) return;
+  pushUndo();
+  b->mat = mat;
+  view->refresh();
+  fillTree();
+  fillProps();
+  setTitle();
+  const Mat* m = MatLib::get().find(mat);
+  if (m) toast(QString("ใส่วัสดุ %1 ให้ %2").arg(m->name, b->name));
+}
+
+void MainWindow::toast(const QString& s, bool error) {
+  statusText->setStyleSheet(error ? "color:#c1121f;font-weight:600" : "color:#06a77d;font-weight:600");
+  statusText->setText(s);
+  QString copy = s;
+  QTimer::singleShot(error ? 9000 : 5000, this, [this, copy] {
+    if (statusText->text() == copy) statusText->clear();
+  });
+}
+
+// ---------------------------------------------------------------- panels
+void MainWindow::fillTree() {
+  QSignalBlocker block(tree);
+  tree->clear();
+  QTreeWidgetItem* bodies = new QTreeWidgetItem(tree, {QString("ชิ้นงาน (%1)").arg(model.bodies.size())});
+  bodies->setFlags(Qt::ItemIsEnabled);
+  QFont bf = bodies->font(0);
+  bf.setWeight(QFont::DemiBold);
+  bodies->setFont(0, bf);
+  for (const Body& b : model.bodies) {
+    QTreeWidgetItem* it = new QTreeWidgetItem(bodies, {b.name});
+    const Mat* m = MatLib::get().find(b.mat);
+    if (m) it->setIcon(0, MatLib::get().swatch(*m, 18));
+    it->setData(0, Qt::UserRole, b.id);
+    it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+    it->setCheckState(0, b.visible ? Qt::Checked : Qt::Unchecked);
+    it->setToolTip(0, m ? m->name : QString());
+    if (b.id == selBody) it->setSelected(true);
+  }
+  int nsk = 0;
+  for (const Feature& f : model.feats) if (f.type == FT::Sketch) ++nsk;
+  QTreeWidgetItem* sks = new QTreeWidgetItem(tree, {QString("ภาพร่าง (%1)").arg(nsk)});
+  sks->setFlags(Qt::ItemIsEnabled);
+  sks->setFont(0, bf);
+  for (const Feature& f : model.feats) {
+    if (f.type != FT::Sketch) continue;
+    QTreeWidgetItem* it = new QTreeWidgetItem(sks, {f.name.isEmpty() ? Model::featureTitle(f) : f.name});
+    it->setIcon(0, icon("sketch", 18));
+    it->setData(0, Qt::UserRole + 1, f.id);
+    if (f.id == selFeature) it->setSelected(true);
+  }
+  tree->expandAll();
+}
+
+void MainWindow::fillTimeline() {
+  while (QLayoutItem* it = chipsLay->takeAt(0)) {
+    if (it->widget()) it->widget()->deleteLater();
+    delete it;
+  }
+  static const QMap<FT, const char*> ic{{FT::Sketch, "sketch"}, {FT::Extrude, "push"},  {FT::Revolve, "revolve"}, {FT::Fillet, "fillet"},
+                                        {FT::Chamfer, "chamfer"}, {FT::Shell, "shell"}, {FT::Hole, "hole"},       {FT::Import, "import"},
+                                        {FT::Gear, "gear"},       {FT::Brick, "brick"}, {FT::Wall, "wall"}};
+  int i = 0;
+  for (const Feature& f : model.feats) {
+    ++i;
+    QToolButton* b = new QToolButton;
+    b->setObjectName("chip");
+    b->setText(QString("%1  %2").arg(i).arg(f.name.isEmpty() || f.type != FT::Import ? Model::featureTitle(f) : f.name));
+    b->setIcon(icon(ic.value(f.type, "sketch"), 16));
+    b->setIconSize(QSize(16, 16));
+    b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    b->setCheckable(true);
+    b->setChecked(f.id == selFeature);
+    b->setProperty("err", !f.err.isEmpty());
+    b->setProperty("off", f.off);
+    b->setCursor(Qt::PointingHandCursor);
+    b->setToolTip(f.err.isEmpty() ? QString("คลิกเพื่อแก้ค่า") : f.err);
+    b->setContextMenuPolicy(Qt::CustomContextMenu);
+    int id = f.id;
+    connect(b, &QToolButton::clicked, this, [this, id] { selectFeature(id); });
+    connect(b, &QToolButton::customContextMenuRequested, this, [this, id, b](const QPoint& p) {
+      QMenu m;
+      Feature* f = model.feat(id);
+      if (!f) return;
+      m.addAction("แก้ค่า", [this, id] { selectFeature(id); });
+      m.addAction(f->off ? "เปิดใช้ขั้นนี้" : "ปิดขั้นนี้ชั่วคราว", [this, id] {
+        Feature* g = model.feat(id);
+        if (!g) return;
+        pushUndo();
+        g->off = !g->off;
+        rebuild();
+      });
+      m.addAction("ลบขั้นนี้", [this, id] { deleteFeature(id); });
+      m.exec(b->mapToGlobal(p));
+    });
+    chipsLay->addWidget(b);
+  }
+  if (model.feats.isEmpty()) {
+    QLabel* e = new QLabel("ยังไม่มีขั้นตอน · เริ่มจากวาดรูปบนพื้น แล้วดึงขึ้น");
+    e->setObjectName("muted");
+    chipsLay->addWidget(e);
+  }
+  chipsLay->addStretch(1);
+  QTimer::singleShot(0, this, [this] {
+    if (chipsScroll->horizontalScrollBar()) chipsScroll->horizontalScrollBar()->setValue(chipsScroll->horizontalScrollBar()->maximum());
+  });
+}
+
+void MainWindow::fillProps() {
+  while (QLayoutItem* it = propsLay->takeAt(0)) {
+    if (it->widget()) it->widget()->deleteLater();
+    else if (it->layout()) {
+      QLayout* sub = it->layout();
+      while (sub->count() > 0) {
+        QLayoutItem* c = sub->takeAt(0);
+        if (!c) break;
+        if (c->widget()) c->widget()->deleteLater();
+        delete c;
+      }
+    }
+    delete it;
+  }
+  auto title = [&](const QString& t, const QString& sub = QString()) {
+    QLabel* l = new QLabel(t);
+    l->setObjectName("h2");
+    l->setWordWrap(true);
+    propsLay->addWidget(l);
+    if (!sub.isEmpty()) {
+      QLabel* s = new QLabel(sub);
+      s->setObjectName("muted");
+      s->setWordWrap(true);
+      propsLay->addWidget(s);
+    }
+  };
+  QFormLayout* form = new QFormLayout;
+  form->setLabelAlignment(Qt::AlignLeft);
+  form->setHorizontalSpacing(10);
+  form->setVerticalSpacing(8);
+  // deferred apply: the panel is rebuilt after every change, so never rebuild inside the widget's own signal
+  auto later = [this](std::function<void()> fn) {
+    QTimer::singleShot(0, this, [this, fn] {
+      pushUndo();
+      fn();
+      rebuild();
+    });
+  };
+  auto num = [&](const QString& label, double val, double lo, double hi, int dec, const QString& suffix, std::function<void(Feature&, double)> set) {
+    QDoubleSpinBox* sb = new QDoubleSpinBox;
+    sb->setRange(lo, hi);
+    sb->setDecimals(dec);
+    sb->setValue(val);
+    sb->setSuffix(suffix);
+    sb->setKeyboardTracking(false);
+    sb->setAccelerated(true);
+    int id = selFeature;
+    connect(sb, &QDoubleSpinBox::valueChanged, this, [this, id, set, later](double v) {
+      later([this, id, set, v] {
+        if (Feature* f = model.feat(id)) set(*f, v);
+      });
+    });
+    form->addRow(label, sb);
+  };
+  auto choice = [&](const QString& label, const QStringList& items, int cur, std::function<void(Feature&, int)> set) {
+    QComboBox* cb = new QComboBox;
+    cb->addItems(items);
+    cb->setCurrentIndex(cur);
+    int id = selFeature;
+    connect(cb, &QComboBox::currentIndexChanged, this, [this, id, set, later](int v) {
+      later([this, id, set, v] {
+        if (Feature* f = model.feat(id)) set(*f, v);
+      });
+    });
+    form->addRow(label, cb);
+  };
+
+  const Feature* f = model.feat(selFeature);
+  if (f) {
+    title(Model::featureTitle(*f), QString("ขั้นที่ %1 ในไทม์ไลน์").arg(model.indexOf(f->id) + 1));
+    if (!f->err.isEmpty()) {
+      QLabel* e = new QLabel(f->err);
+      e->setObjectName("error");
+      e->setWordWrap(true);
+      propsLay->addWidget(e);
+    }
+    const QString mm = " มม.";
+    switch (f->type) {
+      case FT::Sketch:
+        for (int i = 0; i < f->shapes.size() && i < 6; ++i) {
+          const SkShape& s = f->shapes[i];
+          auto setv = [i](int k, double scale = 1) {
+            return [i, k, scale](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[k] = v * scale; };
+          };
+          if (s.t == "rect") {
+            num(QString("รูปที่ %1 กว้าง").arg(i + 1), std::abs(s.v[2]), 0.01, 1e6, 2, mm,
+                [i](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[2] = (g.shapes[i].v[2] < 0 ? -v : v); });
+            num("ยาว", std::abs(s.v[3]), 0.01, 1e6, 2, mm,
+                [i](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[3] = (g.shapes[i].v[3] < 0 ? -v : v); });
+            num("มุมมน R", s.v[4], 0, 1e5, 2, mm, setv(4));
+            num("ตำแหน่ง X", s.v[0], -1e6, 1e6, 2, mm, setv(0));
+            num("ตำแหน่ง Y", s.v[1], -1e6, 1e6, 2, mm, setv(1));
+          } else if (s.t == "circle") {
+            num(QString("รูปที่ %1 Ø").arg(i + 1), s.v[2] * 2, 0.01, 1e6, 2, mm, setv(2, 0.5));
+            num("ศูนย์กลาง X", s.v[0], -1e6, 1e6, 2, mm, setv(0));
+            num("ศูนย์กลาง Y", s.v[1], -1e6, 1e6, 2, mm, setv(1));
+          } else if (s.t == "poly") {
+            num(QString("รูปที่ %1 รัศมี").arg(i + 1), s.v[2], 0.01, 1e6, 2, mm, setv(2));
+            num("จำนวนเหลี่ยม", s.v[3], 3, 64, 0, QString(), setv(3));
+          }
+        }
+        break;
+      case FT::Extrude:
+        num("ระยะ", f->dist, -1e6, 1e6, 2, mm, [](Feature& g, double v) { if (std::abs(v) > 1e-6) g.dist = v; });
+        choice("แบบ", {"อัตโนมัติ", "เพิ่มเนื้อ", "เจาะออก", "แยกเป็นชิ้นใหม่"}, f->mode, [](Feature& g, int v) { g.mode = v; });
+        break;
+      case FT::Revolve:
+        num("มุม", f->angle, 1, 360, 1, "°", [](Feature& g, double v) { g.angle = v; });
+        choice("แกนหมุน", {"แกน X ของภาพร่าง", "แกน Y ของภาพร่าง", "ขอบซ้ายของรูป", "ขอบล่างของรูป"}, f->axis, [](Feature& g, int v) { g.axis = v; });
+        choice("แบบ", {"อัตโนมัติ", "เพิ่มเนื้อ", "เจาะออก", "แยกเป็นชิ้นใหม่"}, f->mode, [](Feature& g, int v) { g.mode = v; });
+        break;
+      case FT::Fillet: num("รัศมี R", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
+      case FT::Chamfer: num("ระยะลบเหลี่ยม", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
+      case FT::Shell: num("ความหนาผนัง", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
+      case FT::Hole:
+        num("Ø รู", f->dia, 0.1, 1e5, 2, mm, [](Feature& g, double v) { g.dia = v; });
+        num("ความลึก (0 = ทะลุ)", f->depth, 0, 1e6, 2, mm, [](Feature& g, double v) { g.depth = v; });
+        break;
+      case FT::Gear: {
+        num("จำนวนฟัน", f->z, 6, 400, 0, QString(), [](Feature& g, double v) { g.z = int(v); });
+        num("โมดูล", f->m, 0.2, 50, 2, QString(), [](Feature& g, double v) { g.m = v; });
+        num("มุมกดฟัน", f->pa, 14.5, 30, 1, "°", [](Feature& g, double v) { g.pa = v; });
+        num("ความหนา", f->th, 0.5, 1e4, 2, mm, [](Feature& g, double v) { g.th = v; });
+        num("รูเพลา Ø", f->bore, 0, 1e4, 2, mm, [](Feature& g, double v) { g.bore = v; });
+        QLabel* info = new QLabel(QString("วงพิตช์ Ø%1 · วงนอก Ø%2 มม.<br>คู่ขบกันต้องใช้โมดูลเท่ากัน ระยะแกน = m×(z1+z2)/2")
+                                      .arg(fmt(f->m * f->z), fmt(f->m * (f->z + 2))));
+        info->setObjectName("muted");
+        info->setWordWrap(true);
+        propsLay->addLayout(form);
+        form = new QFormLayout;
+        propsLay->addWidget(info);
+        break;
+      }
+      case FT::Brick:
+        num("ปุ่มแนว X", f->nx, 1, 16, 0, QString(), [](Feature& g, double v) { g.nx = int(v); });
+        num("ปุ่มแนว Y", f->ny, 1, 16, 0, QString(), [](Feature& g, double v) { g.ny = int(v); });
+        break;
+      case FT::Wall:
+        num("ความหนา", f->th, 1, 1e4, 0, mm, [](Feature& g, double v) { g.th = v; });
+        num("ความสูง", f->h, 1, 1e5, 0, mm, [](Feature& g, double v) { g.h = v; });
+        break;
+      case FT::Import:
+        break;
+    }
+    propsLay->addLayout(form);
+    QHBoxLayout* row = new QHBoxLayout;
+    QPushButton* off = new QPushButton(f->off ? "เปิดใช้ขั้นนี้" : "ปิดชั่วคราว");
+    QPushButton* del = new QPushButton("ลบขั้นนี้");
+    del->setObjectName("danger");
+    int id = f->id;
+    connect(off, &QPushButton::clicked, this, [this, id] {
+      QTimer::singleShot(0, this, [this, id] {
+        if (Feature* g = model.feat(id)) {
+          pushUndo();
+          g->off = !g->off;
+          rebuild();
+        }
+      });
+    });
+    connect(del, &QPushButton::clicked, this, [this, id] { QTimer::singleShot(0, this, [this, id] { deleteFeature(id); }); });
+    row->addWidget(off);
+    row->addWidget(del);
+    propsLay->addLayout(row);
+  } else if (Body* b = model.body(selBody)) {
+    title(b->name, "ชิ้นงาน");
+    QLineEdit* name = new QLineEdit(b->name);
+    int id = b->id;
+    connect(name, &QLineEdit::editingFinished, this, [this, id, name] {
+      QString n = name->text().trimmed();
+      Body* bb = model.body(id);
+      if (!bb || n.isEmpty() || n == bb->name) return;
+      QTimer::singleShot(0, this, [this, id, n] {
+        if (Body* bb2 = model.body(id)) {
+          pushUndo();
+          bb2->name = n;
+          fillTree();
+          fillProps();
+          setTitle();
+        }
+      });
+    });
+    form->addRow("ชื่อ", name);
+    const Mat* m = MatLib::get().find(b->mat);
+    QPushButton* mb = new QPushButton(m ? m->name : QString("ไม่มีวัสดุ"));
+    if (m) mb->setIcon(MatLib::get().swatch(*m, 22));
+    connect(mb, &QPushButton::clicked, this, [this] { tabs->setCurrentIndex(1); });
+    form->addRow("วัสดุ", mb);
+    propsLay->addLayout(form);
+    if (model.shape.contains(id)) {
+      GProp_GProps g;
+      BRepGProp::VolumeProperties(model.shape[id], g);
+      Bnd_Box bb;
+      BRepBndLib::Add(model.shape[id], bb);
+      double x0, y0, z0, x1, y1, z1;
+      bb.Get(x0, y0, z0, x1, y1, z1);
+      QLabel* info = new QLabel(QString("ขนาด %1 × %2 × %3 มม.<br>ปริมาตร %4 ซม³")
+                                    .arg(fmt(x1 - x0), fmt(y1 - y0), fmt(z1 - z0), fmt(std::abs(g.Mass()) / 1000.0)));
+      info->setObjectName("muted");
+      propsLay->addWidget(info);
+    }
+    QPushButton* ex = new QPushButton("ส่งออกเฉพาะชิ้นนี้ (STL)…");
+    connect(ex, &QPushButton::clicked, this, [this] { exportFile("stl", true); });
+    propsLay->addWidget(ex);
+  } else {
+    title("ยังไม่ได้เลือกอะไร", "คลิกชิ้นงานในจอ หรือคลิกขั้นตอนด้านล่างเพื่อแก้ค่า");
+    QLabel* how = new QLabel(
+        "<b>หลัก 3 ท่า</b><br>1. <b>วาด</b> สี่เหลี่ยม วงกลม หรือเส้น บนพื้นหรือบนหน้าชิ้นงาน<br>"
+        "2. <b>ดึง</b> พื้นที่ที่วาดขึ้นเป็นชิ้นงาน ลากลงเพื่อเจาะ<br>3. <b>แต่ง</b> ลบมุมมน ลบเหลี่ยม ทำเปลือกบาง<br><br>"
+        "ทุกขั้นเก็บไว้ในไทม์ไลน์ด้านล่าง คลิกแก้ตัวเลขย้อนหลังได้ตลอด<br><br>"
+        "<b>คีย์ลัด</b> R สี่เหลี่ยม · C วงกลม · L เส้น · P ดึง · F มน · H รู · M วัสดุ · Esc ยกเลิก · Ctrl+Z ย้อนกลับ");
+    how->setObjectName("muted");
+    how->setWordWrap(true);
+    propsLay->addWidget(how);
+    delete form;
+    form = nullptr;
+  }
+  propsLay->addStretch(1);
+}
+
+void MainWindow::fillMaterials() {
+  MatLib& lib = MatLib::get();
+  QString cat = matCat->currentData().toString();
+  {
+    QSignalBlocker b(matCat);
+    QString keep = matCat->currentText();
+    matCat->clear();
+    matCat->addItem("วัสดุทั้งหมด", QString());
+    for (const QString& c : lib.cats()) matCat->addItem(c, c);
+    int i = matCat->findData(cat);
+    matCat->setCurrentIndex(i < 0 ? 0 : i);
+  }
+  QString q = matSearch->text().trimmed();
+  matList->clear();
+  for (const Mat& m : lib.mats) {
+    if (!cat.isEmpty() && m.cat != cat) continue;
+    if (!q.isEmpty() && !m.name.contains(q, Qt::CaseInsensitive)) continue;
+    QListWidgetItem* it = new QListWidgetItem(lib.swatch(m, 54), m.name);
+    it->setData(Qt::UserRole, m.id);
+    it->setToolTip(m.name);
+    it->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    matList->addItem(it);
+    if (m.id == curMat) it->setSelected(true);
+  }
+}
+
+// ---------------------------------------------------------------- demo documents (also used for screenshots and tests)
+static EdgeRef findEdge(const TopoDS_Shape& s, std::function<bool(const EdgeRef&, const TopoDS_Edge&)> pred);
+
+void MainWindow::loadDemo(const QString& which) {
+  model.clear();
+  auto add = [&](Feature f) {
+    f.id = model.newId();
+    model.feats.push_back(f);
+    return f.id;
+  };
+  if (which == "arch") {
+    model.ws = "arch";
+    Feature sk;
+    sk.type = FT::Sketch;
+    SkShape r;
+    r.t = "rect";
+    r.v[0] = -300; r.v[1] = -300; r.v[2] = 8600; r.v[3] = 6600;
+    sk.shapes = {r};
+    int skid = add(sk);
+    Feature ex;
+    ex.type = FT::Extrude;
+    ex.sketch = skid;
+    ex.picks = {QPointF(0, 0)};
+    ex.dist = 150;
+    ex.body = model.addBody("พื้น ค.ส.ล.", "concrete");
+    add(ex);
+    Feature w;
+    w.type = FT::Wall;
+    w.pl.o = gp_Pnt(0, 0, 150);
+    w.pts = {{0, 0}, {8000, 0}, {8000, 6000}, {0, 6000}, {0, 0}};
+    w.th = 150;
+    w.h = 2800;
+    w.body = model.addBody("ผนังภายนอก", "brick");
+    add(w);
+    Feature w2;
+    w2.type = FT::Wall;
+    w2.pl.o = gp_Pnt(0, 0, 150);
+    w2.pts = {{4500, 0}, {4500, 6000}};
+    w2.th = 100;
+    w2.h = 2800;
+    w2.body = model.addBody("ผนังกั้นห้อง", "plaster");
+    add(w2);
+    // door and windows cut through the front wall (face at y = -75)
+    Feature op;
+    op.type = FT::Sketch;
+    op.pl.o = gp_Pnt(0, -75, 0);
+    op.pl.n = gp_Dir(0, -1, 0);
+    op.pl.x = gp_Dir(1, 0, 0);
+    SkShape d;
+    d.t = "rect";
+    d.v[0] = 1800; d.v[1] = 150; d.v[2] = 1000; d.v[3] = 2200;
+    SkShape w1 = d;
+    w1.v[0] = 5200; w1.v[1] = 1050; w1.v[2] = 1200; w1.v[3] = 1200;
+    SkShape w3 = w1;
+    w3.v[0] = 3000;
+    op.shapes = {d, w1, w3};
+    op.host = 0;
+    int opid = add(op);
+    Feature cut;
+    cut.type = FT::Extrude;
+    cut.sketch = opid;
+    cut.picks = {QPointF(2300, 1000), QPointF(5800, 1600), QPointF(3600, 1600)};
+    cut.dist = -150;
+    cut.mode = M_CUT;
+    cut.body = model.bodies[1].id;
+    add(cut);
+    filePath.clear();
+  } else if (which == "toy") {
+    model.ws = "toy";
+    const char* cols[] = {"abs_red", "abs_yellow", "abs_blue"};
+    int nx[] = {2, 2, 2}, ny[] = {4, 2, 3};
+    double xs[] = {0, 24, 0}, ys[] = {0, 0, 40};
+    for (int i = 0; i < 3; ++i) {
+      Feature b;
+      b.type = FT::Brick;
+      b.pl.o = gp_Pnt(xs[i], ys[i], 0);
+      b.nx = nx[i];
+      b.ny = ny[i];
+      b.body = model.addBody(QString("ตัวต่อ %1").arg(i + 1), cols[i]);
+      add(b);
+    }
+  } else {
+    model.ws = "mech";
+    // flange: rounded base 80 x 80 x 10, boss Ø44 x 25, bore Ø20, 4 x M6 clearance holes, fillets
+    Feature sk;
+    sk.type = FT::Sketch;
+    SkShape r;
+    r.t = "rect";
+    r.v[0] = -40; r.v[1] = -40; r.v[2] = 80; r.v[3] = 80; r.v[4] = 8;
+    sk.shapes = {r};
+    int s1 = add(sk);
+    int body = model.addBody("หน้าแปลนยึดเพลา", "alu_raw");
+    Feature e1;
+    e1.type = FT::Extrude;
+    e1.sketch = s1;
+    e1.picks = {QPointF(0, 0)};
+    e1.dist = 10;
+    e1.body = body;
+    add(e1);
+    Feature sk2;
+    sk2.type = FT::Sketch;
+    sk2.pl.o = gp_Pnt(0, 0, 10);
+    sk2.host = body;
+    SkShape c;
+    c.t = "circle";
+    c.v[2] = 22;
+    sk2.shapes = {c};
+    int s2 = add(sk2);
+    Feature e2;
+    e2.type = FT::Extrude;
+    e2.sketch = s2;
+    e2.picks = {QPointF(0, 0)};
+    e2.dist = 25;
+    e2.body = body;
+    add(e2);
+    Feature h;
+    h.type = FT::Hole;
+    h.pl.o = gp_Pnt(0, 0, 35);
+    h.dia = 20;
+    h.body = body;
+    add(h);
+    for (int i = 0; i < 4; ++i) {
+      Feature hh;
+      hh.type = FT::Hole;
+      hh.pl.o = gp_Pnt(i % 2 ? 28 : -28, i / 2 ? 28 : -28, 10);
+      hh.dia = 6.6;
+      hh.body = body;
+      add(hh);
+    }
+    model.rebuild();
+    Feature fl;
+    fl.type = FT::Fillet;
+    fl.body = body;
+    fl.r = 3;
+    fl.edges.push_back(findEdge(model.shape[body], [](const EdgeRef& e, const TopoDS_Edge&) {
+      return std::abs(e.p.Z() - 10) < 1e-3 && std::abs(std::hypot(e.p.X(), e.p.Y()) - 22) < 1e-3;
+    }));
+    add(fl);
+    model.rebuild();
+    Feature f2;
+    f2.type = FT::Fillet;
+    f2.body = body;
+    f2.r = 1.5;
+    f2.edges.push_back(findEdge(model.shape[body], [](const EdgeRef& e, const TopoDS_Edge&) {
+      return std::abs(e.p.Z() - 35) < 1e-3 && std::abs(std::hypot(e.p.X(), e.p.Y()) - 22) < 1e-3;
+    }));
+    add(f2);
+    Feature g;
+    g.type = FT::Gear;
+    g.pl.o = gp_Pnt(110, 0, 0);
+    g.z = 24;
+    g.m = 2.5;
+    g.th = 12;
+    g.bore = 20;
+    g.body = model.addBody("เฟือง 24 ฟัน", "brass");
+    add(g);
+  }
+  undoStack.clear();
+  redoStack.clear();
+  selBody = selFeature = 0;
+  dirty = false;
+  setWorkspace(model.ws, true);
+  rebuild();
+  view->fitAll();
+}
+
+static EdgeRef findEdge(const TopoDS_Shape& s, std::function<bool(const EdgeRef&, const TopoDS_Edge&)> pred) {
+  for (TopExp_Explorer ex(s, TopAbs_EDGE); ex.More(); ex.Next()) {
+    TopoDS_Edge e = TopoDS::Edge(ex.Current());
+    EdgeRef r = Model::edgeRef(e);
+    if (pred(r, e)) return r;
+  }
+  return EdgeRef();
+}

@@ -1,0 +1,21 @@
+ChangCAD uses the following open-source components. Each is used as a separate,
+dynamically linked library (DLL) and can be replaced by the user.
+
+Qt 6 (Qt Core, Gui, Widgets, Svg)
+  https://www.qt.io  -  GNU LGPL version 3
+  Source code: https://download.qt.io/official_releases/qt/
+
+Open CASCADE Technology (OCCT)
+  https://dev.opencascade.org  -  GNU LGPL version 2.1 with the Open CASCADE exception
+  Source code: https://github.com/Open-Cascade-SAS/OCCT
+
+FreeType, FreeImage, libpng, libjpeg, zlib and other libraries that OCCT loads
+  Taken from the conda-forge builds, each under its own licence (FreeType License,
+  FreeImage Public License, libpng licence, IJG licence, zlib licence).
+  https://conda-forge.org
+
+Prompt typeface (Cadson Demak)
+  https://fonts.google.com/specimen/Prompt  -  SIL Open Font License 1.1 (Prompt-font-OFL.txt)
+
+Microsoft Visual C++ runtime
+  Redistributed under the Microsoft Visual Studio redistribution terms.
