@@ -35,6 +35,8 @@
 #include <QScrollBar>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSlider>
+#include <QStackedWidget>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QSplitter>
@@ -109,6 +111,16 @@ static const QMap<QString, QString>& iconPaths() {
       {"ws_toy", "M3 16v-4l2-4h9l4 4h3v4zM5.5 17a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M15.5 17a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0"},
       {"sketch", "M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"},
       {"import", "M12 3v12M7 10l5 5 5-5M4 21h16"},
+      {"move", "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"},
+      {"mate", "M4 4h7v7H4zM13 13h7v7h-7zM7.5 11v6.5H13"},
+      {"jrev", "M12 3v18M4.5 10.5a7.5 3.5 0 0 0 15 0M16.5 7.5l3 3-3.5 1"},
+      {"jslide", "M3 18h18M7 8h7v6H7zM16.5 11H21M19 9l2 2-2 2"},
+      {"jfix", "M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5zM12 15v2"},
+      {"couple", "M13 9a5 5 0 1 1-10 0a5 5 0 1 1 10 0M21 15.5a4 4 0 1 1-8 0a4 4 0 1 1 8 0M8 4v2M8 12v2M17 10.5v2M17 18.5v2"},
+      {"play", "M7 4l13 8-13 8z"},
+      {"pause", "M7 4h3.5v16H7zM13.5 4H17v16h-3.5z"},
+      {"restart", "M4 4v6h6M4.6 10A8 8 0 1 1 6 16.5"},
+      {"explode", "M9 9h6v6H9zM4 4l3 3M20 4l-3 3M4 20l3-3M20 20l-3-3"},
   };
   return I;
 }
@@ -248,6 +260,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setCentralWidget(root);
 
   view->setModel(&model);
+  view->onAsmEdit = [this](const QString& what, std::function<void()> edit) { asmChange(what, std::move(edit)); };
   connect(view, &Viewer::commit, this, &MainWindow::onCommit);
   connect(view, &Viewer::appendShape, this, &MainWindow::onAppendShape);
   connect(view, &Viewer::editLast, this, &MainWindow::onEditLast);
@@ -287,6 +300,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   sc(QKeySequence("W"), [this] { setTool(Tool::Wall); });
   sc(QKeySequence("M"), [this] { setTool(Tool::Paint); });
   sc(QKeySequence("Space"), [this] { setTool(Tool::Select); });
+  sc(QKeySequence("G"), [this] {
+    if (asmStage) setTool(Tool::Move);
+  });
   sc(QKeySequence("Ctrl+0"), [this] { view->fitAll(); });
 
   MatLib::get().init();
@@ -407,11 +423,17 @@ QWidget* MainWindow::buildHeader() {
   QToolButton* s1 = new QToolButton;
   s1->setObjectName("stageOn");
   s1->setText("ออกแบบชิ้นงาน");
+  s1->setCursor(Qt::PointingHandCursor);
+  s1->setToolTip("วาดและขึ้นรูปชิ้นงานทีละชิ้น");
   QToolButton* s2 = new QToolButton;
   s2->setObjectName("stage");
   s2->setText("ประกอบ && เล่นการทำงาน");
-  s2->setEnabled(false);
-  s2->setToolTip("หน้าประกอบและเล่นการทำงาน มาในรอบถัดไปของช่วงที่ 1");
+  s2->setCursor(Qt::PointingHandCursor);
+  s2->setToolTip("จัดวางชิ้นงานเข้าด้วยกัน ใส่ข้อต่อ แล้วกดเล่นดูการทำงานของเครื่อง");
+  stageBtn[0] = s1;
+  stageBtn[1] = s2;
+  connect(s1, &QToolButton::clicked, this, [this] { setStage(false); });
+  connect(s2, &QToolButton::clicked, this, [this] { setStage(true); });
   sl->addWidget(s1);
   sl->addWidget(s2);
   l->addWidget(stage);
@@ -482,7 +504,61 @@ QWidget* MainWindow::buildRibbon() {
   group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "M")});
   group("ตรวจ", {toolButton("measure", "วัดระยะ", Tool::Measure)});
   l->addStretch(1);
-  return r;
+
+  // assembly page ribbon: same three-step idea, different tools
+  QWidget* r2 = new QWidget;
+  r2->setObjectName("ribbon");
+  QHBoxLayout* l2 = new QHBoxLayout(r2);
+  l2->setContentsMargins(12, 6, 12, 6);
+  l2->setSpacing(6);
+  l = l2;  // the group() helper adds to `l`
+  group(" ", {toolButton("select", "เลือก", Tool::Select, "Space")});
+  group("1 จัดวาง", {toolButton("move", "ย้าย / หมุน", Tool::Move, "G"), toolButton("mate", "ประกบ", Tool::Mate)});
+  group("2 ข้อต่อ", {toolButton("jrev", "หมุนรอบแกน", Tool::JRevolve), toolButton("jslide", "เลื่อน", Tool::JSlide),
+                     toolButton("jfix", "ยึดติด", Tool::JFix)});
+  group("3 ขับเคลื่อน", {toolButton("couple", "ขบกัน", Tool::Couple)});
+  {
+    QFrame* g = new QFrame;
+    g->setObjectName("grpY");
+    QVBoxLayout* gv = new QVBoxLayout(g);
+    gv->setContentsMargins(5, 4, 5, 2);
+    gv->setSpacing(0);
+    QHBoxLayout* row = new QHBoxLayout;
+    row->setSpacing(2);
+    playBtn = new QToolButton;
+    playBtn->setObjectName("tb");
+    playBtn->setIconSize(QSize(24, 24));
+    playBtn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    playBtn->setAutoRaise(true);
+    playBtn->setCursor(Qt::PointingHandCursor);
+    playBtn->setToolTip("เล่น / หยุดการทำงานของเครื่อง");
+    connect(playBtn, &QToolButton::clicked, this, [this] { setPlaying(!playing); });
+    QToolButton* rs = new QToolButton;
+    rs->setObjectName("tb");
+    rs->setIcon(icon("restart"));
+    rs->setIconSize(QSize(24, 24));
+    rs->setText("เริ่มใหม่");
+    rs->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    rs->setAutoRaise(true);
+    rs->setCursor(Qt::PointingHandCursor);
+    connect(rs, &QToolButton::clicked, this, [this] { resetMotion(); });
+    row->addWidget(playBtn);
+    row->addWidget(rs);
+    gv->addLayout(row);
+    QLabel* lab = new QLabel("เล่นการทำงาน");
+    lab->setObjectName("grpLabelY");
+    lab->setAlignment(Qt::AlignCenter);
+    gv->addWidget(lab);
+    l2->addWidget(g);
+  }
+  group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "M")});
+  l2->addStretch(1);
+
+  ribbonStack = new QStackedWidget;
+  ribbonStack->addWidget(r);
+  ribbonStack->addWidget(r2);
+  ribbonStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  return ribbonStack;
 }
 
 void MainWindow::rebuildWorkspaceGroup() {
@@ -828,6 +904,80 @@ QWidget* MainWindow::buildTimeline() {
   QLabel* tip = new QLabel("คลิกขั้นไหนก็แก้ตัวเลขได้ · คลิกขวาเพื่อลบหรือปิดชั่วคราว");
   tip->setObjectName("muted");
   l->addWidget(tip);
+  bottomStack = new QStackedWidget;
+  bottomStack->addWidget(t);
+  bottomStack->addWidget(buildPlayBar());
+  bottomStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  return bottomStack;
+}
+
+QWidget* MainWindow::buildPlayBar() {
+  QWidget* t = new QWidget;
+  t->setObjectName("timeline");
+  QHBoxLayout* l = new QHBoxLayout(t);
+  l->setContentsMargins(14, 6, 14, 6);
+  l->setSpacing(10);
+  playBtn2 = new QToolButton;
+  playBtn2->setObjectName("chip");
+  playBtn2->setIconSize(QSize(16, 16));
+  playBtn2->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  playBtn2->setCursor(Qt::PointingHandCursor);
+  connect(playBtn2, &QToolButton::clicked, this, [this] { setPlaying(!playing); });
+  l->addWidget(playBtn2);
+  playTime = new QLabel("0.0 วิ");
+  playTime->setObjectName("muted");
+  playTime->setMinimumWidth(56);
+  l->addWidget(playTime);
+  QLabel* sp = new QLabel("ความเร็ว");
+  sp->setObjectName("h3");
+  l->addWidget(sp);
+  QComboBox* rate = new QComboBox;
+  rate->addItems({"¼×", "½×", "1×", "2×", "4×"});
+  rate->setCurrentIndex(2);
+  connect(rate, &QComboBox::currentIndexChanged, this, [this](int i) {
+    static const double r[] = {0.25, 0.5, 1, 2, 4};
+    playRate = r[std::clamp(i, 0, 4)];
+  });
+  l->addWidget(rate);
+  QLabel* ex = new QLabel("แยกชิ้น");
+  ex->setObjectName("h3");
+  l->addWidget(ex);
+  explodeSlider = new QSlider(Qt::Horizontal);
+  explodeSlider->setRange(0, 100);
+  explodeSlider->setFixedWidth(150);
+  explodeSlider->setToolTip("เลื่อนไปขวาเพื่อแยกชิ้นส่วนออกจากกัน เลื่อนกลับเพื่อรวม");
+  connect(explodeSlider, &QSlider::valueChanged, this, [this](int v) { view->setExplode(v / 100.0); });
+  l->addWidget(explodeSlider);
+  QFrame* sep = new QFrame;
+  sep->setFrameShape(QFrame::VLine);
+  sep->setStyleSheet("color:#e2e0db");
+  l->addWidget(sep);
+  QLabel* jl = new QLabel("ข้อต่อ");
+  jl->setObjectName("h3");
+  l->addWidget(jl);
+  QScrollArea* sc = new QScrollArea;
+  sc->setFrameShape(QFrame::NoFrame);
+  sc->setWidgetResizable(true);
+  sc->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  sc->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  sc->setFixedHeight(44);
+  QWidget* host = new QWidget;
+  host->setObjectName("chips");
+  jointLay = new QHBoxLayout(host);
+  jointLay->setContentsMargins(0, 0, 0, 0);
+  jointLay->setSpacing(6);
+  sc->setWidget(host);
+  l->addWidget(sc, 1);
+
+  playTimer = new QTimer(this);
+  playTimer->setInterval(16);
+  connect(playTimer, &QTimer::timeout, this, [this] {
+    double dt = playClock.restart() / 1000.0;
+    playT += std::min(dt, 0.1) * playRate;
+    view->setTime(playT);
+    playTime->setText(QString::number(playT, 'f', 1) + " วิ");
+  });
+  setPlaying(false);
   return t;
 }
 
@@ -862,6 +1012,7 @@ void MainWindow::redo() {
 void MainWindow::rebuild(bool) {
   QApplication::setOverrideCursor(Qt::WaitCursor);
   model.rebuild();
+  model.pruneJoints();
   QApplication::restoreOverrideCursor();
   if (selBody && !model.body(selBody)) selBody = 0;
   if (selFeature && !model.feat(selFeature)) selFeature = 0;
@@ -870,6 +1021,7 @@ void MainWindow::rebuild(bool) {
   fillTree();
   fillTimeline();
   fillProps();
+  fillJointChips();
   setTitle();
   undoBtn->setEnabled(!undoStack.isEmpty());
   redoBtn->setEnabled(!redoStack.isEmpty());
@@ -1075,7 +1227,7 @@ void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
   QVector<int> ids;
   if (selectedOnly && selBody) ids = {selBody};
   QApplication::setOverrideCursor(Qt::WaitCursor);
-  bool ok = FileIO::exportModel(model, path, fmtName, ids, &err);
+  bool ok = FileIO::exportModel(model, path, fmtName, ids, &err, asmStage);
   QApplication::restoreOverrideCursor();
   if (ok) toast("ส่งออกแล้ว: " + QFileInfo(path).fileName());
   else QMessageBox::warning(this, "ส่งออก", err);
@@ -1100,6 +1252,8 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 
 // ---------------------------------------------------------------- viewer events
 void MainWindow::setTool(Tool t) {
+  // assembly edits work on the parts at rest: stop the motion and gather exploded parts first
+  if (asmStage && t != Tool::Select && t != Tool::Paint && (playT != 0 || explodeSlider->value() != 0)) resetMotion();
   for (QAbstractButton* b : toolGroup->buttons()) b->setChecked(Tool(b->property("tool").toInt()) == t && b->isEnabled());
   view->setTool(t);
   view->setPaintMaterial(curMat);
@@ -1222,6 +1376,7 @@ void MainWindow::selectBody(int id) {
   view->setSelectedBody(id);
   fillTree();
   fillProps();
+  if (asmStage) fillJointChips();
   if (id) tabs->setCurrentIndex(tabs->currentIndex());
 }
 
@@ -1287,7 +1442,10 @@ void MainWindow::fillTree() {
   bf.setWeight(QFont::DemiBold);
   bodies->setFont(0, bf);
   for (const Body& b : model.bodies) {
-    QTreeWidgetItem* it = new QTreeWidgetItem(bodies, {b.name});
+    QString label = b.name;
+    if (asmStage)
+      if (const Joint* j = model.jointOf(b.id)) label += "  ·  " + jointText(*j);
+    QTreeWidgetItem* it = new QTreeWidgetItem(bodies, {label});
     const Mat* m = MatLib::get().find(b.mat);
     if (m) it->setIcon(0, MatLib::get().swatch(*m, 18));
     it->setData(0, Qt::UserRole, b.id);
@@ -1295,6 +1453,10 @@ void MainWindow::fillTree() {
     it->setCheckState(0, b.visible ? Qt::Checked : Qt::Unchecked);
     it->setToolTip(0, m ? m->name : QString());
     if (b.id == selBody) it->setSelected(true);
+  }
+  if (asmStage) {
+    tree->expandAll();
+    return;
   }
   int nsk = 0;
   for (const Feature& f : model.feats) if (f.type == FT::Sketch) ++nsk;
@@ -1366,6 +1528,10 @@ void MainWindow::fillTimeline() {
 }
 
 void MainWindow::fillProps() {
+  if (asmStage) {
+    fillAsmProps();
+    return;
+  }
   while (QLayoutItem* it = propsLay->takeAt(0)) {
     if (it->widget()) it->widget()->deleteLater();
     else if (it->layout()) {
@@ -1677,6 +1843,102 @@ void MainWindow::loadDemo(const QString& which) {
     cut.body = model.bodies[1].id;
     add(cut);
     filePath.clear();
+  } else if (which == "gears") {
+    // a small gearbox for the assembly page: plate, three meshing gears, a shaft and a sliding rack-like bar
+    model.ws = "mech";
+    Feature pl;
+    pl.type = FT::Sketch;
+    SkShape r;
+    r.t = "rect";
+    r.v[0] = -70; r.v[1] = -45; r.v[2] = 150; r.v[3] = 130; r.v[4] = 8;
+    pl.shapes = {r};
+    int plid = add(pl);
+    Feature ex;
+    ex.type = FT::Extrude;
+    ex.sketch = plid;
+    ex.picks = {QPointF(0, 0)};
+    ex.dist = 8;
+    ex.body = model.addBody("แผ่นฐาน", "alu_raw");
+    add(ex);
+    struct G { const char* name; const char* mat; int z; double x, y; };
+    const G gs[] = {{"เฟืองขับ 30 ฟัน", "brass", 30, -25, 0}, {"เฟือง 15 ฟัน", "steel", 15, 20, 0}, {"เฟือง 20 ฟัน", "abs_blue", 20, 20 + 35 * 0.80901699, 35 * 0.58778525}};
+    int gb[3];
+    for (int i = 0; i < 3; ++i) {
+      Feature g;
+      g.type = FT::Gear;
+      g.z = gs[i].z;
+      g.m = 2;
+      g.th = 10;
+      g.bore = 8;
+      g.pl.o = gp_Pnt(gs[i].x, gs[i].y, 12);
+      g.body = gb[i] = model.addBody(QString::fromUtf8(gs[i].name), gs[i].mat);
+      add(g);
+    }
+    // shaft through the driving gear
+    Feature sh;
+    sh.type = FT::Sketch;
+    sh.pl.o = gp_Pnt(-25, 0, 8);
+    SkShape c;
+    c.t = "circle";
+    c.v[2] = 4;
+    sh.shapes = {c};
+    int shid = add(sh);
+    Feature se;
+    se.type = FT::Extrude;
+    se.sketch = shid;
+    se.picks = {QPointF(0, 0)};
+    se.dist = 40;
+    se.mode = M_NEW;
+    se.body = model.addBody("เพลา", "steel");
+    add(se);
+    // a sliding block next to the gears
+    Feature bk;
+    bk.type = FT::Sketch;
+    bk.pl.o = gp_Pnt(0, 0, 8);
+    SkShape br;
+    br.t = "rect";
+    br.v[0] = -60; br.v[1] = 50; br.v[2] = 40; br.v[3] = 22; br.v[4] = 3;
+    bk.shapes = {br};
+    int bkid = add(bk);
+    Feature be;
+    be.type = FT::Extrude;
+    be.sketch = bkid;
+    be.picks = {QPointF(-40, 61)};
+    be.dist = 16;
+    be.mode = M_NEW;
+    be.body = model.addBody("แท่นเลื่อน", "abs_red");
+    add(be);
+    model.rebuild();
+    auto joint = [&](int body, int type, gp_Pnt o, gp_Dir d) {
+      Joint j;
+      j.id = model.newId();
+      j.type = type;
+      j.body = body;
+      j.o = o;
+      j.d = d;
+      model.joints.push_back(j);
+      return j.id;
+    };
+    int j0 = joint(gb[0], Joint::Revolute, gp_Pnt(-25, 0, 0), gp::DZ());
+    model.joints.last().speed = 20;
+    int j1 = joint(gb[1], Joint::Revolute, gp_Pnt(20, 0, 0), gp::DZ());
+    model.joints.last().follow = j0;
+    model.joints.last().ratio = -30.0 / 15.0;
+    model.joints.last().drive = false;
+    joint(gb[2], Joint::Revolute, gp_Pnt(gs[2].x, gs[2].y, 0), gp::DZ());
+    model.joints.last().follow = j1;
+    model.joints.last().ratio = -15.0 / 20.0;
+    model.joints.last().drive = false;
+    int shaftBody = se.body;
+    Joint jf;
+    jf.id = model.newId();
+    jf.type = Joint::Fixed;
+    jf.body = shaftBody;
+    jf.base = gb[0];
+    model.joints.push_back(jf);
+    joint(be.body, Joint::Slider, gp_Pnt(-40, 61, 8), gp::DX());
+    model.joints.last().stroke = 30;
+    model.joints.last().speed = 30;
   } else if (which == "toy") {
     model.ws = "toy";
     const char* cols[] = {"abs_red", "abs_yellow", "abs_blue"};
@@ -1783,4 +2045,319 @@ static EdgeRef findEdge(const TopoDS_Shape& s, std::function<bool(const EdgeRef&
     if (pred(r, e)) return r;
   }
   return EdgeRef();
+}
+
+// ---------------------------------------------------------------- assembly page
+QString MainWindow::jointText(const Joint& j) const {
+  auto nameOf = [this](int id) {
+    for (const Body& b : model.bodies)
+      if (b.id == id) return b.name;
+    return QString("พื้น");
+  };
+  if (j.type == Joint::Fixed) return "ยึดกับ " + nameOf(j.base);
+  QString kind = j.type == Joint::Revolute ? "หมุน" : "เลื่อน";
+  if (j.follow) {
+    for (const Joint& f : model.joints)
+      if (f.id == j.follow) return QString("%1 ตาม %2 ×%3").arg(kind, nameOf(f.body), fmt(j.ratio));
+  }
+  if (!j.drive) return kind + " (ไม่มีมอเตอร์)";
+  return j.type == Joint::Revolute ? QString("หมุน %1 รอบ/นาที").arg(fmt(j.speed)) : QString("เลื่อน %1 มม. · %2 มม./วิ").arg(fmt(j.stroke), fmt(j.speed));
+}
+
+void MainWindow::setStage(bool on) {
+  setPlaying(false);
+  playT = 0;
+  if (playTime) playTime->setText("0.0 วิ");
+  {
+    QSignalBlocker b(explodeSlider);
+    explodeSlider->setValue(0);
+  }
+  if (asmStage != on) {
+    asmStage = on;
+    view->setAssembly(on);
+  }
+  stageBtn[0]->setObjectName(on ? "stage" : "stageOn");
+  stageBtn[1]->setObjectName(on ? "stageOn" : "stage");
+  for (QToolButton* b : stageBtn) {
+    b->style()->unpolish(b);
+    b->style()->polish(b);
+  }
+  ribbonStack->setCurrentIndex(on ? 1 : 0);
+  bottomStack->setCurrentIndex(on ? 1 : 0);
+  setTool(Tool::Select);
+  if (on) view->fitAll();
+  fillTree();
+  fillProps();
+  fillJointChips();
+}
+
+void MainWindow::asmChange(const QString& what, std::function<void()> edit) {
+  setPlaying(false);
+  pushUndo();
+  edit();
+  model.pruneJoints();
+  view->refresh();
+  fillTree();
+  fillProps();
+  fillJointChips();
+  setTitle();
+  undoBtn->setEnabled(!undoStack.isEmpty());
+  redoBtn->setEnabled(!redoStack.isEmpty());
+  Q_UNUSED(what);
+}
+
+void MainWindow::setPlaying(bool on) {
+  if (on) {
+    bool any = false;
+    for (const Joint& j : model.joints)
+      if (j.type != Joint::Fixed && (j.drive || j.follow)) any = true;
+    if (!any) {
+      toast("ยังไม่มีชิ้นไหนขยับ: ใส่ข้อต่อหมุนหรือเลื่อนก่อน แล้วค่อยกดเล่น", true);
+      on = false;
+    }
+  }
+  playing = on;
+  if (on) {
+    if (view->tool() != Tool::Select && view->tool() != Tool::Paint) setTool(Tool::Select);
+    playClock.restart();
+    playTimer->start();
+  } else if (playTimer) {
+    playTimer->stop();
+  }
+  for (QToolButton* b : {playBtn, playBtn2}) {
+    if (!b) continue;
+    b->setIcon(icon(on ? "pause" : "play", b == playBtn ? 24 : 16));
+    b->setText(on ? "หยุด" : "เล่น");
+  }
+}
+
+void MainWindow::resetMotion() {
+  setPlaying(false);
+  playT = 0;
+  if (playTime) playTime->setText("0.0 วิ");
+  {
+    QSignalBlocker b(explodeSlider);
+    explodeSlider->setValue(0);
+  }
+  view->setExplode(0);
+  view->setTime(0);
+}
+
+void MainWindow::fillJointChips() {
+  if (!jointLay) return;
+  while (QLayoutItem* it = jointLay->takeAt(0)) {
+    if (it->widget()) it->widget()->deleteLater();
+    delete it;
+  }
+  for (const Joint& j : model.joints) {
+    const Body* b = model.body(j.body);
+    if (!b) continue;
+    QToolButton* c = new QToolButton;
+    c->setObjectName("chip");
+    // the light "checked" chip needs the dark icon, not the white one made for filled buttons
+    c->setIcon(QIcon(icon(j.type == Joint::Revolute ? "jrev" : j.type == Joint::Slider ? "jslide" : "jfix", 16).pixmap(16, QIcon::Normal, QIcon::Off)));
+    c->setIconSize(QSize(16, 16));
+    c->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    c->setText(b->name);
+    c->setToolTip(jointText(j));
+    c->setCheckable(true);
+    c->setChecked(j.body == selBody);
+    c->setCursor(Qt::PointingHandCursor);
+    int id = j.body;
+    connect(c, &QToolButton::clicked, this, [this, id] { selectBody(id); });
+    jointLay->addWidget(c);
+  }
+  if (model.joints.isEmpty()) {
+    QLabel* l = new QLabel("ยังไม่มีข้อต่อ · ใช้เครื่องมือกลุ่ม 2 ข้อต่อ");
+    l->setObjectName("muted");
+    jointLay->addWidget(l);
+  }
+  jointLay->addStretch(1);
+}
+
+void MainWindow::fillAsmProps() {
+  while (QLayoutItem* it = propsLay->takeAt(0)) {
+    if (it->widget()) it->widget()->deleteLater();
+    else if (QLayout* sub = it->layout()) {
+      while (sub->count() > 0) {
+        QLayoutItem* c = sub->takeAt(0);
+        if (!c) break;
+        if (c->widget()) c->widget()->deleteLater();
+        delete c;
+      }
+    }
+    delete it;
+  }
+  auto label = [&](const QString& t, const char* obj) {
+    QLabel* l = new QLabel(t);
+    l->setObjectName(obj);
+    l->setWordWrap(true);
+    propsLay->addWidget(l);
+    return l;
+  };
+  // edits from this panel go through the same undo-able path, after the widget's own signal has returned
+  auto later = [this](const QString& what, std::function<void()> fn) {
+    QTimer::singleShot(0, this, [this, what, fn] { asmChange(what, fn); });
+  };
+  const Body* b = model.body(selBody);
+  if (!b) {
+    label("หน้าประกอบ & เล่นการทำงาน", "h2");
+    label("<b>1 จัดวาง</b> ย้าย / หมุนด้วยลูกศรบนชิ้นงาน หรือใช้ <b>ประกบ</b> คลิกหน้าชิ้นหนึ่งแล้วคลิกหน้าอีกชิ้น ให้แปะชิดหรือสวมแกนเดียวกัน"
+          "<br><br><b>2 ข้อต่อ</b> บอกว่าชิ้นไหน <b>หมุนรอบแกน</b> ไหน <b>เลื่อน</b> ไปทางไหน หรือ <b>ยึดติด</b> ไปกับชิ้นไหน"
+          "<br><br><b>3 ขับเคลื่อน</b> ตั้งมอเตอร์ในแผงนี้ และใช้ <b>ขบกัน</b> ให้เฟืองหมุนตามกัน (คิดอัตราทดจากจำนวนฟันให้) แล้วกด <b>เล่น</b>"
+          "<br><br>แถบ <b>แยกชิ้น</b> ด้านล่างใช้ดูชิ้นส่วนแบบกระจายออก",
+          "muted");
+    label(QString("ชิ้นงาน %1 ชิ้น · ข้อต่อ %2").arg(model.bodies.size()).arg(model.joints.size()), "muted");
+    propsLay->addStretch(1);
+    return;
+  }
+  const int bid = b->id;
+  label(b->name, "h2");
+  const Joint* j = model.jointOf(bid);
+  label(j ? jointText(*j) : QString("อยู่กับที่"), "muted");
+  QFormLayout* form = new QFormLayout;
+  form->setLabelAlignment(Qt::AlignLeft);
+  form->setHorizontalSpacing(10);
+  form->setVerticalSpacing(8);
+  propsLay->addLayout(form);
+
+  QComboBox* kind = new QComboBox;
+  kind->addItems({"อยู่กับที่", "หมุนรอบแกน", "เลื่อนไปกลับ", "ยึดติดกับชิ้นอื่น"});
+  kind->setCurrentIndex(j ? j->type + 1 : 0);
+  connect(kind, &QComboBox::currentIndexChanged, this, [this, bid, later](int k) {
+    later("เปลี่ยนการเคลื่อนที่", [this, bid, k] {
+      if (k == 0) {
+        for (int i = 0; i < model.joints.size(); ++i)
+          if (model.joints[i].body == bid) model.joints.removeAt(i--);
+        return;
+      }
+      Joint* jj = model.jointOf(bid);
+      if (!jj) {
+        Joint n;
+        n.id = model.newId();
+        n.body = bid;
+        Bnd_Box bb;
+        BRepBndLib::Add(model.placedShape(bid), bb);
+        if (!bb.IsVoid()) n.o = gp_Pnt((bb.CornerMin().XYZ() + bb.CornerMax().XYZ()) / 2);
+        model.joints.push_back(n);
+        jj = &model.joints.last();
+      }
+      jj->type = k - 1;
+      if (jj->type == Joint::Fixed && !jj->base)
+        for (const Body& o : model.bodies)
+          if (o.id != bid && !model.dependsOn(o.id, bid)) {
+            jj->base = o.id;
+            break;
+          }
+    });
+  });
+  form->addRow("การเคลื่อนที่", kind);
+
+  if (j) {
+    QComboBox* base = new QComboBox;
+    base->addItem(j->type == Joint::Fixed ? "— เลือกชิ้น —" : "พื้น (อยู่กับที่)", 0);
+    for (const Body& o : model.bodies)
+      if (o.id != bid && !model.dependsOn(o.id, bid)) base->addItem(o.name, o.id);
+    base->setCurrentIndex(std::max(0, base->findData(j->base)));
+    connect(base, &QComboBox::currentIndexChanged, this, [this, bid, base, later](int) {
+      int to = base->currentData().toInt();
+      later("เปลี่ยนชิ้นที่ติดอยู่", [this, bid, to] {
+        if (Joint* jj = model.jointOf(bid)) jj->base = to;
+      });
+    });
+    form->addRow(j->type == Joint::Fixed ? "ยึดกับ" : "ติดอยู่กับ", base);
+  }
+
+  if (j && j->type != Joint::Fixed) {
+    const bool rev = j->type == Joint::Revolute;
+    auto spin = [&](const QString& name, double v, double lo, double hi, int dec, const QString& suffix, std::function<void(Joint&, double)> set) {
+      QDoubleSpinBox* sb = new QDoubleSpinBox;
+      sb->setRange(lo, hi);
+      sb->setDecimals(dec);
+      sb->setValue(v);
+      sb->setSuffix(suffix);
+      sb->setKeyboardTracking(false);
+      sb->setAccelerated(true);
+      connect(sb, &QDoubleSpinBox::valueChanged, this, [this, bid, set, later](double nv) {
+        later("แก้ค่าข้อต่อ", [this, bid, set, nv] {
+          if (Joint* jj = model.jointOf(bid)) set(*jj, nv);
+        });
+      });
+      form->addRow(name, sb);
+    };
+    if (j->follow) {
+      QString leader;
+      for (const Joint& f : model.joints)
+        if (f.id == j->follow)
+          if (const Body* lb = model.body(f.body)) leader = lb->name;
+      QLabel* fl = new QLabel(leader);
+      form->addRow("หมุนตาม", fl);
+      spin("อัตราทด", j->ratio, -1000, 1000, 3, QString(), [](Joint& jj, double v) { jj.ratio = v; });
+      QPushButton* un = new QPushButton("เลิกขบ ให้มีมอเตอร์ของตัวเอง");
+      connect(un, &QPushButton::clicked, this, [this, bid, later] {
+        later("เลิกขบ", [this, bid] {
+          if (Joint* jj = model.jointOf(bid)) {
+            jj->follow = 0;
+            jj->drive = true;
+          }
+        });
+      });
+      propsLay->addWidget(un);
+    } else {
+      QCheckBox* motor = new QCheckBox("มีมอเตอร์ขับ");
+      motor->setChecked(j->drive);
+      connect(motor, &QCheckBox::toggled, this, [this, bid, later](bool on) {
+        later("มอเตอร์", [this, bid, on] {
+          if (Joint* jj = model.jointOf(bid)) jj->drive = on;
+        });
+      });
+      form->addRow(QString(), motor);
+      if (rev) spin("ความเร็ว", j->speed, -3000, 3000, 1, " รอบ/นาที", [](Joint& jj, double v) { jj.speed = v; });
+      else spin("ความเร็วเฉลี่ย", j->speed, 0.1, 5000, 1, " มม./วิ", [](Joint& jj, double v) { jj.speed = v; });
+    }
+    if (!rev) spin("ระยะเลื่อน", j->stroke, -100000, 100000, 1, " มม.", [](Joint& jj, double v) { jj.stroke = v; });
+    auto axisName = [](const gp_Dir& d) {
+      if (std::abs(d.X()) > 0.9999) return QString(d.X() > 0 ? "+X" : "−X");
+      if (std::abs(d.Y()) > 0.9999) return QString(d.Y() > 0 ? "+Y" : "−Y");
+      if (std::abs(d.Z()) > 0.9999) return QString(d.Z() > 0 ? "+Z" : "−Z");
+      return QString("(%1, %2, %3)").arg(d.X(), 0, 'f', 2).arg(d.Y(), 0, 'f', 2).arg(d.Z(), 0, 'f', 2);
+    };
+    QWidget* axRow = new QWidget;
+    QHBoxLayout* ah = new QHBoxLayout(axRow);
+    ah->setContentsMargins(0, 0, 0, 0);
+    QLabel* al = new QLabel(axisName(j->d));
+    ah->addWidget(al, 1);
+    QPushButton* flip = new QPushButton("กลับทิศ");
+    connect(flip, &QPushButton::clicked, this, [this, bid, later] {
+      later("กลับทิศ", [this, bid] {
+        if (Joint* jj = model.jointOf(bid)) jj->d.Reverse();
+      });
+    });
+    ah->addWidget(flip);
+    form->addRow(rev ? "แกนหมุน" : "ทิศเลื่อน", axRow);
+    label(rev ? "เปลี่ยนแกน: ใช้เครื่องมือ หมุนรอบแกน แล้วคลิกหน้ากลมหรือขอบวงกลมใหม่"
+              : "เปลี่ยนทิศ: ใช้เครื่องมือ เลื่อน แล้วคลิกหน้าเรียบหรือขอบตรงใหม่",
+          "muted");
+  }
+  if (j) {
+    QPushButton* del = new QPushButton("ลบข้อต่อ (ให้อยู่กับที่)");
+    del->setObjectName("danger");
+    connect(del, &QPushButton::clicked, this, [this, bid, later] {
+      later("ลบข้อต่อ", [this, bid] {
+        for (int i = 0; i < model.joints.size(); ++i)
+          if (model.joints[i].body == bid) model.joints.removeAt(i--);
+      });
+    });
+    propsLay->addWidget(del);
+  }
+  propsLay->addStretch(1);
+}
+
+void MainWindow::showAssembly(double seconds, double explode, bool play) {
+  setStage(true);
+  playT = seconds;
+  view->setTime(seconds);
+  if (playTime) playTime->setText(QString::number(seconds, 'f', 1) + " วิ");
+  explodeSlider->setValue(int(std::lround(explode * 100)));
+  if (play) setPlaying(true);
 }

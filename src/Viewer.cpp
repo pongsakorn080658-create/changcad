@@ -12,6 +12,12 @@
 #include <QtMath>
 
 #include <AIS_Shape.hxx>
+#include <AIS_ManipulatorOwner.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
+#include <gp_Quaternion.hxx>
 #include <Aspect_DisplayConnection.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -286,6 +292,8 @@ void Viewer::initOcc() {
     s->SetColor(rgb(BLUE2));
     s->SetDisplayMode(AIS_Shaded);
     s->SetTransparency(0.35f);
+    // keep the hover highlight in the part's own layer: in an assembly, other parts in front must still hide it
+    s->SetZLayer(Graphic3d_ZLayerId_UNKNOWN);
   }
   for (Prs3d_TypeOfHighlight t : {Prs3d_TypeOfHighlight_Selected, Prs3d_TypeOfHighlight_LocalSelected}) {
     Handle(Prs3d_Drawer) s = ctx->HighlightStyle(t);
@@ -413,6 +421,9 @@ void Viewer::refresh() {
   pickEdges.clear();
   pickFaces.clear();
   pushActive = pushDragging = false;
+  int keepManip = manipBody;
+  detachManip();
+  clearJointAxes();
   for (auto& a : bodyAis) ctx->Remove(a, false);
   bodyAis.clear();
   for (auto& a : sketchAis) ctx->Remove(a, false);
@@ -431,10 +442,18 @@ void Viewer::refresh() {
     dr->SetFaceBoundaryDraw(styleMode == 0);
     dr->SetFaceBoundaryAspect(new Prs3d_LineAspect(rgb(0x2a2d35), Aspect_TOL_SOLID, 1.2));
     p->setMat(MatLib::get().find(b.mat));
+    if (asmMode) p->SetLocalTransformation(bodyLoc(b.id));
     // NB: must display with a real selection mode; Display(-1) + Activate() later is never pickable (OCCT 7.6)
     ctx->Display(p, styleMode == 2 ? AIS_WireFrame : AIS_Shaded, 0, Standard_False);
     if (b.id == selBody) ctx->HilightWithColor(p, ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
     bodyAis[b.id] = p;
+  }
+  if (asmMode) {
+    if (asmT == 0 && explodeK == 0) showJointAxes();
+    if (keepManip && cur == Tool::Move && bodyAis.contains(keepManip)) attachManip(keepManip);
+    applyModes();
+    redraw();
+    return;
   }
   int n = model->stopAt < 0 ? model->feats.size() : std::min<int>(model->stopAt, model->feats.size());
   for (int i = 0; i < n; ++i) {
@@ -483,6 +502,12 @@ void Viewer::applyModes() {
     case Tool::Brick:
     case Tool::Wall: faces = true; break;
     case Tool::Measure: faces = edges = true; break;
+    case Tool::Move:
+    case Tool::JFix:
+    case Tool::Couple: whole = true; break;
+    case Tool::Mate:
+    case Tool::JRevolve:
+    case Tool::JSlide: faces = edges = true; break;
   }
   for (auto& a : bodyAis) {
     ctx->Deactivate(a);
@@ -615,6 +640,10 @@ Viewer::Hit Viewer::hitTest(const QPoint& pos) {
     h.k = Hit::Cube;
     return h;
   }
+  if (!Handle(AIS_ManipulatorOwner)::DownCast(h.owner).IsNull()) {
+    h.k = Hit::Manip;
+    return h;
+  }
   Handle(AIS_InteractiveObject) obj = ctx->DetectedInteractive();
   if (ctx->MainSelector()->NbPicked() > 0) {
     h.p = ctx->MainSelector()->PickedPoint(1);
@@ -634,6 +663,7 @@ Viewer::Hit Viewer::hitTest(const QPoint& pos) {
   h.k = Hit::Body;
   if (ctx->HasDetectedShape()) {
     TopoDS_Shape s = ctx->DetectedShape();
+    if (asmMode) s = toAsm(h.body, s);  // faces and edges in assembly coordinates
     if (s.ShapeType() == TopAbs_FACE) {
       h.k = Hit::Face;
       h.face = TopoDS::Face(s);
@@ -733,6 +763,10 @@ SkShape Viewer::currentShape() const {
 void Viewer::setTool(Tool t) {
   cancel();
   cur = t;
+  if (asmMode) {
+    if (t == Tool::Move && selBody && bodyAis.contains(selBody)) attachManip(selBody);
+    else if (t != Tool::Move) detachManip();
+  }
   applyModes();
   setCursor(t == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
   sayHint();
@@ -757,18 +791,27 @@ QString Viewer::toolHint() const {
     case Tool::Wall: return QString("คลิกจุดต่อกันเป็นแนวผนัง กด Enter หรือดับเบิลคลิกเพื่อจบ · หนา %1 สูง %2 มม.").arg(fmt(vWallTh), fmt(vWallH));
     case Tool::Paint: return "เลือกวัสดุจากแผงขวา แล้วคลิกชิ้นงานที่จะใส่";
     case Tool::Measure: return "คลิก 2 จุดบนชิ้นงานหรือพื้นเพื่อวัดระยะ";
+    case Tool::Move: return "คลิกชิ้นงาน แล้วลากลูกศรเพื่อเลื่อน หรือลากวงแหวนเพื่อหมุน · ชิ้นที่ยึดติดอยู่จะไปด้วย";
+    case Tool::Mate: return "คลิกหน้าของชิ้นที่จะย้าย แล้วคลิกหน้าของชิ้นที่จะไปประกบ · หน้าเรียบคู่หน้าเรียบ = แปะชิด · หน้ากลมคู่หน้ากลม = สวมแกนเดียวกัน";
+    case Tool::JRevolve: return "คลิกหน้ากลม ขอบวงกลม หรือหน้าเรียบของชิ้นงาน เพื่อให้ชิ้นนั้นหมุนรอบแกนนั้น · คลิกขอบตรงได้แกนแบบบานพับ";
+    case Tool::JSlide: return "คลิกหน้าเรียบ (เลื่อนตั้งฉากกับหน้า) หรือขอบตรง / หน้ากลม (เลื่อนตามแนว) ของชิ้นที่จะเลื่อน";
+    case Tool::JFix: return "คลิกชิ้นที่จะยึด แล้วคลิกชิ้นที่ให้มันติดไปด้วย (เช่น เฟืองติดเพลา)";
+    case Tool::Couple: return "คลิกชิ้นที่ขับ แล้วคลิกชิ้นที่หมุนตาม (ต้องมีข้อต่อทั้งคู่) · เฟืองคิดอัตราทดจากจำนวนฟันให้ · เฟืองกับเฟืองสะพาน = แร็คแอนด์พิเนียน";
   }
   return QString();
 }
 
 void Viewer::sayHint() {
   static const char* names[] = {"เลือก", "สี่เหลี่ยม", "วงกลม", "หลายเหลี่ยม", "เส้น", "ดึง / ดัน", "กลึง", "ลบมุมมน",
-                                "ลบเหลี่ยม", "เปลือกบาง", "รูเจาะ", "เฟือง", "ตัวต่อ", "ผนัง", "ใส่วัสดุ", "วัดระยะ"};
+                                "ลบเหลี่ยม", "เปลือกบาง", "รูเจาะ", "เฟือง", "ตัวต่อ", "ผนัง", "ใส่วัสดุ", "วัดระยะ",
+                                "ย้าย / หมุน", "ประกบ", "ข้อต่อหมุน", "ข้อต่อเลื่อน", "ยึดติด", "ขบกัน"};
   emit hint(QString::fromUtf8(names[int(cur)]), toolHint());
 }
 
 void Viewer::cancel() {
   stage = 0;
+  asmFirst = 0;
+  asmFirstShape.Nullify();
   path.clear();
   pushActive = pushDragging = false;
   pickEdges.clear();
@@ -801,6 +844,15 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   if (h.k == Hit::Cube) {
     cube->HandleClick(Handle(AIS_ViewCubeOwner)::DownCast(h.owner));
     update();
+    return;
+  }
+  if (asmMode) {
+    if (!asmPress(h, d)) {
+      // empty space: orbit like the right button
+      leftOrbit = true;
+      UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_RightButton, fl, false);
+    }
+    redraw(false);
     return;
   }
 
@@ -1048,6 +1100,18 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   }
   if (!model || ctx.IsNull()) return;
 
+  if (manipDrag) {
+    manip->ProcessDragging(ctx, view, ctx->DetectedOwner(), Graphic3d_Vec2i(d.x(), d.y()), Graphic3d_Vec2i(d.x(), d.y()),
+                           AIS_DragAction_Update);
+    redraw(false);
+    return;
+  }
+  if (asmMode) {
+    hitTest(pos);
+    redraw(false);
+    return;
+  }
+
   if (cur == Tool::Push && pushActive) {
     gp_Pnt o;
     gp_Dir v;
@@ -1126,6 +1190,20 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   if (e->button() != Qt::LeftButton) {
     UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), qtButtons(e->buttons()), fl, false);
     update();
+    return;
+  }
+  if (manipDrag) {
+    manipDrag = false;
+    manip->ProcessDragging(ctx, view, ctx->DetectedOwner(), Graphic3d_Vec2i(d.x(), d.y()), Graphic3d_Vec2i(d.x(), d.y()),
+                           AIS_DragAction_Stop);
+    int id = manipBody;
+    if (bodyAis.contains(id)) {
+      gp_Trsf now = bodyAis[id]->LocalTransformation();
+      gp_Trsf delta = now * manipFrom.Inverted();
+      if (delta.TranslationPart().Modulus() > 1e-9 || std::abs(delta.GetRotation().GetRotationAngle()) > 1e-9)
+        asmEdit("ย้ายชิ้นงาน", [this, id, delta] { model->moveBody(id, delta); });
+    }
+    redraw();
     return;
   }
   if (cur == Tool::Push && pushActive && pushDragging) {
@@ -1369,3 +1447,421 @@ void Viewer::enter() {
   }
 }
 
+
+// ---------------------------------------------------------------- assembly page
+namespace {
+// What a clicked face or edge offers for mating and joints.
+struct Geo {
+  enum K { None, Plane, Axis, Line } k = None;
+  gp_Pnt p;  // centre (plane), point on the axis (axis), mid point (line)
+  gp_Dir d;  // outward normal (plane), axis or line direction
+};
+
+Geo geoOf(const TopoDS_Shape& s) {
+  Geo g;
+  if (s.IsNull()) return g;
+  try {
+    if (s.ShapeType() == TopAbs_FACE) {
+      TopoDS_Face f = TopoDS::Face(s);
+      BRepAdaptor_Surface a(f);
+      GProp_GProps gp;
+      BRepGProp::SurfaceProperties(f, gp);
+      gp_Pnt c = gp.CentreOfMass();
+      if (a.GetType() == GeomAbs_Plane) {
+        g.k = Geo::Plane;
+        g.p = c;
+        g.d = Model::faceNormal(f);
+      } else if (a.GetType() == GeomAbs_Cylinder || a.GetType() == GeomAbs_Cone) {
+        gp_Ax1 ax = a.GetType() == GeomAbs_Cylinder ? a.Cylinder().Axis() : a.Cone().Axis();
+        g.k = Geo::Axis;
+        g.d = ax.Direction();
+        gp_Vec v(ax.Location(), c);
+        g.p = ax.Location().Translated(gp_Vec(g.d) * v.Dot(gp_Vec(g.d)));
+      }
+    } else if (s.ShapeType() == TopAbs_EDGE) {
+      BRepAdaptor_Curve a(TopoDS::Edge(s));
+      if (a.GetType() == GeomAbs_Circle) {
+        g.k = Geo::Axis;
+        g.p = a.Circle().Location();
+        g.d = a.Circle().Axis().Direction();
+      } else if (a.GetType() == GeomAbs_Line) {
+        g.k = Geo::Line;
+        g.p = a.Value((a.FirstParameter() + a.LastParameter()) / 2);
+        g.d = a.Line().Direction();
+      }
+    }
+  } catch (...) {
+    g.k = Geo::None;
+  }
+  return g;
+}
+
+// rotation about `about` that turns direction u into v
+gp_Trsf alignDir(const gp_Dir& u, const gp_Dir& v, const gp_Pnt& about) {
+  gp_Trsf r;
+  double c = u.Dot(v);
+  if (c > 1 - 1e-12) return r;
+  gp_Vec axis;
+  if (c < -1 + 1e-12) {
+    gp_Dir any = std::abs(u.X()) < 0.9 ? gp::DX() : gp::DY();
+    axis = gp_Vec(u).Crossed(gp_Vec(any));
+  } else {
+    axis = gp_Vec(u).Crossed(gp_Vec(v));
+  }
+  r.SetRotation(gp_Ax1(about, gp_Dir(axis)), u.Angle(v));
+  return r;
+}
+
+double niceStroke(const TopoDS_Shape& s, const gp_Dir& d) {
+  Bnd_Box b;
+  BRepBndLib::Add(s, b);
+  if (b.IsVoid()) return 50;
+  double x0, y0, z0, x1, y1, z1;
+  b.Get(x0, y0, z0, x1, y1, z1);
+  double ext = std::abs(d.X()) * (x1 - x0) + std::abs(d.Y()) * (y1 - y0) + std::abs(d.Z()) * (z1 - z0);
+  double v = std::max(5.0, ext * 0.6);
+  double p = std::pow(10.0, std::floor(std::log10(v)));
+  return std::round(v / p * 2) / 2 * p;
+}
+}  // namespace
+
+void Viewer::asmEdit(const QString& what, std::function<void()> edit) {
+  if (onAsmEdit) onAsmEdit(what, std::move(edit));
+  else {
+    edit();
+    refresh();
+  }
+}
+
+gp_Trsf Viewer::bodyLoc(int id) const {
+  gp_Trsf t = model->placed(id, asmT);
+  if (explodeK > 0 && explodeDir.contains(id)) {
+    gp_Trsf e;
+    e.SetTranslation(explodeDir[id] * explodeK);
+    t = e * t;
+  }
+  return t;
+}
+
+TopoDS_Shape Viewer::toAsm(int body, const TopoDS_Shape& detected) const {
+  if (!model->shape.contains(body)) return detected;
+  TopLoc_Location loc(bodyLoc(body));
+  for (TopExp_Explorer ex(model->shape[body], detected.ShapeType()); ex.More(); ex.Next())
+    if (ex.Current().IsPartner(detected)) return ex.Current().Moved(loc);
+  return detected;
+}
+
+void Viewer::setAssembly(bool on) {
+  if (asmMode == on) return;
+  asmMode = on;
+  asmT = 0;
+  explodeK = 0;
+  detachManip();
+  cur = Tool::Select;
+  refresh();
+  sayHint();
+}
+
+void Viewer::setTime(double t) {
+  asmT = t;
+  if (t != 0) {
+    detachManip();
+    clearJointAxes();
+  }
+  updateLocations();
+}
+
+void Viewer::setExplode(double k) {
+  explodeK = std::max(0.0, k);
+  if (explodeK > 0) clearJointAxes();
+  updateLocations();
+}
+
+void Viewer::updateLocations() {
+  if (ctx.IsNull() || !model) return;
+  if (explodeK > 0 && explodeDir.isEmpty()) {
+    // spread each part away from the middle of the whole assembly
+    Bnd_Box all;
+    QMap<int, gp_Pnt> mid;
+    for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
+      Bnd_Box b;
+      BRepBndLib::Add(model->placedShape(it.key()), b);
+      if (b.IsVoid()) continue;
+      all.Add(b);
+      mid[it.key()] = gp_Pnt((b.CornerMin().XYZ() + b.CornerMax().XYZ()) / 2);
+    }
+    if (!all.IsVoid()) {
+      gp_Pnt c((all.CornerMin().XYZ() + all.CornerMax().XYZ()) / 2);
+      double size = all.CornerMin().Distance(all.CornerMax());
+      for (auto it = mid.begin(); it != mid.end(); ++it) {
+        gp_Vec v(c, it.value());
+        if (v.Magnitude() < size * 0.02) v = gp_Vec(0, 0, size * 0.3);
+        explodeDir[it.key()] = v;
+      }
+    }
+  }
+  for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) ctx->SetLocation(it.value(), TopLoc_Location(bodyLoc(it.key())));
+  if (asmT == 0 && explodeK == 0 && jointAis.isEmpty()) showJointAxes();
+  redraw();
+}
+
+void Viewer::clearJointAxes() {
+  for (auto& a : jointAis) ctx->Remove(a, Standard_False);
+  if (!jointAis.isEmpty()) needFull = true;
+  jointAis.clear();
+}
+
+void Viewer::showJointAxes() {
+  clearJointAxes();
+  if (!asmMode || !model) return;
+  for (const Joint& j : model->joints) {
+    if (j.type == Joint::Fixed || !bodyAis.contains(j.body)) continue;
+    Bnd_Box b;
+    BRepBndLib::Add(model->placedShape(j.body), b);
+    if (b.IsVoid()) continue;
+    gp_Pnt c((b.CornerMin().XYZ() + b.CornerMax().XYZ()) / 2);
+    double len = std::max(20.0, b.CornerMin().Distance(b.CornerMax()) * 0.75);
+    gp_Pnt m = j.o.Translated(gp_Vec(j.d) * gp_Vec(j.o, c).Dot(gp_Vec(j.d)));
+    TopoDS_Edge e = BRepBuilderAPI_MakeEdge(m.Translated(gp_Vec(j.d) * (-len / 2)), m.Translated(gp_Vec(j.d) * (len / 2)));
+    Handle(AIS_Shape) a = new AIS_Shape(e);
+    a->SetColor(rgb(j.type == Joint::Revolute ? ORANGE : ADDC));
+    a->SetWidth(2.5);
+    a->Attributes()->SetWireAspect(new Prs3d_LineAspect(rgb(j.type == Joint::Revolute ? ORANGE : ADDC), Aspect_TOL_DASH, 2.5));
+    a->SetZLayer(Graphic3d_ZLayerId_Top);
+    ctx->Display(a, AIS_WireFrame, -1, Standard_False);
+    jointAis.push_back(a);
+  }
+  needFull = true;
+}
+
+void Viewer::attachManip(int bodyId) {
+  if (ctx.IsNull() || !bodyAis.contains(bodyId)) return;
+  if (manip.IsNull()) {
+    manip = new AIS_Manipulator();
+    manip->SetPart(AIS_MM_Scaling, Standard_False);
+    manip->SetModeActivationOnDetection(Standard_True);
+    // same size on screen whatever the zoom, like the handles of other CAD programs
+    manip->SetZoomPersistence(Standard_True);
+    manip->SetSize(110);
+  }
+  if (manip->IsAttached()) manip->Detach();
+  manip->Attach(bodyAis[bodyId], AIS_Manipulator::OptionsForAttach().SetAdjustPosition(Standard_True).SetAdjustSize(Standard_False));
+  manip->SetZLayer(Graphic3d_ZLayerId_Topmost);
+  if (!ctx->IsDisplayed(manip)) ctx->Display(manip, Standard_False);
+  manipBody = bodyId;
+  needFull = true;
+}
+
+void Viewer::detachManip() {
+  manipBody = 0;
+  manipDrag = false;
+  if (manip.IsNull() || ctx.IsNull()) return;
+  if (manip->IsAttached()) manip->Detach();
+  if (ctx->IsDisplayed(manip) || !manip->GetContext().IsNull()) ctx->Remove(manip, Standard_False);
+  needFull = true;
+}
+
+void Viewer::showAsmPick(const TopoDS_Shape& s) {
+  clearPicks();
+  if (s.IsNull()) return;
+  pickAis = new AIS_Shape(s);
+  pickAis->SetColor(rgb(ORANGE));
+  pickAis->SetWidth(4);
+  pickAis->SetTransparency(0.35);
+  pickAis->SetZLayer(Graphic3d_ZLayerId_Top);
+  ctx->Display(pickAis, AIS_Shaded, -1, Standard_False);
+  needFull = true;
+}
+
+bool Viewer::asmPress(const Hit& h, const QPoint& d) {
+  if (h.k == Hit::Manip && !manip.IsNull()) {
+    manipFrom = bodyAis.contains(manipBody) ? bodyAis[manipBody]->LocalTransformation() : gp_Trsf();
+    manipDrag = manip->ProcessDragging(ctx, view, h.owner, Graphic3d_Vec2i(d.x(), d.y()), Graphic3d_Vec2i(d.x(), d.y()),
+                                       AIS_DragAction_Start);
+    return true;
+  }
+  const int b = h.body;
+  const TopoDS_Shape picked = h.k == Hit::Face ? TopoDS_Shape(h.face) : h.k == Hit::Edge ? TopoDS_Shape(h.edge) : TopoDS_Shape();
+  switch (cur) {
+    case Tool::Select:
+      if (!b) return false;
+      emit bodyPicked(b);
+      return true;
+    case Tool::Paint:
+      if (b) emit paintBody(b);
+      return b != 0;
+    case Tool::Move:
+      if (!b) {
+        detachManip();
+        emit bodyPicked(0);
+        return false;
+      }
+      emit bodyPicked(b);
+      attachManip(b);
+      setStatus("ลากลูกศรเพื่อเลื่อน ลากวงแหวนเพื่อหมุน");
+      return true;
+    case Tool::Mate: {
+      if (!b) return false;
+      Geo g = geoOf(picked);
+      if (g.k == Geo::None || g.k == Geo::Line) {
+        setStatus("คลิกหน้าเรียบ หน้ากลม หรือขอบวงกลม");
+        return true;
+      }
+      if (!asmFirst) {
+        asmFirst = b;
+        asmFirstShape = picked;
+        showAsmPick(picked);
+        setStatus("ต่อไป: คลิกหน้าของชิ้นที่จะไปประกบ");
+        return true;
+      }
+      if (b == asmFirst) {
+        setStatus("ต้องเป็นหน้าของอีกชิ้นหนึ่ง");
+        return true;
+      }
+      Geo a = geoOf(asmFirstShape);
+      gp_Trsf t;
+      if (a.k == Geo::Plane && g.k == Geo::Plane) {
+        gp_Trsf r = alignDir(a.d, g.d.Reversed(), a.p);
+        gp_Trsf tr;
+        tr.SetTranslation(gp_Vec(a.p.Transformed(r), g.p));
+        t = tr * r;
+      } else if (a.k == Geo::Axis && g.k == Geo::Axis) {
+        gp_Dir target = a.d.Dot(g.d) >= 0 ? g.d : g.d.Reversed();
+        gp_Trsf r = alignDir(a.d, target, a.p);
+        gp_Trsf tr;
+        tr.SetTranslation(gp_Vec(a.p.Transformed(r), g.p));
+        t = tr * r;
+      } else {
+        setStatus("ประกบได้เมื่อเป็นหน้าเรียบคู่หน้าเรียบ หรือหน้ากลมคู่หน้ากลม · เริ่มเลือกใหม่");
+        asmFirst = 0;
+        asmFirstShape.Nullify();
+        clearPicks();
+        return true;
+      }
+      int moving = asmFirst;
+      asmFirst = 0;
+      asmFirstShape.Nullify();
+      clearPicks();
+      if (model->dependsOn(b, moving)) {
+        setStatus("ชิ้นนั้นติดอยู่กับชิ้นที่จะย้าย ประกบกันเองไม่ได้");
+        return true;
+      }
+      asmEdit(a.k == Geo::Plane ? "ประกบหน้า" : "สวมแกน", [this, moving, t] { model->moveBody(moving, t); });
+      setStatus(a.k == Geo::Plane ? "แปะหน้าชิดกันแล้ว" : "สวมแกนเดียวกันแล้ว");
+      return true;
+    }
+    case Tool::JRevolve:
+    case Tool::JSlide: {
+      if (!b) return false;
+      Geo g = geoOf(picked);
+      if (g.k == Geo::None) {
+        setStatus("คลิกหน้าเรียบ หน้ากลม หรือขอบของชิ้นงาน");
+        return true;
+      }
+      bool rev = cur == Tool::JRevolve;
+      gp_Pnt o = g.p;
+      gp_Dir dir = g.d;
+      TopoDS_Shape bodyShape = model->placedShape(b);
+      asmEdit(rev ? "ข้อต่อหมุน" : "ข้อต่อเลื่อน", [this, b, rev, o, dir, bodyShape] {
+        Joint* j = model->jointOf(b);
+        if (!j) {
+          Joint n;
+          n.id = model->newId();
+          n.body = b;
+          model->joints.push_back(n);
+          j = &model->joints.last();
+        }
+        j->type = rev ? Joint::Revolute : Joint::Slider;
+        j->o = o;
+        j->d = dir;
+        j->follow = 0;
+        j->drive = true;
+        j->speed = rev ? 30 : 40;
+        j->stroke = rev ? 50 : niceStroke(bodyShape, dir);
+      });
+      emit bodyPicked(b);
+      setStatus(rev ? "ชิ้นนี้หมุนรอบแกนที่เลือกแล้ว · ตั้งความเร็วในแผงค่า แล้วกดเล่น" : "ชิ้นนี้เลื่อนไปกลับตามแนวที่เลือกแล้ว · ตั้งระยะและความเร็วในแผงค่า");
+      return true;
+    }
+    case Tool::JFix:
+    case Tool::Couple: {
+      if (!b) return false;
+      bool couple = cur == Tool::Couple;
+      if (!asmFirst) {
+        if (couple) {
+          const Joint* j = model->jointOf(b);
+          if (!j || j->type == Joint::Fixed) {
+            setStatus("ชิ้นที่ขับต้องมีข้อต่อหมุนหรือเลื่อนก่อน");
+            return true;
+          }
+        }
+        asmFirst = b;
+        showAsmPick(model->placedShape(b));
+        setStatus(couple ? "ต่อไป: คลิกชิ้นที่จะหมุนตาม" : "ต่อไป: คลิกชิ้นที่ให้ชิ้นนี้ยึดติด");
+        return true;
+      }
+      if (b == asmFirst) return true;
+      int first = asmFirst;
+      asmFirst = 0;
+      clearPicks();
+      if (!couple) {
+        if (model->dependsOn(b, first)) {
+          setStatus("ชิ้นนั้นติดอยู่กับชิ้นนี้อยู่แล้ว ยึดกลับกันไม่ได้");
+          return true;
+        }
+        asmEdit("ยึดติด", [this, first, b] {
+          Joint* j = model->jointOf(first);
+          if (!j) {
+            Joint n;
+            n.id = model->newId();
+            n.body = first;
+            model->joints.push_back(n);
+            j = &model->joints.last();
+          }
+          j->type = Joint::Fixed;
+          j->base = b;
+          j->follow = 0;
+        });
+        setStatus("ยึดติดแล้ว ชิ้นนี้จะเคลื่อนไปพร้อมชิ้นที่ยึด");
+        return true;
+      }
+      const Joint* jb = model->jointOf(b);
+      const Joint* ja = model->jointOf(first);
+      if (!jb || jb->type == Joint::Fixed) {
+        setStatus("ชิ้นที่หมุนตามต้องมีข้อต่อหมุนหรือเลื่อนก่อน");
+        return true;
+      }
+      for (const Joint* k = ja; k && k->follow;) {  // no circles
+        if (k->follow == jb->id) {
+          setStatus("สองชิ้นนี้ตามกันเป็นวง ขบกันไม่ได้");
+          return true;
+        }
+        const Joint* nx = nullptr;
+        for (const Joint& q : model->joints)
+          if (q.id == k->follow) nx = &q;
+        k = nx;
+      }
+      double ma = 0, mb = 0;
+      int za = model->gearTeeth(first, &ma), zb = model->gearTeeth(b, &mb);
+      double ratio = -1;
+      bool ra = ja->type == Joint::Revolute, rb = jb->type == Joint::Revolute;
+      if (ra && rb) ratio = (za > 0 && zb > 0) ? -double(za) / zb : 1;  // two gears turn opposite ways; a shaft or pulley turns with its driver
+      else if (ra && !rb) ratio = za > 0 ? ma * za / 2 : 10;        // rack moves pitch radius x angle
+      else if (!ra && rb) ratio = 1.0 / (zb > 0 ? mb * zb / 2 : 10);
+      else ratio = 1;
+      int leader = ja->id, follower = jb->id;
+      asmEdit("ขบกัน", [this, leader, follower, ratio] {
+        if (Joint* j = model->joint(follower)) {
+          j->follow = leader;
+          j->ratio = ratio;
+          j->drive = false;
+        }
+      });
+      emit bodyPicked(b);
+      setStatus(QString("ขบกันแล้ว อัตราทด %1").arg(fmt(ratio)));
+      return true;
+    }
+    default:
+      return b != 0;
+  }
+}

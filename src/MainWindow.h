@@ -1,8 +1,11 @@
 // ChangCAD - main window: workspaces, ribbon, part tree, viewport, properties, materials, timeline.
 #pragma once
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QMap>
+
+#include <functional>
 
 #include "Model.h"
 #include "Viewer.h"
@@ -16,6 +19,9 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QScrollArea;
+class QSlider;
+class QStackedWidget;
+class QTimer;
 class QTabWidget;
 class QToolButton;
 class QTreeWidget;
@@ -27,6 +33,8 @@ public:
   explicit MainWindow(QWidget* parent = nullptr);
   bool openFile(const QString& path);
   void loadDemo(const QString& which);
+  // open the assembly page at a moment of the motion (used for screenshots and the tests)
+  void showAssembly(double seconds, double explode, bool play);
   Viewer* viewer() const { return view; }
   Model& doc() { return model; }
 
@@ -79,6 +87,16 @@ private:
   void fillMaterials();
   void toast(const QString& s, bool error = false);
 
+  // assembly page
+  QWidget* buildPlayBar();
+  void setStage(bool assemblyPage);
+  void asmChange(const QString& what, std::function<void()> edit);
+  void fillAsmProps();
+  void fillJointChips();
+  void setPlaying(bool on);
+  void resetMotion();
+  QString jointText(const Joint& j) const;
+
   Model model;
   Viewer* view = nullptr;
   QString filePath;
@@ -113,4 +131,18 @@ private:
   QLabel* toastLabel = nullptr;
   QToolButton* undoBtn = nullptr;
   QToolButton* redoBtn = nullptr;
+
+  bool asmStage = false;
+  QToolButton* stageBtn[2] = {nullptr, nullptr};
+  QStackedWidget* ribbonStack = nullptr;
+  QStackedWidget* bottomStack = nullptr;
+  QTimer* playTimer = nullptr;
+  QElapsedTimer playClock;
+  double playT = 0, playRate = 1;
+  bool playing = false;
+  QToolButton* playBtn = nullptr;
+  QToolButton* playBtn2 = nullptr;
+  QLabel* playTime = nullptr;
+  QSlider* explodeSlider = nullptr;
+  QHBoxLayout* jointLay = nullptr;
 };

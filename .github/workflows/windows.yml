@@ -99,12 +99,18 @@ jobs:
           Copy-Item -Recurse dist\* guitest\
           $sw = Join-Path $env:QT_ROOT_DIR 'bin\opengl32sw.dll'
           if (Test-Path $sw) { Copy-Item $sw guitest\opengl32.dll } else { Write-Host "no opengl32sw.dll in Qt" }
-          $shot = Join-Path $PWD 'screenshots\windows-mech.png'
           New-Item -ItemType Directory -Force screenshots | Out-Null
-          $p = Start-Process -FilePath guitest\changcad.exe -ArgumentList '--demo', 'mech', '--size', '1400x860', '--shot', "`"$shot`"" -PassThru
-          if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw "the program did not finish" }
-          Write-Host "exit code $($p.ExitCode)"
-          if (-not (Test-Path $shot)) { throw "no screenshot" }
+          $runs = @(
+            @{ name = 'windows-design.png'; args = @('--demo', 'mech') },
+            @{ name = 'windows-assembly.png'; args = @('--demo', 'gears', '--asm', '1.0') }
+          )
+          foreach ($r in $runs) {
+            $shot = Join-Path $PWD "screenshots\$($r.name)"
+            $p = Start-Process -FilePath guitest\changcad.exe -ArgumentList ($r.args + @('--size', '1400x860', '--shot', "`"$shot`"")) -PassThru
+            if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw "the program did not finish" }
+            Write-Host "$($r.name): exit code $($p.ExitCode)"
+            if (-not (Test-Path $shot)) { throw "no screenshot $($r.name)" }
+          }
 
       - name: Upload screenshot
         if: always()
@@ -129,6 +135,29 @@ jobs:
         with:
           name: ChangCAD-${{ steps.ver.outputs.version }}-windows
           path: out/*
+
+      - name: Latest build (every change on main)
+        # a pre-release that always holds the newest installer, so it can be downloaded without signing in
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem out\* | ForEach-Object { $_.FullName })
+          if (Test-Path screenshots) { $files += @(Get-ChildItem screenshots\* | ForEach-Object { $_.FullName }) }
+          try { gh release delete latest-build --yes --cleanup-tag 2>$null } catch { }
+          $global:LASTEXITCODE = 0
+          $notes = @"
+          รุ่นทดลองล่าสุด สร้างอัตโนมัติจากโค้ดบน main (commit $($env:GITHUB_SHA.Substring(0,7)))
+
+          - **ChangCAD-${{ steps.ver.outputs.version }}-Setup.exe** ตัวติดตั้งสำหรับ Windows 10/11 64 บิต
+          - **ChangCAD-${{ steps.ver.outputs.version }}-portable.zip** แตกไฟล์แล้วเปิด changcad.exe ได้เลย ไม่ต้องติดตั้ง
+          - ภาพ windows-*.png คือหน้าจอที่ถ่ายจากเครื่อง Windows ตอนทดสอบ
+
+          Windows อาจขึ้นหน้าต่าง SmartScreen เพราะตัวติดตั้งยังไม่มีลายเซ็นดิจิทัล ให้กด "More info" แล้ว "Run anyway"
+          "@
+          gh release create latest-build @files --target $env:GITHUB_SHA --prerelease --title "ChangCAD ${{ steps.ver.outputs.version }} รุ่นทดลองล่าสุด" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "could not publish the latest build" }
 
       - name: Release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')

@@ -353,6 +353,15 @@ int main(int argc, char** argv) {
     int t = args[ti + 1].toInt();
     QTimer::singleShot(400, &w, [&w, t] { w.viewer()->setTool(Tool(t)); });
   }
+  int ai = args.indexOf("--asm");
+  if (ai >= 0) {
+    // --asm [seconds] [--explode 0..1] [--play]
+    double t = ai + 1 < args.size() && !args[ai + 1].startsWith("--") ? args[ai + 1].toDouble() : 0;
+    int ei = args.indexOf("--explode");
+    double ex = ei >= 0 && ei + 1 < args.size() ? args[ei + 1].toDouble() : 0;
+    bool play = args.contains("--play");
+    QTimer::singleShot(300, &w, [&w, t, ex, play] { w.showAssembly(t, ex, play); });
+  }
   if (!shot.isEmpty()) {
     QTimer::singleShot(2500, &w, [&w, shot] {
       QApplication::processEvents();

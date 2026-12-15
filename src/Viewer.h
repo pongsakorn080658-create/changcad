@@ -3,7 +3,10 @@
 
 #include <QWidget>
 
+#include <functional>
+
 #include <AIS_InteractiveContext.hxx>
+#include <AIS_Manipulator.hxx>
 #include <AIS_Shape.hxx>
 #include <AIS_ViewController.hxx>
 #include <AIS_ViewCube.hxx>
@@ -14,7 +17,11 @@
 
 struct Mat;
 
-enum class Tool { Select, Rect, Circle, Poly, Line, Push, Revolve, Fillet, Chamfer, Shell, Hole, Gear, Brick, Wall, Paint, Measure };
+enum class Tool {
+  Select, Rect, Circle, Poly, Line, Push, Revolve, Fillet, Chamfer, Shell, Hole, Gear, Brick, Wall, Paint, Measure,
+  // assembly page
+  Move, Mate, JRevolve, JSlide, JFix, Couple
+};
 
 class BodyPrs;
 
@@ -43,6 +50,16 @@ public:
   bool grab(QImage& out, int w, int h);
   QString toolHint() const;
 
+  // assembly page: parts at their assembly positions, joints, playback
+  void setAssembly(bool on);
+  bool assembly() const { return asmMode; }
+  void setTime(double t);                 // playback time in seconds; moves the parts
+  double time() const { return asmT; }
+  void setExplode(double k);              // 0 = assembled, 1 = spread apart
+  double explode() const { return explodeK; }
+  // undo-able assembly edit: the main window saves an undo step, runs the edit, then refreshes
+  std::function<void(const QString& what, std::function<void()> edit)> onAsmEdit;
+
   double vFillet = 2, vChamfer = 1, vShell = 2, vHole = 6;
   int vPolyN = 6;
   double vWallTh = 150, vWallH = 2800;
@@ -70,7 +87,7 @@ protected:
 
 private:
   struct Hit {
-    enum K { None, Face, Edge, Body, Region, Cube } k = None;
+    enum K { None, Face, Edge, Body, Region, Cube, Manip } k = None;
     int body = 0, sketch = 0, region = -1;
     TopoDS_Face face;
     TopoDS_Edge edge;
@@ -97,6 +114,18 @@ private:
   void sayHint();
   void setStatus(const QString& s) { emit status(s); }
   QPoint dev(const QPointF& p) const;
+
+  // assembly
+  bool asmPress(const Hit& h, const QPoint& d);
+  gp_Trsf bodyLoc(int id) const;
+  TopoDS_Shape toAsm(int body, const TopoDS_Shape& detected) const;
+  void updateLocations();
+  void showJointAxes();
+  void clearJointAxes();
+  void attachManip(int bodyId);
+  void detachManip();
+  void showAsmPick(const TopoDS_Shape& s);
+  void asmEdit(const QString& what, std::function<void()> edit);
 
   Model* model = nullptr;
   Handle(V3d_Viewer) viewer;
@@ -142,4 +171,15 @@ private:
   int selBody = 0;
   int focusSketch = 0;
   double gridStep = 10, gridExtent = 200, snapStep = 1;
+
+  bool asmMode = false;
+  double asmT = 0, explodeK = 0;
+  QMap<int, gp_Vec> explodeDir;
+  Handle(AIS_Manipulator) manip;
+  int manipBody = 0;
+  bool manipDrag = false;
+  gp_Trsf manipFrom;
+  int asmFirst = 0;                       // first part clicked (mate, fix, couple)
+  TopoDS_Shape asmFirstShape;             // first face / edge clicked (mate)
+  QVector<Handle(AIS_InteractiveObject)> jointAis;
 };
