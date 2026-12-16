@@ -50,7 +50,7 @@ static QString num(double v) {
 // ---------------------------------------------------------------- tooltips
 QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key) {
   static const QMap<Tool, const char*> D{
-      {Tool::Select, "คลิกชิ้นงานเพื่อเลือก · ลากชิ้นงานด้วยเมาส์ซ้าย = ย้าย (Ctrl ค้าง = คัดลอก) · ลากที่ว่าง = หมุนมุมมอง"},
+      {Tool::Select, "คลิกชิ้นงานเพื่อเลือก · ลากกรอบเลือกหลายชิ้นแบบแคด · ลากชิ้นงาน = ย้าย · คลิกขวา = เมนู · เมาส์ขวาลาก = หมุนมุมมอง"},
       {Tool::Rect, "วาดสี่เหลี่ยมบนพื้นหรือบนหน้าชิ้นงาน: คลิกมุมแรก แล้วคลิกมุมตรงข้าม · พิมพ์ 80,60 ได้ขนาดเป๊ะ"},
       {Tool::Circle, "คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์เส้นผ่านศูนย์กลางแล้ว Enter"},
       {Tool::Poly, "รูปหลายเหลี่ยมด้านเท่า เช่น หกเหลี่ยมหัวน็อต · พิมพ์ 20,6 = รัศมี 20 หกเหลี่ยม"},
@@ -65,9 +65,11 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Brick, "วางตัวต่อ ปรับจำนวนปุ่มในแผงค่า"},
       {Tool::Wall, "คลิกจุดต่อกันเป็นแนวผนัง Enter จบ · ตั้งความหนาและความสูงได้"},
       {Tool::Paint, "เลือกวัสดุจากแผงขวา แล้วคลิกชิ้นงานที่จะใส่"},
-      {Tool::Measure, "คลิก 2 จุดเพื่อวัดระยะ บอกระยะแนว X Y Z ด้วย"},
+      {Tool::Measure, "วัดระยะและบอกขนาด: คลิก 2 จุด (สแนปทุกจุด) แล้ววางเส้นบอกขนาด (D)"},
       {Tool::Move, "ย้ายชิ้นงาน: คลิกชิ้นงาน คลิกจุดจับ แล้วคลิกจุดวาง (สแนปมุม กึ่งกลาง จุดตัด) · พิมพ์ระยะได้ · ลูกศรล็อคแกน"},
       {Tool::Copy, "คัดลอกชิ้นงาน: เหมือนย้ายแต่ได้ชิ้นใหม่ · พิมพ์ 3000*4 = สำเนา 4 ชิ้นห่างกัน 3000 มม."},
+      {Tool::Rotate, "หมุนชิ้นงาน: คลิกชิ้นงาน จุดหมุน จุดเริ่มมุม แล้วหมุนเมาส์ ได้ทุกองศา · พิมพ์มุมเช่น 37.5 · 45*8 = หมุนคัดลอก 8 ชิ้น"},
+      {Tool::Mirror, "สะท้อนชิ้นงาน (Mirror): คลิกชิ้นงาน แล้วคลิก 2 จุดของเส้นสะท้อน · เก็บชิ้นเดิมไว้ให้ กด Ctrl สลับ"},
       {Tool::Mate, "ประกบหน้าชิ้นงานเข้าด้วยกัน หรือสวมแกนเดียวกัน"},
       {Tool::JRevolve, "ให้ชิ้นงานหมุนรอบแกน (มีมอเตอร์ ตั้งความเร็วได้)"},
       {Tool::JSlide, "ให้ชิ้นงานเลื่อนไปกลับตามแนว"},
@@ -75,6 +77,7 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Couple, "ให้สองชิ้นขบกัน เช่น เฟืองกับเฟือง"},
       {Tool::Column, "เสาคอนกรีต: คลิกในกรอบเสาบนแปลน ได้เสาตามรูปเลย หรือคลิกจุดใดก็ได้ ได้เสาตามขนาดที่ตั้ง"},
       {Tool::Beam, "คานคอนกรีต: คลิกต้นคาน แล้วปลายคาน คลิกต่อได้หลายช่วง · หลังคานอยู่ที่ระดับที่ตั้ง"},
+      {Tool::TieCol, "เสาเอ็น (ค.ส.ล. ในผนังก่อ) ขนาดตั้งต้น 100×100: คลิกปลายผนัง มุมผนัง หรือในกรอบเล็กบนแปลน"},
       {Tool::SteelCol, "เสาเหล็ก H / I / กล่อง / ท่อ: คลิกจุดตั้งเสา (จุดตัดกริดบนแปลนสแนปให้) · เลือกหน้าตัดจากคลัง"},
       {Tool::SteelBeam, "คานเหล็ก H / I / ตัวซี / กล่อง: คลิกต้นแล้วปลาย · ใช้ 'ตัดชนเชื่อม' ตัดหัวคานชนเสาพอดี"},
       {Tool::Plate, "แผ่นเหล็กพร้อมรูและน็อต (แหวน + หัวน็อต): คลิกบนหน้าชิ้นงาน เช่น หัวเสา ปลายคาน หรือบนพื้น"},
@@ -114,7 +117,10 @@ bool MainWindow::assignParts(Feature& f) {
     case FT::Member: {
       if (f.body) return true;
       QString g = f.s("group"), k = f.s("kind");
-      if (g == "rc") f.body = mk(k == "column" ? "เสา" : "คาน", "concrete", k == "column" ? "เสา" : "คาน");
+      if (g == "rc") {
+        const QString n = k == "column" ? "เสา" : k == "tiecol" ? "เสาเอ็น" : "คาน";
+        f.body = mk(n, "concrete", n);
+      }
       else if (g == "steel") f.body = mk(k == "column" ? "เสาเหล็ก" : "คานเหล็ก", "steel_primer", "เหล็กรูปพรรณ");
       else f.body = mk("อลูมิเนียม", "alu_white", "อลูมิเนียม");
       return true;
@@ -159,9 +165,16 @@ bool MainWindow::assignParts(Feature& f) {
 void MainWindow::onCommitMany(QVector<Feature> fs, QString what) {
   if (fs.isEmpty()) return;
   pushUndo();
+  QMap<QString, int> setOf;  // parts copied together (frame + glass + brackets) stay together
   for (Feature& f : fs) {
     f.id = model.newId();
     assignParts(f);
+    if (f.type == FT::Copy && f.S.contains("grp")) {
+      int& sid = setOf[f.S["grp"]];
+      if (!sid) sid = f.body;
+      if (Body* b = model.body(f.body)) b->set = sid;
+      f.S.remove("grp");
+    }
     model.feats.push_back(f);
   }
   selFeature = 0;
@@ -177,15 +190,197 @@ void MainWindow::deleteBody(int id) {
   pushUndo();
   model.deleteBody(id);
   if (selBody == id) selBody = 0;
+  selMany.removeAll(id);
   selFeature = 0;
   rebuild();
   toast(QString("ลบ %1 แล้ว · กด Ctrl+Z เพื่อเอาคืน").arg(name));
 }
 
+// several parts in one undo step (newest first, so copies go before the parts they came from)
+void MainWindow::deleteBodies(QVector<int> ids, const QString& what) {
+  for (int i = ids.size() - 1; i >= 0; --i)
+    if (!model.body(ids[i])) ids.remove(i);
+  if (ids.isEmpty()) return;
+  if (ids.size() == 1) {
+    deleteBody(ids[0]);
+    return;
+  }
+  pushUndo();
+  std::sort(ids.begin(), ids.end(), std::greater<int>());
+  for (int id : ids) model.deleteBody(id);
+  selMany.clear();
+  selBody = 0;
+  selFeature = 0;
+  rebuild();
+  toast(QString("ลบ %1 แล้ว · กด Ctrl+Z เพื่อเอาคืน").arg(what.isEmpty() ? QString("%1 ชิ้น").arg(ids.size()) : what));
+}
+
 void MainWindow::deleteSelection() {
-  if (selFeature) deleteFeature(selFeature);
+  if (selMany.size() > 1) deleteBodies(selMany);
+  else if (selFeature) deleteFeature(selFeature);
   else if (selBody) deleteBody(selBody);
   else toast("คลิกเลือกชิ้นงาน (หรือขั้นตอนในไทม์ไลน์) ก่อน แล้วกด Delete");
+}
+
+// ---------------------------------------------------------------- picking several parts
+void MainWindow::setSelection(const QVector<int>& ids) {
+  selMany.clear();
+  for (int id : ids)
+    if (model.body(id) && !selMany.contains(id)) selMany.push_back(id);
+  selBody = selMany.isEmpty() ? 0 : selMany.last();
+  if (selBody) selFeature = 0;
+  view->setSelectedBodies(selMany);
+  fillTree();
+  fillProps();
+  if (selMany.size() > 1) toast(QString("เลือกไว้ %1 ชิ้น · Delete = ลบ · M = ย้าย · คลิกขวา = เมนู").arg(selMany.size()));
+}
+
+void MainWindow::onPickMany(QVector<int> ids, int mode) {
+  if (asmStage) {
+    if (!ids.isEmpty()) selectBody(ids.last());
+    return;
+  }
+  QVector<int> now = mode == 0 ? QVector<int>() : selMany;
+  for (int id : ids) {
+    if (mode == 2 && now.contains(id)) now.removeAll(id);
+    else if (!now.contains(id)) now.push_back(id);
+  }
+  setSelection(now);
+}
+
+QString MainWindow::kindOf(int id) const {
+  for (int guard = 0; guard < 64; ++guard) {
+    const Feature* make = nullptr;
+    int role = 1;
+    for (const Feature& f : model.feats) {
+      if (f.type == FT::Sketch || f.type == FT::Move) continue;
+      if (f.body == id) make = &f, role = 1;
+      else if (f.body2 == id) make = &f, role = 2;
+      else if (f.body3 == id) make = &f, role = 3;
+      if (make) break;
+    }
+    if (!make) return QString();
+    if (make->type == FT::Copy && make->src && make->src != id) {
+      id = make->src;  // a copy is the same kind of part as the one it came from
+      continue;
+    }
+    QString t = Model::featureTitle(*make);
+    if (role > 1) {
+      QString base;
+      for (const Body& bb : model.bodies)
+        if (bb.id == id) base = bb.name;
+      base.remove(QRegularExpression("\\s*\\d+$"));
+      t = base + " · " + t;
+    }
+    return t;
+  }
+  return QString();
+}
+
+QVector<int> MainWindow::bodiesOfLayer(const QString& layer) const {
+  QVector<int> out;
+  for (const Body& b : model.bodies)
+    if (b.layer == layer && model.shape.contains(b.id)) out.push_back(b.id);
+  return out;
+}
+
+QVector<int> MainWindow::bodiesOfKind(const QString& kind) const {
+  QVector<int> out;
+  if (kind.isEmpty()) return out;
+  for (const Body& b : model.bodies)
+    if (model.shape.contains(b.id) && kindOf(b.id) == kind) out.push_back(b.id);
+  return out;
+}
+
+// "the whole layer" and "every part of this kind" for the parts picked
+void MainWindow::addGroupMenus(QMenu& m, const QVector<int>& sel) {
+  QStringList layers, kinds;
+  for (int id : sel) {
+    const Body* b = model.body(id);
+    if (!b) continue;
+    if (!layers.contains(b->layer) && layers.size() < 4) layers << b->layer;
+    const QString k = kindOf(id);
+    if (!k.isEmpty() && !kinds.contains(k) && kinds.size() < 4) kinds << k;
+  }
+  for (const QString& L : layers) {
+    const QVector<int> ids = bodiesOfLayer(L);
+    const QString nm = L.isEmpty() ? QString("ชิ้นงาน") : L;
+    QMenu* sm = m.addMenu(QString("เลเยอร์ «%1» (%2 ชิ้น)").arg(nm).arg(ids.size()));
+    sm->addAction(QString("เลือกทั้งเลเยอร์ (%1 ชิ้น)").arg(ids.size()), this, [this, ids] { setSelection(ids); });
+    sm->addAction(QString("ลบทั้งเลเยอร์ (%1 ชิ้น)").arg(ids.size()), this,
+                  [this, ids, nm] { deleteBodies(ids, QString("เลเยอร์ %1 (%2 ชิ้น)").arg(nm).arg(ids.size())); });
+  }
+  for (const QString& k : kinds) {
+    const QVector<int> ids = bodiesOfKind(k);
+    if (ids.size() < 2) continue;
+    QMenu* sm = m.addMenu(QString("แบบเดียวกัน «%1» (%2 ชิ้น)").arg(k).arg(ids.size()));
+    sm->addAction(QString("เลือกทุกชิ้นแบบนี้ (%1 ชิ้น)").arg(ids.size()), this, [this, ids] { setSelection(ids); });
+    sm->addAction(QString("ลบทุกชิ้นแบบนี้ (%1 ชิ้น)").arg(ids.size()), this,
+                  [this, ids, k] { deleteBodies(ids, QString("%1 ทั้งหมด %2 ชิ้น").arg(k).arg(ids.size())); });
+  }
+}
+
+// right click in the 3D view
+void MainWindow::viewMenu(int body, const QPoint& global) {
+  if (asmStage) return;
+  if (body && !selMany.contains(body)) setSelection({body});
+  // the side panel was refilled: clear the old one away before the menu holds the screen
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  const QVector<int> sel = selMany;
+  QMenu m;
+  if (!sel.isEmpty()) {
+    const QString one = sel.size() == 1 && model.body(sel[0]) ? model.body(sel[0])->name : QString();
+    m.addAction(sel.size() > 1 ? QString("ลบที่เลือก (%1 ชิ้น)\tDelete").arg(sel.size()) : QString("ลบ %1\tDelete").arg(one), this,
+                [this, sel] { deleteBodies(sel); });
+    if (body) {
+      const QVector<int> set = model.partSet(body);
+      if (set.size() > 1)
+        m.addAction(QString("ลบทั้งชุด (%1 ชิ้น: โครง กระจก ขายึด)").arg(set.size()), this, [this, set] { deleteBodies(set); });
+    }
+    m.addSeparator();
+    addGroupMenus(m, sel);
+    m.addSeparator();
+    m.addAction("ย้าย\tM", this, [this] { setTool(Tool::Move); });
+    m.addAction("คัดลอก\tCtrl+C", this, [this] { setTool(Tool::Copy); });
+    m.addAction("หมุน\tQ", this, [this] { setTool(Tool::Rotate); });
+    m.addAction("สะท้อน\tShift+M", this, [this] { setTool(Tool::Mirror); });
+    m.addAction(sel.size() > 1 ? QString("ซ่อนที่เลือก (%1 ชิ้น)").arg(sel.size()) : QString("ซ่อนชิ้นนี้"), this, [this, sel] {
+      pushUndo();
+      for (int id : sel)
+        if (Body* b = model.body(id)) b->visible = false;
+      setSelection({});
+      view->refresh();
+      setTitle();
+    });
+    m.addSeparator();
+    m.addAction("เลิกเลือก\tEsc", this, [this] { setSelection({}); });
+  } else {
+    m.addAction("เลือกทั้งหมด\tCtrl+A", this, [this] {
+      QVector<int> all;
+      for (const Body& b : model.bodies)
+        if (model.bodyShown(b) && model.shape.contains(b.id)) all.push_back(b.id);
+      setSelection(all);
+    });
+    bool hidden = false;
+    for (const Body& b : model.bodies) hidden |= !b.visible;
+    QAction* show = m.addAction("แสดงชิ้นที่ซ่อนไว้ทั้งหมด", this, [this] {
+      pushUndo();
+      for (Body& b : model.bodies) b.visible = true;
+      view->refresh();
+      fillTree();
+      setTitle();
+    });
+    show->setEnabled(hidden);
+    QAction* dims = m.addAction(QString("ลบเส้นบอกขนาดทั้งหมด (%1)").arg(model.dims.size()), this, [this] {
+      pushUndo();
+      model.dims.clear();
+      view->showDims();
+      view->update();
+      setTitle();
+    });
+    dims->setEnabled(!model.dims.isEmpty());
+  }
+  m.exec(global);
 }
 
 // ---------------------------------------------------------------- plans
@@ -198,11 +393,13 @@ void MainWindow::importDxf(const QString& path) {
   QByteArray raw = file.readAll();
   FileIO::DxfResult r;
   QString err;
+  QApplication::setOverrideCursor(Qt::WaitCursor);
   bool shapesOk = FileIO::importDxf(path, r, &err);
   double unit = Plan::fileUnit(raw);
   PlanData pd;
   QString perr;
   bool planOk = Plan::parse(raw, unit > 0 ? unit : 1, pd, &perr);
+  QApplication::restoreOverrideCursor();
   if (!shapesOk && !planOk) {
     QMessageBox::warning(this, "นำเข้า DXF", err.isEmpty() ? perr : err);
     return;
@@ -245,8 +442,14 @@ void MainWindow::importDxf(const QString& path) {
   th->setRange(0.01, 100000);
   th->setValue(10);
   th->setSuffix(" มม.");
-  QLabel* shapeInfo = new QLabel(shapesOk ? QString("พบรูปปิด %1 รูป · ขนาด %2 × %3 มม.").arg(r.loops.size()).arg(num(r.w), num(r.h))
-                                          : QString("ไม่มีรูปปิดให้ขึ้นรูป"));
+  // a whole building plan has thousands of outlines: making them all parts takes minutes
+  const int manyLoops = 400;
+  const bool tooMany = r.loops.size() > manyLoops;
+  QLabel* shapeInfo = new QLabel(!shapesOk ? QString("ไม่มีรูปปิดให้ขึ้นรูป")
+                                 : tooMany ? QString("พบรูปปิด %1 รูป – เยอะเกินจะขึ้นรูปทีเดียว (ช้ามาก) แนะนำวางเป็นแปลนอ้างอิง "
+                                                     "แล้วใช้เครื่องมือ เสา / พื้น / ผนัง คลิกเฉพาะส่วนที่ต้องการ").arg(r.loops.size())
+                                           : QString("พบรูปปิด %1 รูป · ขนาด %2 × %3 มม.").arg(r.loops.size()).arg(num(r.w), num(r.h)));
+  shapeInfo->setWordWrap(true);
   shapeInfo->setObjectName("muted");
   l->addWidget(asPlan);
   l->addWidget(planInfo);
@@ -261,12 +464,22 @@ void MainWindow::importDxf(const QString& path) {
   asPlan->setEnabled(planOk);
   asSolid->setEnabled(shapesOk);
   asSketch->setEnabled(shapesOk);
-  (looksLikePlan || !shapesOk ? asPlan : asSolid)->setChecked(true);
+  (looksLikePlan || !shapesOk || (tooMany && planOk) ? asPlan : asSolid)->setChecked(true);
   QDialogButtonBox* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
   connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
   connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
   l->addWidget(bb);
   if (dlg.exec() != QDialog::Accepted) return;
+  if (!asPlan->isChecked() && tooMany &&
+      QMessageBox::question(this, "นำเข้า DXF",
+                            QString("ไฟล์นี้มีรูปปิด %1 รูป การขึ้นรูปทั้งหมดอาจใช้เวลาหลายนาทีและกินหน่วยความจำมาก\n\n"
+                                    "ทำต่อเลยไหม? (แนะนำ: กด No แล้วนำเข้าใหม่เป็นแปลนอ้างอิง)")
+                                .arg(r.loops.size())) != QMessageBox::Yes)
+    return;
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  struct RestoreCursor {
+    ~RestoreCursor() { QApplication::restoreOverrideCursor(); }
+  } restoreCursor;
 
   if (asPlan->isChecked()) {
     double u = unitBox->currentData().toDouble();
@@ -591,7 +804,7 @@ void MainWindow::addProfileFrom(bool fromDxf) {
 // ---------------------------------------------------------------- tool settings (no undo: they apply to the next part)
 void MainWindow::fillToolSettings() {
   Tool t = view->tool();
-  static const QMap<Tool, const char*> names{{Tool::Move, "ย้าย"}, {Tool::Copy, "คัดลอก"}, {Tool::Column, "เสา"}, {Tool::Beam, "คาน"},
+  static const QMap<Tool, const char*> names{{Tool::Move, "ย้าย"}, {Tool::Copy, "คัดลอก"}, {Tool::Rotate, "หมุน"}, {Tool::Mirror, "สะท้อน (Mirror)"}, {Tool::Measure, "วัดระยะ / บอกขนาด"}, {Tool::Column, "เสา"}, {Tool::TieCol, "เสาเอ็น"}, {Tool::Beam, "คาน"},
                                              {Tool::SteelCol, "เสาเหล็ก"}, {Tool::SteelBeam, "คานเหล็ก"}, {Tool::Plate, "แผ่นเหล็ก + น็อต"},
                                              {Tool::Weld, "ตัดชนเชื่อม"}, {Tool::Slab, "พื้น"}, {Tool::Drop, "ดรอปพื้น"},
                                              {Tool::AluProfile, "โปรไฟล์อลูมิเนียม"}, {Tool::Curtain, "ผนังกระจก (Curtain wall)"},
@@ -703,11 +916,80 @@ void MainWindow::fillToolSettings() {
       delete form;
       return;
     }
+    case Tool::Measure: {
+      QLabel* i = new QLabel(
+          "<b>วิธีใช้</b><br>1. คลิกจุดแรก (สแนปมุม กึ่งกลาง ศูนย์กลาง จุดตัด ทั้งชิ้นงานและแปลน)<br>"
+          "2. คลิกจุดที่สอง เห็นระยะทันที (บอก X Y Z ที่แถบล่าง)<br>3. เลื่อนเมาส์วางเส้นบอกขนาดแล้วคลิกเก็บ · Esc = ไม่เก็บ<br><br>"
+          "<b>พิมพ์</b> หลังจุดแรก = ความยาวตามแนวเมาส์ · หลังจุดที่สอง = ระยะห่างเส้นบอกขนาด<br>"
+          "<b>ล็อคแกน</b> ลูกศร → ← ↑ หรือ Shift ค้าง");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      QPushButton* last = new QPushButton(QString("ลบเส้นบอกขนาดล่าสุด"));
+      QPushButton* all = new QPushButton(QString("ลบเส้นบอกขนาดทั้งหมด (%1)").arg(model.dims.size()));
+      all->setObjectName("danger");
+      last->setEnabled(!model.dims.isEmpty());
+      all->setEnabled(!model.dims.isEmpty());
+      connect(last, &QPushButton::clicked, this, [this] {
+        if (model.dims.isEmpty()) return;
+        pushUndo();
+        model.dims.removeLast();
+        view->showDims();
+        view->update();
+        setTitle();
+        QTimer::singleShot(0, this, [this] { fillProps(); });
+      });
+      connect(all, &QPushButton::clicked, this, [this] {
+        if (model.dims.isEmpty()) return;
+        pushUndo();
+        model.dims.clear();
+        view->showDims();
+        view->update();
+        setTitle();
+        QTimer::singleShot(0, this, [this] { fillProps(); });
+      });
+      propsLay->addWidget(last);
+      propsLay->addWidget(all);
+      delete form;
+      return;
+    }
+    case Tool::Rotate:
+    case Tool::Mirror: {
+      QString how = t == Tool::Rotate
+                        ? "<b>วิธีใช้</b><br>1. คลิกชิ้นงาน (หรือเลือกไว้ก่อน)<br>2. คลิกจุดหมุน เช่น มุม ศูนย์กลาง<br>3. คลิกจุดเริ่มมุม<br>"
+                          "4. หมุนเมาส์ไปมุมที่ต้องการแล้วคลิก ได้ทุกองศา (ใกล้ 15° 30° 45° 90° จะดูดเข้าให้)<br><br>"
+                          "<b>พิมพ์</b> 37.5 = หมุน 37.5° · -90 = หมุนตามเข็ม · 45*8 = หมุนคัดลอก 8 ชิ้นทีละ 45°<br><br>"
+                          "<b>แกนหมุน</b> ลูกศร → แกน X · ← แกน Y · ↑ แกน Z (ปกติหมุนบนแปลน)<br><b>Ctrl</b> = เก็บชิ้นเดิมไว้ (คัดลอก)"
+                        : "<b>วิธีใช้</b><br>1. คลิกชิ้นงาน (หรือเลือกไว้ก่อน)<br>2. คลิกจุดแรกของเส้นสะท้อน<br>3. คลิกจุดที่สอง "
+                          "(สแนปมุม กึ่งกลาง · ลูกศรล็อคแกน)<br><br>เส้นที่ลากบนแปลนจะพลิกซ้าย-ขวาเหมือนในแคด · ในมุมมองหน้า/ข้าง พลิกบน-ล่างได้<br><br>"
+                          "<b>พิมพ์</b> มุมของเส้น เช่น 0 = แนว X · 90 = แนว Y<br><b>Ctrl</b> = สลับเก็บ / ไม่เก็บชิ้นเดิม";
+      QLabel* i = new QLabel(how + "<br><br>ชิ้นที่สร้างมาด้วยกัน (โครง + กระจก + ขายึด, แผ่นเหล็ก + น็อต) จะไปด้วยกันทั้งชุด");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      if (t == Tool::Mirror) {
+        QCheckBox* c = new QCheckBox("ลบชิ้นเดิม (ไม่เก็บไว้)");
+        c->setChecked(view->tp.value("mir.del") > 0.5);
+        connect(c, &QCheckBox::toggled, this, [this](bool on) {
+          view->tp["mir.del"] = on ? 1 : 0;
+          view->setTool(Tool::Mirror);
+        });
+        propsLay->addWidget(c);
+      }
+      delete form;
+      return;
+    }
     case Tool::Column:
       tsec("หน้าตัด", "col.sec", "concrete");
       tnum("ความสูง", "col.h", 10, 1e6, 0, mm);
       tnum("โคนเสาที่ระดับ +", "col.z0", -1e6, 1e6, 0, mm);
       tcheck("คลิกในกรอบบนแปลน = เสาตามรูปในแปลน", "col.auto");
+      break;
+    case Tool::TieCol:
+      tsec("หน้าตัด", "tcol.sec", "concrete");
+      tnum("ความสูง", "tcol.h", 10, 1e6, 0, mm);
+      tnum("โคนเสาที่ระดับ +", "tcol.z0", -1e6, 1e6, 0, mm);
+      tcheck("คลิกในกรอบเล็กบนแปลน = เสาเอ็นตามรูปในแปลน", "tcol.auto");
       break;
     case Tool::SteelCol:
       tsec("หน้าตัด", "scol.sec", "steel");
@@ -781,6 +1063,8 @@ void MainWindow::fillToolSettings() {
       tchoice("ระบบ", "cw.sys", {"สติ๊ก (ประกอบหน้างาน + เหล็กฉาก)", "ยูนิไทซ์ (ยูนิตสำเร็จ + ขอเกี่ยว)"}, {0, 1}, true);
       tnum("ความสูงรวม", "cw.h", 300, 1e6, 0, mm);
       tnum("ระยะเสา (มัลเลียน)", "cw.sp", 200, 1e5, 0, mm);
+      tnum("จำนวนช่อง (0 = ตามระยะเสา)", "cw.nb", 0, 500, 0, " ช่อง");
+      tnum("ช่องสุดท้ายกว้าง (0 = หารเท่ากัน)", "cw.last", 0, 1e5, 0, mm);
       tnum("ความสูงชั้น (จุดยึด)", "cw.fh", 500, 1e5, 0, mm);
       ttext("ทรานซัมที่ระดับ", "cw.tr", "ระดับทรานซัมนับจากล่างของแต่ละชั้น เช่น 1200 หรือ 900, 2400");
       tnum("กระจกหนา", "cw.gt", 3, 100, 1, mm);
@@ -788,7 +1072,11 @@ void MainWindow::fillToolSettings() {
       tchoice("ด้านในอาคาร", "cw.side", {"ซ้ายของแนวที่คลิก", "ขวาของแนวที่คลิก"}, {1, -1});
       tcheck(unit ? "ใส่ขายึด / ขอเกี่ยว" : "ใส่เหล็กฉากยึด + น็อต", "cw.br");
       tsec("มัลเลียน", unit ? "cw.mu" : "cw.ms", "mullion");
+      tchoice("หมุนหน้าตัดมัลเลียน", "cw.mrot", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270});
+      tcheck("กลับด้านมัลเลียน (ซ้าย ↔ ขวา)", "cw.mflip");
       tsec("ทรานซัม", "cw.t", "transom");
+      tchoice("หมุนหน้าตัดทรานซัม", "cw.trot", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270});
+      tcheck("กลับด้านทรานซัม (บน ↔ ล่าง)", "cw.tflip");
       tnum("ที่ระดับ +", "cw.z", -1e6, 1e6, 0, mm);
       break;
     }
@@ -984,6 +1272,8 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       });
       num2("ความสูงรวม", f.h, 300, 1e6, 0, mm, [](Feature& g, double v) { g.h = v; });
       pnum("ระยะเสา", "sp", 1500, 200, 1e5, 0, mm);
+      pnum("จำนวนช่อง (0 = ตามระยะเสา)", "nb", 0, 0, 500, 0, " ช่อง");
+      pnum("ช่องสุดท้ายกว้าง (0 = หารเท่ากัน)", "last", 0, 0, 1e5, 0, mm);
       pnum("ความสูงชั้น", "fh", 3500, 500, 1e5, 0, mm);
       text("ทรานซัมที่ระดับ", f.s("tr", "1200"), "นับจากล่างของแต่ละชั้น เช่น 1200 หรือ 900, 2400", [](Feature& g, const QString& v) { g.S["tr"] = v; });
       pnum("กระจกหนา", "gt", 10, 3, 100, 1, mm);
@@ -993,7 +1283,15 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       choice(unit ? "ขายึด / ขอเกี่ยว" : "เหล็กฉากยึด", {"ไม่ใส่", "ใส่"}, f.p("br", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["br"] = v; });
       choice("กระจก", {"ไม่ใส่", "ใส่"}, f.p("glass", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["glass"] = v; });
       section("มัลเลียน", "m", "mullion", unit ? "MUL 75x200x3" : "MUL 65x150x2.5");
-      section("ทรานซัม", "t", "transom", "TR 65x100x2.2");
+      {
+        static const QStringList turns{"0°", "90°", "180°", "270°"};
+        int mq = (int(std::lround(f.p("mrot") / 90.0)) % 4 + 4) % 4, tq = (int(std::lround(f.p("trot") / 90.0)) % 4 + 4) % 4;
+        choice("หมุนหน้าตัดมัลเลียน", turns, mq, [](Feature& g, int v) { g.P["mrot"] = v * 90; });
+        choice("กลับด้านมัลเลียน", {"ปกติ", "กลับซ้าย ↔ ขวา"}, f.p("mflip") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["mflip"] = v; });
+        section("ทรานซัม", "t", "transom", "TR 65x100x2.2");
+        choice("หมุนหน้าตัดทรานซัม", turns, tq, [](Feature& g, int v) { g.P["trot"] = v * 90; });
+        choice("กลับด้านทรานซัม", {"ปกติ", "กลับบน ↔ ล่าง"}, f.p("tflip") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["tflip"] = v; });
+      }
       break;
     }
     case FT::Panel: {

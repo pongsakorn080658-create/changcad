@@ -117,6 +117,7 @@ struct Body {
   bool visible = true;
   QString layer;                    // object layer, e.g. "เสา", "อลูมิเนียม"
   gp_Trsf place;                    // where the part sits in the assembly (identity = where it was modelled)
+  int set = 0;                      // parts copied together keep moving together (frame + glass + brackets)
 };
 
 // Assembly: how a part is connected to the ground or to another part, and how it moves.
@@ -151,9 +152,15 @@ struct PlanRef {
   bool visible = true;
   QStringList hidden;               // DXF layers switched off
 };
+// A dimension kept in the work: the two measured points and where its line sits.
+struct Dim {
+  gp_Pnt a, b;
+  gp_Vec off;                       // from the measured points out to the dimension line
+};
 struct PlanBlob {
   QByteArray dxf;                   // the file as imported (kept so the work file is complete)
   std::shared_ptr<PlanData> data;   // parsed lines, in mm (drawing coordinates)
+  mutable QByteArray packed;        // dxf compressed + base64 for the work file, made once
 };
 
 class Model {
@@ -166,6 +173,7 @@ public:
   int stopAt = -1;                  // rollback marker: rebuild features [0, stopAt)
   QVector<ProfileDef> profiles;
   QVector<PlanRef> plans;
+  QVector<Dim> dims;                // dimension lines (measure tool)
   double planOx = 0, planOy = 0;    // drawing point that sits at the model origin
   bool planOrigin = false;
   QMap<int, std::shared_ptr<PlanBlob>> planStore;  // plan files, kept out of the undo history
@@ -183,6 +191,9 @@ public:
   Feature* feat(int id);
   const Feature* feat(int id) const;
   Body* body(int id);
+  // the parts that move with this one: made by the same step (curtain wall frame + glass + brackets,
+  // plate + bolts) or copied together
+  QVector<int> partSet(int id) const;
   int indexOf(int fid) const;
   int addBody(const QString& name, const QString& mat);
   void clear();                                     // keeps planStore (undo); reset() empties everything
@@ -208,7 +219,9 @@ public:
   TopoDS_Shape placedShape(int bodyId) const;
 
   void rebuild();
+  // withPlanFiles = false: plans are only referenced (undo steps), the files stay in planStore
   QJsonObject toJson(bool withPlanFiles = true) const;
+  void prunePlanStore();  // forget plan files nothing refers to any more (new / opened work)
   bool fromJson(const QJsonObject& o, QString* err);
 
   // geometry helpers

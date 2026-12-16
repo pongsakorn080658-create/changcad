@@ -471,25 +471,46 @@ bool importDxf(const QString& path, DxfResult& res, QString* err) {
   // chain loose pieces into closed outlines
   const double tol = 1e-4 / unit + 1e-7;
   QVector<bool> used(segs.size(), false);
+  // ends of the pieces by position, so finding the next piece does not scan the whole drawing
+  // (a whole building plan has hundreds of thousands of pieces)
+  const double cell = std::max(tol * 4, 1e-9);
+  auto cellKey = [&](const QPointF& p, int dx, int dy) {
+    qint64 i = qint64(std::floor(p.x() / cell)) + dx, j = qint64(std::floor(p.y() / cell)) + dy;
+    return (i << 32) ^ (j & 0xffffffff);
+  };
+  QHash<qint64, QVector<int>> ends;  // piece * 2 + (0 = start, 1 = end)
+  ends.reserve(segs.size() * 2);
+  for (int i = 0; i < segs.size(); ++i) {
+    S2 c{segs[i]};
+    ends[cellKey(c.p0(), 0, 0)].push_back(2 * i);
+    ends[cellKey(c.p1(), 0, 0)].push_back(2 * i + 1);
+  }
+  auto nextAt = [&](const QPointF& p) {
+    for (int dx = -1; dx <= 1; ++dx)
+      for (int dy = -1; dy <= 1; ++dy) {
+        auto it = ends.constFind(cellKey(p, dx, dy));
+        if (it == ends.constEnd()) continue;
+        for (int code : it.value()) {
+          if (used[code / 2]) continue;
+          S2 c{segs[code / 2]};
+          if (QLineF(code & 1 ? c.p1() : c.p0(), p).length() <= tol) return code;
+        }
+      }
+    return -1;
+  };
   for (int i = 0; i < segs.size(); ++i) {
     if (used[i]) continue;
     used[i] = true;
     QVector<Seg> chain{segs[i]};
     QPointF startP = S2{segs[i]}.p0(), end = S2{segs[i]}.p1();
-    bool grew = true;
-    while (grew && QLineF(startP, end).length() > tol) {
-      grew = false;
-      for (int j = 0; j < segs.size(); ++j) {
-        if (used[j]) continue;
-        S2 c{segs[j]};
-        if (QLineF(c.p0(), end).length() <= tol) end = c.p1();
-        else if (QLineF(c.p1(), end).length() <= tol) end = c.p0();
-        else continue;
-        used[j] = true;
-        chain.push_back(segs[j]);
-        grew = true;
-        break;
-      }
+    while (QLineF(startP, end).length() > tol) {
+      int code = nextAt(end);
+      if (code < 0) break;
+      int j = code / 2;
+      S2 c{segs[j]};
+      end = code & 1 ? c.p0() : c.p1();
+      used[j] = true;
+      chain.push_back(segs[j]);
     }
     if (QLineF(startP, end).length() <= tol && (chain.size() >= 2 || chain[0].t == 'A')) closed.push_back(chain);
     else res.open++;

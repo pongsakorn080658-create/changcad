@@ -38,7 +38,9 @@ list(FILTER OCC_LIBS EXCLUDE REGEX "Draw|DRAW|Test|TKDCAF|TKIVtk|TKD3DHost|TKOpe
 target_link_libraries(changcad PRIVATE Qt6::Widgets Qt6::Svg ${OCC_LIBS})
 
 if(MSVC)
-  target_compile_options(changcad PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/bigobj;/permissive-;/W3>")
+  # /EHa: crashes inside OpenCascade (access violations) become exceptions the program catches
+  string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+  target_compile_options(changcad PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/bigobj;/permissive-;/W3;/EHa>")
   target_compile_definitions(changcad PRIVATE NOMINMAX WNT _USE_MATH_DEFINES)
 else()
   target_compile_options(changcad PRIVATE -Wall -Wno-deprecated-declarations)

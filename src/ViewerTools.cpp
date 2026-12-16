@@ -8,6 +8,7 @@
 #include "ViewerPrs.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QCursor>
 #include <QLineF>
 #include <QRegularExpression>
@@ -15,11 +16,15 @@
 #include <AIS_Point.hxx>
 #include <AIS_TextLabel.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepGProp.hxx>
 #include <Geom_CartesianPoint.hxx>
+#include <TopoDS_Compound.hxx>
+#include <BRep_Builder.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Quaternion.hxx>
 #include <GProp_GProps.hxx>
 #include <Graphic3d_AspectLine3d.hxx>
@@ -134,6 +139,31 @@ double Viewer::planLevel() const {
   return 0;
 }
 
+// Rounding of free points (not on a part or a plan line). With a plan shown it is 1 mm, so the cursor
+// glides over the drawing instead of hopping between grid points and never lands beside a line.
+double Viewer::gridSnap() const {
+  if (snapStep <= 0) return 0;
+  if (model && !asmMode)
+    for (const PlanRef& r : model->plans)
+      if (r.visible) return std::min(snapStep, 1.0);
+  return snapStep;
+}
+
+// One snap for every drawing tool: corners, middles, centres and edges of parts and plans,
+// the red/green/blue axes from the last point, then the grid. Shows the marker; uv is on the plane.
+bool Viewer::snapUV(const QPoint& pos, const Plane3& pl, QPointF& uv, const QPointF* baseUV) {
+  gp_Pnt b;
+  if (baseUV) b = pl.at(baseUV->x(), baseUV->y());
+  SnapPt s = snapAt(pos, &pl, baseUV ? &b : nullptr);
+  if (s.k == SnapPt::None) {
+    clearSnap();
+    return false;
+  }
+  showSnap(s, baseUV ? &b : nullptr);
+  uv = pl.uv(s.p);
+  return true;
+}
+
 Plane3 Viewer::levelPlane(double dz) const {
   Plane3 p;
   p.o = gp_Pnt(0, 0, planLevel() + dz);
@@ -148,6 +178,16 @@ void Viewer::plansChanged() {
 
 void Viewer::showPlans() {
   if (ctx.IsNull() || !model) return;
+  static const bool timing = qEnvironmentVariableIsSet("CHANGCAD_TIMING");
+  QElapsedTimer timer;
+  if (timing) timer.start();
+  struct Report {
+    bool on;
+    QElapsedTimer& t;
+    ~Report() {
+      if (on) fprintf(stderr, "showPlans %lld ms\n", (long long)t.elapsed());
+    }
+  } report{timing, timer};
   QMap<int, Handle(AIS_InteractiveObject)> keep;
   QVector<Handle(AIS_InteractiveObject)> next;
   if (!asmMode) {
@@ -286,6 +326,17 @@ const Viewer::BodySnap& Viewer::bodySnap(int id) {
           }
           bs.polys.push_back(poly);
         }
+      // middle of flat faces (top of a column, a plate): a beam or bolt often goes right there
+      TopTools_IndexedMapOfShape fm;
+      TopExp::MapShapes(s, TopAbs_FACE, fm);
+      if (fm.Extent() <= 3000)
+        for (int i = 1; i <= fm.Extent(); ++i) {
+          const TopoDS_Face& f = TopoDS::Face(fm(i));
+          if (BRepAdaptor_Surface(f, Standard_False).GetType() != GeomAbs_Plane) continue;
+          GProp_GProps g;
+          BRepGProp::SurfaceProperties(f, g);
+          if (g.Mass() > 1e-9) bs.centers.push_back(g.CentreOfMass());
+        }
     } catch (...) {
     }
   }
@@ -293,6 +344,7 @@ const Viewer::BodySnap& Viewer::bodySnap(int id) {
 }
 
 static gp_Dir axisDir(int k) { return k == 0 ? gp::DX() : k == 1 ? gp::DY() : gp::DZ(); }
+static gp_Dir perpTo(const gp_Dir& n) { return std::abs(n.X()) > 0.9 ? gp::DY() : gp::DX(); }
 
 // closest point on the line base + t*a to the ray o + s*v
 static gp_Pnt closestOnLine(const gp_Pnt& base, const gp_Dir& a, const gp_Pnt& o, const gp_Dir& v) {
@@ -305,6 +357,16 @@ static gp_Pnt closestOnLine(const gp_Pnt& base, const gp_Dir& a, const gp_Pnt& o
 }
 
 SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base, int skipBody, bool planOnly) {
+  static const bool timing = qEnvironmentVariableIsSet("CHANGCAD_TIMING");
+  QElapsedTimer timer;
+  if (timing) timer.start();
+  struct Report {
+    bool on;
+    QElapsedTimer& t;
+    ~Report() {
+      if (on) fprintf(stderr, "snap %lld ms\n", (long long)t.elapsed());
+    }
+  } report{timing, timer};
   SnapPt best;
   if (view.IsNull() || !model) return best;
   const double tol = 12 * devicePixelRatioF();
@@ -316,12 +378,14 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
     gp_Pnt n = cam->Project(p);
     return QPointF((n.X() + 1) * 0.5 * W, (1 - n.Y()) * 0.5 * H);
   };
+  // points (end, crossing, centre, middle) compete by distance on screen, ends winning a near tie,
+  // so the middle of a line is easy to catch when the mouse is near the middle
   auto rank = [](SnapPt::K k) {
     switch (k) {
       case SnapPt::End:
-      case SnapPt::Int: return 0;
-      case SnapPt::Center: return 1;
-      case SnapPt::Mid: return 2;
+      case SnapPt::Int:
+      case SnapPt::Center:
+      case SnapPt::Mid: return 0;
       case SnapPt::Axis: return 3;
       case SnapPt::OnEdge: return 4;
       case SnapPt::OnFace: return 5;
@@ -331,11 +395,13 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
   };
   int bestR = 99;
   double bestD = 1e18;
+  const double pxr = devicePixelRatioF();
   auto offer = [&](SnapPt::K k, const gp_Pnt& p, double dpx, bool plan, int body, int axis = -1) {
     int r = rank(k);
-    if (r < bestR || (r == bestR && dpx < bestD)) {
+    double sc = dpx - (k == SnapPt::End || k == SnapPt::Int ? 3.0 * pxr : 0.0);
+    if (r < bestR || (r == bestR && sc < bestD)) {
       bestR = r;
-      bestD = dpx;
+      bestD = sc;
       best.k = k;
       best.p = p;
       best.plan = plan;
@@ -344,23 +410,28 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
     }
   };
 
-  // points and edges of the parts
+  // the nearest straight edge under the mouse (a part's or a plan's), to cross it with a guide line
+  double edgeD = 1e18;
+  gp_Pnt edgeA, edgeB;
+  bool edgePlan = false;
+  // points and edges of the parts (not the ones being moved)
+  const QVector<int> skip = skipBody ? groupOf(skipBody) : QVector<int>();
   if (!planOnly && !asmMode) {
     for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
       int id = it.key();
-      if (id == skipBody) continue;
+      if (skip.contains(id)) continue;
       const BodySnap& bs = bodySnap(id);
       if (bs.box.IsVoid()) continue;
       double x0, y0, z0, x1, y1, z1;
       bs.box.Get(x0, y0, z0, x1, y1, z1);
-      QRectF sr;
-      bool first = true;
+      // the part's box on screen (QRectF::united skips empty rectangles, so the corners are gathered by hand)
+      double sx0 = 1e300, sy0 = 1e300, sx1 = -1e300, sy1 = -1e300;
       for (int c = 0; c < 8; ++c) {
         QPointF q = proj(gp_Pnt(c & 1 ? x1 : x0, c & 2 ? y1 : y0, c & 4 ? z1 : z0));
-        if (first) sr = QRectF(q, QSizeF(0, 0)), first = false;
-        else sr = sr.united(QRectF(q, QSizeF(0, 0)));
+        sx0 = std::min(sx0, q.x()), sx1 = std::max(sx1, q.x());
+        sy0 = std::min(sy0, q.y()), sy1 = std::max(sy1, q.y());
       }
-      if (!sr.adjusted(-tol, -tol, tol, tol).contains(m)) continue;
+      if (m.x() < sx0 - tol || m.x() > sx1 + tol || m.y() < sy0 - tol || m.y() > sy1 + tol) continue;
       for (const gp_Pnt& p : bs.ends) {
         double dd = QLineF(proj(p), m).length();
         if (dd < tol) offer(SnapPt::End, p, dd, false, id);
@@ -373,7 +444,7 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
         double dd = QLineF(proj(p), m).length();
         if (dd < tol) offer(SnapPt::Mid, p, dd, false, id);
       }
-      if (bestR <= 2) continue;
+      if (bestR <= 0) continue;
       for (const QVector<gp_Pnt>& pl : bs.polys) {
         for (int i = 0; i + 1 < pl.size(); ++i) {
           QPointF a = proj(pl[i]), b = proj(pl[i + 1]);
@@ -382,10 +453,33 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
           double t = L2 < 1e-12 ? 0 : std::clamp(((m.x() - a.x()) * ab.x() + (m.y() - a.y()) * ab.y()) / L2, 0.0, 1.0);
           double dd = QLineF(a + ab * t, m).length();
           if (dd < tol) offer(SnapPt::OnEdge, pl[i].Translated(gp_Vec(pl[i], pl[i + 1]) * t), dd, false, id);
+          if (dd < tol && dd < edgeD) edgeD = dd, edgeA = pl[i], edgeB = pl[i + 1], edgePlan = false;
         }
       }
     }
   }
+
+  // a point on a face under the mouse
+  bool faceHit = false;
+  gp_Pnt faceP;
+  if (!planOnly) {
+    QPoint dd = dev(pos);
+    ctx->MoveTo(dd.x(), dd.y(), view, Standard_False);
+    const Handle(StdSelect_ViewerSelector3d)& sel = ctx->MainSelector();
+    for (int i = 1; i <= sel->NbPicked(); ++i) {
+      Handle(SelectMgr_EntityOwner) ow = sel->Picked(i);
+      if (ow.IsNull()) continue;
+      Handle(BodyPrs) bp = Handle(BodyPrs)::DownCast(ow->Selectable());
+      if (bp.IsNull() || skip.contains(bp->bodyId)) continue;
+      faceP = sel->PickedPoint(i);
+      faceHit = true;
+      offer(SnapPt::OnFace, faceP, 0, false, bp->bodyId);
+      break;
+    }
+    if (ctx->HasDetected()) ctx->ClearDetected(Standard_False);
+  }
+  // depth along the view: a plan point behind the part under the mouse is hidden, so it is not caught
+  auto depth = [&](const gp_Pnt& p) { return gp_Vec(cam->Eye(), p).Dot(gp_Vec(cam->Direction())); };
 
   // lines of the plans
   for (const PlanRef& r : model->plans) {
@@ -406,44 +500,72 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
     PlanSnap ps = d->snap(QPointF(hit.X() + model->planOx, hit.Y() + model->planOy), tol / ppm, r.hidden);
     if (ps.k == PlanSnap::None) continue;
     gp_Pnt p(ps.p.x() - model->planOx, ps.p.y() - model->planOy, z);
+    if (faceHit && depth(p) > depth(faceP) + 1.0) continue;
     SnapPt::K k = ps.k == PlanSnap::End      ? SnapPt::End
                   : ps.k == PlanSnap::Mid    ? SnapPt::Mid
                   : ps.k == PlanSnap::Center ? SnapPt::Center
                   : ps.k == PlanSnap::Int    ? SnapPt::Int
                                              : SnapPt::OnEdge;
-    offer(k, p, QLineF(proj(p), m).length(), true, 0);
+    const double pd = QLineF(proj(p), m).length();
+    offer(k, p, pd, true, 0);
+    if (ps.k == PlanSnap::Near && ps.line && pd < edgeD) {
+      edgeD = pd;
+      edgeA = gp_Pnt(ps.s0.x() - model->planOx, ps.s0.y() - model->planOy, z);
+      edgeB = gp_Pnt(ps.s1.x() - model->planOx, ps.s1.y() - model->planOy, z);
+      edgePlan = true;
+    }
   }
 
-  // a point on a face under the mouse
-  if (!planOnly) {
-    QPoint dd = dev(pos);
-    ctx->MoveTo(dd.x(), dd.y(), view, Standard_False);
-    const Handle(StdSelect_ViewerSelector3d)& sel = ctx->MainSelector();
-    for (int i = 1; i <= sel->NbPicked(); ++i) {
-      Handle(SelectMgr_EntityOwner) ow = sel->Picked(i);
-      if (ow.IsNull()) continue;
-      Handle(BodyPrs) bp = Handle(BodyPrs)::DownCast(ow->Selectable());
-      if (bp.IsNull() || bp->bodyId == skipBody) continue;
-      offer(SnapPt::OnFace, sel->PickedPoint(i), 0, false, bp->bodyId);
-      break;
-    }
-    if (ctx->HasDetected()) ctx->ClearDetected(Standard_False);
-  }
 
   // along the red / green / blue axis from the last point
   gp_Pnt ro;
   gp_Dir rv;
   bool hasRay = ray(pos, ro, rv);
   const int lock = lockAxis >= 0 ? lockAxis : shiftAxis;
+  // the plane's own directions count as axes too when it is tilted (drawing on a sloped face)
+  planeAxes = plane && std::abs(plane->n.X()) < 0.999 && std::abs(plane->n.Y()) < 0.999 && std::abs(plane->n.Z()) < 0.999;
+  if (planeAxes) {
+    planeAxis[0] = plane->x;
+    planeAxis[1] = plane->y();
+  }
+  auto dirOf = [&](int k) { return k >= 3 && planeAxes ? planeAxis[std::min(k - 3, 1)] : axisDir(std::min(k, 2)); };
   if (base && hasRay && lock < 0) {
-    for (int k = 0; k < 3; ++k) {
-      gp_Dir a = axisDir(k);
+    for (int k = 0; k < (planeAxes ? 5 : 3); ++k) {
+      gp_Dir a = dirOf(k);
       // a path tool works on its plane; moving a part may go up and down too
-      if (plane && std::abs(a.Dot(plane->n)) > 0.5 && !(dragOn || mvStage == 2)) continue;
+      if (plane && std::abs(a.Dot(plane->n)) > (k >= 3 ? 1e-6 : planeAxes ? 1e-3 : 0.5) && !(dragOn || mvStage == 2)) continue;
       if (std::abs(a.Dot(rv)) > 0.995) continue;                // looking straight along it
       gp_Pnt p = closestOnLine(*base, a, ro, rv);
       double dd = QLineF(proj(p), m).length();
       if (dd < tol) offer(SnapPt::Axis, p, dd, false, 0, k);
+    }
+  }
+
+  // where the guide line from the last point crosses the edge under the mouse (a wall running along X
+  // up to grid line F): the exact crossing, not a rounded point near it
+  auto crossEdge = [&](const gp_Dir& a, gp_Pnt& out) -> bool {
+    if (!base || edgeD > tol) return false;
+    gp_Vec e(edgeA, edgeB);
+    if (e.Magnitude() < 1e-9) return false;
+    const gp_Vec w0(edgeA, *base);
+    const double A = gp_Vec(a).Dot(gp_Vec(a)), B = gp_Vec(a).Dot(e), C = e.Dot(e), D = gp_Vec(a).Dot(w0), E = e.Dot(w0);
+    const double den = A * C - B * B;
+    if (std::abs(den) < 1e-9 * A * C) return false;  // parallel
+    const double t = (B * E - C * D) / den, sv = (A * E - B * D) / den;
+    if (sv < -1e-6 || sv > 1 + 1e-6) return false;
+    const gp_Pnt pa = base->Translated(gp_Vec(a) * t), pe = edgeA.Translated(e * sv);
+    if (QLineF(proj(pa), proj(pe)).length() > 2.0 * pxr) return false;  // they only look crossed
+    if (QLineF(proj(pa), m).length() > tol) return false;
+    out = pa;
+    return true;
+  };
+  if (best.k == SnapPt::Axis) {
+    gp_Pnt x;
+    if (crossEdge(dirOf(best.axis), x)) {
+      best.k = SnapPt::Int;
+      best.p = x;
+      best.plan = edgePlan;
+      bestR = 0;
     }
   }
 
@@ -457,14 +579,22 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
     }
   }
 
-  auto gridRound = [&](double t) { return snapStep > 0 ? std::round(t / snapStep) * snapStep : t; };
+  const double gs = gridSnap();
+  auto gridRound = [&](double t) { return gs > 0 ? std::round(t / gs) * gs : t; };
   if (base && best.k == SnapPt::Axis) {
-    gp_Dir a = axisDir(best.axis);
+    gp_Dir a = dirOf(best.axis);
     best.p = base->Translated(gp_Vec(a) * gridRound(gp_Vec(*base, best.p).Dot(gp_Vec(a))));
   }
   // held on an axis: real points are carried onto the axis, otherwise follow the mouse along it
   if (base && lock >= 0) {
-    gp_Dir a = axisDir(lock);
+    gp_Dir a = dirOf(lock);
+    gp_Pnt x;
+    if (bestR > 0 && crossEdge(a, x)) {
+      best.k = SnapPt::Int;
+      best.p = x;
+      best.plan = edgePlan;
+      bestR = 0;
+    }
     bool real = bestR <= 2 || best.k == SnapPt::OnEdge || best.k == SnapPt::OnFace;
     double t;
     if (real || !hasRay || std::abs(a.Dot(rv)) > 0.999) {
@@ -492,21 +622,24 @@ QString Viewer::snapName(const SnapPt& s) const {
     case SnapPt::Mid: n = "กึ่งกลาง"; break;
     case SnapPt::OnEdge: n = "บนเส้น"; break;
     case SnapPt::OnFace: n = "บนผิว"; break;
-    case SnapPt::Axis: n = QString("ตาม%1").arg(QString::fromUtf8(ax[std::clamp(s.axis, 0, 2)])); break;
+    case SnapPt::Axis:
+      n = s.axis >= 3 ? QString("ตามแนวระนาบ") : QString("ตาม%1").arg(QString::fromUtf8(ax[std::clamp(s.axis, 0, 2)]));
+      break;
     default: break;
   }
   if (s.plan && !n.isEmpty()) n += " · แปลน";
-  if (s.locked && s.axis >= 0) n = QString("ล็อค%1").arg(QString::fromUtf8(ax[std::clamp(s.axis, 0, 2)])) + (s.k == SnapPt::Axis ? "" : " · " + n);
+  if (s.locked && s.axis >= 0)
+    n = (s.axis >= 3 ? QString("ล็อคแนวระนาบ") : QString("ล็อค%1").arg(QString::fromUtf8(ax[std::clamp(s.axis, 0, 2)]))) +
+        (s.k == SnapPt::Axis ? "" : " · " + n);
   return n;
 }
 
 void Viewer::clearSnap() {
   if (ctx.IsNull()) return;
-  for (Handle(AIS_InteractiveObject)* o : {&snapMark, &snapLabel, &axisLine, &rubber}) {
+  for (Handle(AIS_InteractiveObject)* o : {&snapMark, &snapLabel, &axisLine, &rubber, &tagLabel}) {
     if (!o->IsNull()) {
       ctx->Remove(*o, Standard_False);
       o->Nullify();
-      needFull = true;
     }
   }
 }
@@ -514,7 +647,7 @@ void Viewer::clearSnap() {
 void Viewer::showSnap(const SnapPt& s, const gp_Pnt* base) {
   clearSnap();
   if (ctx.IsNull() || s.k == SnapPt::None) return;
-  static const QRgb axisCol[] = {0xd62828, 0x15a04a, 0x2546f0};
+  static const QRgb axisCol[] = {0xd62828, 0x15a04a, 0x2546f0, 0xc026d3, 0xc026d3};
   QRgb col = 0x6b7280;
   Aspect_TypeOfMarker mk = Aspect_TOM_PLUS;
   switch (s.k) {
@@ -524,16 +657,16 @@ void Viewer::showSnap(const SnapPt& s, const gp_Pnt* base) {
     case SnapPt::Mid: col = 0x0891b2, mk = Aspect_TOM_O; break;
     case SnapPt::OnEdge: col = 0xd62828, mk = Aspect_TOM_X; break;
     case SnapPt::OnFace: col = 0x2546f0, mk = Aspect_TOM_STAR; break;
-    case SnapPt::Axis: col = axisCol[std::clamp(s.axis, 0, 2)], mk = Aspect_TOM_PLUS; break;
+    case SnapPt::Axis: col = axisCol[std::clamp(s.axis, 0, 4)], mk = Aspect_TOM_PLUS; break;
     default: col = 0x6b7280, mk = Aspect_TOM_PLUS; break;
   }
-  if (s.locked && s.axis >= 0 && s.k != SnapPt::Axis) col = axisCol[std::clamp(s.axis, 0, 2)];
+  if (s.locked && s.axis >= 0 && s.k != SnapPt::Axis) col = axisCol[std::clamp(s.axis, 0, 4)];
   const double dpr = devicePixelRatioF();
   Handle(AIS_Point) pt = new AIS_Point(new Geom_CartesianPoint(s.p));
   pt->SetMarker(mk);
   pt->SetColor(rgb(col));
   pt->Attributes()->SetPointAspect(new Prs3d_PointAspect(mk, rgb(col), 2.2 * dpr));
-  pt->SetZLayer(Graphic3d_ZLayerId_Topmost);
+  pt->SetZLayer(liveTopLayer);
   ctx->Display(pt, 0, -1, Standard_False);
   snapMark = pt;
   QString name = snapName(s);
@@ -548,30 +681,46 @@ void Viewer::showSnap(const SnapPt& s, const gp_Pnt* base) {
     lb->SetVJustification(Graphic3d_VTA_TOP);
     lb->SetDisplayType(Aspect_TODT_SUBTITLE);
     lb->SetColorSubTitle(rgb(0xffffff));
-    lb->SetZLayer(Graphic3d_ZLayerId_Topmost);
+    lb->SetZLayer(liveTopLayer);
     ctx->Display(lb, 0, -1, Standard_False);
     snapLabel = lb;
   }
   if (base && s.axis >= 0 && base->Distance(s.p) > 1e-6) {
     Handle(AIS_Shape) l = new AIS_Shape(BRepBuilderAPI_MakeEdge(*base, s.p).Edge());
-    l->Attributes()->SetWireAspect(new Prs3d_LineAspect(rgb(axisCol[std::clamp(s.axis, 0, 2)]), Aspect_TOL_DASH, 2.0));
-    l->SetColor(rgb(axisCol[std::clamp(s.axis, 0, 2)]));
+    l->Attributes()->SetWireAspect(new Prs3d_LineAspect(rgb(axisCol[std::clamp(s.axis, 0, 4)]), Aspect_TOL_DASH, 2.0));
+    l->SetColor(rgb(axisCol[std::clamp(s.axis, 0, 4)]));
     l->SetWidth(2.0);
-    l->SetZLayer(Graphic3d_ZLayerId_Topmost);
+    l->SetZLayer(liveTopLayer);
     ctx->Display(l, AIS_WireFrame, -1, Standard_False);
     axisLine = l;
   } else if (base && base->Distance(s.p) > 1e-6 && (dragOn || mvStage == 2)) {
     Handle(AIS_Shape) l = new AIS_Shape(BRepBuilderAPI_MakeEdge(*base, s.p).Edge());
     l->Attributes()->SetWireAspect(new Prs3d_LineAspect(rgb(0x55585f), Aspect_TOL_DASH, 1.5));
     l->SetColor(rgb(0x55585f));
-    l->SetZLayer(Graphic3d_ZLayerId_Topmost);
+    l->SetZLayer(liveTopLayer);
     ctx->Display(l, AIS_WireFrame, -1, Standard_False);
     rubber = l;
   }
-  needFull = true;
 }
 
 void Viewer::axisKey(int key) {
+  if (cur == Tool::Rotate && rtStage >= 1) {
+    // the arrows choose the axis the part turns about
+    rtAxis = key == Qt::Key_Right ? 0 : key == Qt::Key_Left ? 1 : 2;
+    const gp_Dir n = axisDir(rtAxis);
+    if (rtStage == 3) {
+      gp_Vec r = rtRef - gp_Vec(n) * rtRef.Dot(gp_Vec(n));
+      rtRef = r.Magnitude() > 1e-6 ? r.Normalized() : gp_Vec(perpTo(n));
+    }
+    static const char* ax[] = {"แกนแดง X", "แกนเขียว Y", "แกนน้ำเงิน Z"};
+    setStatus(QString("หมุนรอบ%1 · → แกน X · ← แกน Y · ↑ หรือ ↓ แกน Z").arg(QString::fromUtf8(ax[rtAxis])));
+    QPoint cp = mapFromGlobal(QCursor::pos());
+    if (rect().contains(cp) && rtStage >= 2) {
+      rotMirMove(cp, QApplication::keyboardModifiers());
+      redraw(false);
+    }
+    return;
+  }
   int want = key == Qt::Key_Right ? 0 : key == Qt::Key_Left ? 1 : key == Qt::Key_Up ? 2 : -1;
   lockAxis = (want >= 0 && lockAxis == want) ? -1 : want;
   static const char* ax[] = {"แกนแดง X", "แกนเขียว Y", "แกนน้ำเงิน Z"};
@@ -579,13 +728,58 @@ void Viewer::axisKey(int key) {
                           : QString("ปลดล็อคแกนแล้ว"));
   QPoint cp = mapFromGlobal(QCursor::pos());
   if (rect().contains(cp) && busy()) {
-    buildMove(cp, QApplication::keyboardModifiers());
+    if (cur == Tool::Measure) measureMove(cp);
+    else if (buildTool()) buildMove(cp, QApplication::keyboardModifiers());
+    else sketchMove(cp);
     redraw(false);
   }
 }
 
+// Move tool: Ctrl held = copy, a tap on Ctrl switches between moving and copying (like SketchUp)
+bool Viewer::copyOn(Qt::KeyboardModifiers m) const {
+  const bool ctrl = m & Qt::ControlModifier;
+  if (cur == Tool::Copy) return true;
+  if (dragOn) return ctrl;
+  return mvCopy || ctrl;
+}
+
+void Viewer::ctrlKey(bool down) {
+  if (down) {
+    ctrlTap = true;
+  } else {
+    if (ctrlTap && (cur == Tool::Move || cur == Tool::Rotate || cur == Tool::Mirror)) {
+      mvCopy = !mvCopy;
+      const char* base = cur == Tool::Move ? "ย้าย" : cur == Tool::Rotate ? "หมุน" : "สะท้อน (Mirror)";
+      setStatus(mvCopy ? "โหมดคัดลอก (+) · ชิ้นเดิมอยู่ที่เดิม · กด Ctrl อีกครั้งเพื่อไม่เก็บชิ้นเดิม"
+                       : "โหมดไม่เก็บชิ้นเดิม · กด Ctrl อีกครั้งเป็นคัดลอก");
+      emit hint(QString::fromUtf8(base) + (mvCopy ? " + คัดลอก" : ""), toolHint());
+    }
+    ctrlTap = false;
+  }
+  QPoint cp = mapFromGlobal(QCursor::pos());
+  if (rect().contains(cp) && (dragOn || mvStage == 2 || rtStage >= 2)) {
+    buildMove(cp, down ? Qt::KeyboardModifiers(Qt::ControlModifier) : Qt::KeyboardModifiers(Qt::NoModifier));
+    redraw(false);
+  }
+}
+
+// after a copy is placed the next one follows the mouse from the same grip point, until Esc (as in AutoCAD)
+void Viewer::keepCopying(const QPoint& pos) {
+  if (!model->body(dragBody) || !bodyAis.contains(dragBody)) {
+    mvStage = 1;
+    clearSnap();
+    return;
+  }
+  mvStage = 2;
+  if (cur == Tool::Move) mvCopy = true;  // the Move tool went on copying: stay so until Esc
+  if (rect().contains(pos)) buildMove(pos, QApplication::keyboardModifiers());
+  setStatus("วางสำเนาแล้ว · คลิกวางต่อได้เรื่อยๆ หรือพิมพ์ระยะ · Esc จบคำสั่ง");
+  redraw(false);
+}
+
 bool Viewer::busy() const {
-  return stage == 1 || !bpath.isEmpty() || mvStage == 2 || dragOn || pushActive || weldFirst || dropBody;
+  return stage == 1 || !bpath.isEmpty() || mvStage == 2 || dragOn || pushActive || weldFirst || dropBody || rtStage >= 2 ||
+         !measure.isEmpty();
 }
 
 // ---------------------------------------------------------------- moving and copying parts
@@ -597,52 +791,108 @@ void Viewer::moveStatus(const gp_Vec& v, bool copy) {
 
 void Viewer::previewMove(int body, const gp_Trsf& t, bool copy) {
   if (ctx.IsNull() || !bodyAis.contains(body)) return;
-  if (copy) {
-    ctx->SetLocation(bodyAis[body], TopLoc_Location());
-    if (ghost.IsNull() || ghostBody != body) {
-      if (!ghost.IsNull()) ctx->Remove(ghost, Standard_False);
-      ghost = new AIS_Shape(model->shape.value(body));
-      ghost->SetColor(rgb(ADDC));
-      ghost->SetTransparency(0.45);
-      ghost->Attributes()->SetFaceBoundaryDraw(Standard_True);
-      ghost->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(rgb(ADDC), Aspect_TOL_SOLID, 1.2));
-      ctx->Display(ghost, AIS_Shaded, -1, Standard_False);
-      ghostBody = body;
-    }
-    ctx->SetLocation(ghost, TopLoc_Location(t));
-  } else {
-    if (!ghost.IsNull()) {
-      ctx->Remove(ghost, Standard_False);
-      ghost.Nullify();
-      ghostBody = 0;
-    }
+  if (asmMode) {
     ctx->SetLocation(bodyAis[body], TopLoc_Location(t));
+    needFull = true;
+    return;
   }
-  needFull = true;
+  // the part (with the parts that go with it) follows the mouse as ghosts in a live layer: only that layer
+  // is repainted while moving, so a big plan underneath does not slow the mouse down. Moved parts are hidden
+  // until the move ends.
+  if (ghosts.isEmpty() || ghostBody != body || ghostCopy != copy) {
+    for (auto& g : ghosts) ctx->Remove(g, Standard_False);
+    ghosts.clear();
+    for (int id : hiddenBodies)
+      if (bodyAis.contains(id)) {
+        ctx->Display(bodyAis[id], styleMode == 2 ? AIS_WireFrame : AIS_Shaded, 0, Standard_False);
+        if (selMany.contains(id)) ctx->HilightWithColor(bodyAis[id], ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
+      }
+    hiddenBodies.clear();
+    for (int id : groupOf(body)) {
+      if (!bodyAis.contains(id)) continue;
+      Handle(AIS_Shape) g;
+      if (copy) {
+        g = new AIS_Shape(model->shape.value(id));
+        g->SetColor(rgb(ADDC));
+        g->SetTransparency(0.45);
+        g->Attributes()->SetFaceBoundaryDraw(Standard_True);
+        g->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(rgb(ADDC), Aspect_TOL_SOLID, 1.2));
+      } else {
+        Handle(BodyPrs) bp = new BodyPrs(model->shape.value(id));
+        Handle(Prs3d_Drawer) dr = bp->Attributes();
+        dr->SetDeviationCoefficient(0.0006);
+        dr->SetDeviationAngle(8.0 * M_PI / 180.0);
+        dr->SetFaceBoundaryDraw(styleMode == 0);
+        dr->SetFaceBoundaryAspect(new Prs3d_LineAspect(rgb(0x2a2d35), Aspect_TOL_SOLID, 1.2));
+        const Body* b = model->body(id);
+        bp->setMat(MatLib::get().find(b ? b->mat : QString()));
+        g = bp;
+        ctx->Erase(bodyAis[id], Standard_False);
+        hiddenBodies.push_back(id);
+      }
+      // a mirrored ghost shows its inside faces: draw both sides
+      if (g->Attributes()->HasOwnShadingAspect() || !g->Attributes()->ShadingAspect().IsNull())
+        g->Attributes()->ShadingAspect()->Aspect()->SetFaceCulling(Graphic3d_TypeOfBackfacingModel_DoubleSided);
+      g->SetZLayer(liveLayer);
+      ctx->Display(g, styleMode == 2 && !copy ? AIS_WireFrame : AIS_Shaded, -1, Standard_False);
+      ghosts.push_back(g);
+    }
+    ghostBody = body;
+    ghostCopy = copy;
+    needFull = true;  // once, when the ghosts appear
+  }
+  for (auto& g : ghosts) ctx->SetLocation(g, TopLoc_Location(t));
 }
 
 void Viewer::endMovePreview() {
   if (ctx.IsNull()) return;
-  if (!ghost.IsNull()) {
-    ctx->Remove(ghost, Standard_False);
-    ghost.Nullify();
+  if (!ghosts.isEmpty()) {
+    for (auto& g : ghosts) ctx->Remove(g, Standard_False);
+    ghosts.clear();
     ghostBody = 0;
+    needFull = true;
   }
+  for (int id : hiddenBodies)
+    if (bodyAis.contains(id)) {
+      ctx->Display(bodyAis[id], styleMode == 2 ? AIS_WireFrame : AIS_Shaded, 0, Standard_False);
+      if (selMany.contains(id)) ctx->HilightWithColor(bodyAis[id], ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
+      needFull = true;
+    }
+  hiddenBodies.clear();
   if (!asmMode)
     for (auto& a : bodyAis)
-      if (a->HasTransformation()) ctx->SetLocation(a, TopLoc_Location());
-  needFull = true;
+      if (a->HasTransformation()) ctx->SetLocation(a, TopLoc_Location()), needFull = true;
+  if (asmMode) needFull = true;
+}
+
+// one move / copy step for the part and the parts that go with it; copies made together are kept together
+QVector<Feature> Viewer::placeFeats(int body, const gp_Trsf& t, bool copy, int step) const {
+  QVector<Feature> fs;
+  const QVector<int> set = groupOf(body);
+  for (int id : set) {
+    Feature f;
+    f.type = copy ? FT::Copy : FT::Move;
+    if (copy) f.src = id;
+    else f.body = id;
+    f.trsf = t;
+    if (copy && set.size() > 1) f.S["grp"] = QString::number(step);
+    fs.push_back(f);
+  }
+  return fs;
 }
 
 void Viewer::commitMove(int body, const gp_Trsf& t, bool copy) {
   endMovePreview();
-  if (t.TranslationPart().Modulus() < 1e-9 && std::abs(t.GetRotation().GetRotationAngle()) < 1e-12) return;
-  Feature f;
-  f.type = copy ? FT::Copy : FT::Move;
-  if (copy) f.src = body;
-  else f.body = body;
-  f.trsf = t;
-  emit commit(f);
+  if (!t.IsNegative() && t.TranslationPart().Modulus() < 1e-9 && std::abs(t.GetRotation().GetRotationAngle()) < 1e-12) return;
+  QVector<Feature> fs = placeFeats(body, t, copy, 1);
+  if (fs.size() == 1) {
+    emit commit(fs[0]);
+    return;
+  }
+  const bool mirror = t.IsNegative(), turn = !mirror && std::abs(t.GetRotation().GetRotationAngle()) > 1e-9;
+  emit commitMany(fs, QString(selMany.size() > 1 ? "%1 %2 ชิ้นพร้อมกัน" : "%1 %2 ชิ้นพร้อมกัน (โครง กระจก ขายึด)")
+                          .arg(copy ? (mirror ? "สะท้อนเป็นชิ้นใหม่" : turn ? "หมุนคัดลอก" : "คัดลอก") : (mirror ? "สะท้อน" : turn ? "หมุน" : "ย้าย"))
+                          .arg(fs.size()));
 }
 
 // ---------------------------------------------------------------- building tools
@@ -650,6 +900,7 @@ bool Viewer::buildTool() const {
   switch (cur) {
     case Tool::Copy:
     case Tool::Column:
+    case Tool::TieCol:
     case Tool::Beam:
     case Tool::SteelCol:
     case Tool::SteelBeam:
@@ -662,7 +913,9 @@ bool Viewer::buildTool() const {
     case Tool::Glass:
     case Tool::Panel:
     case Tool::Sheet: return true;
-    case Tool::Move: return !asmMode;
+    case Tool::Move:
+    case Tool::Rotate:
+    case Tool::Mirror: return !asmMode;
     default: return false;
   }
 }
@@ -691,6 +944,7 @@ static double toolZ(const QMap<QString, double>& tp, Tool t) {
     case Tool::Glass: return tp.value("glass.z", 0);
     case Tool::Column: return tp.value("col.z0", 0);
     case Tool::SteelCol: return tp.value("scol.z0", 0);
+    case Tool::TieCol: return tp.value("tcol.z0", 0);
     default: return 0;
   }
 }
@@ -712,12 +966,21 @@ QString Viewer::toolHintBuild() const {
   switch (cur) {
     case Tool::Move:
       return "คลิกชิ้นงาน แล้วคลิกจุดจับ (จุดสแนป) แล้วคลิกจุดที่จะวาง · พิมพ์ระยะ เช่น 1500 หรือ 1000,500,0 แล้ว Enter · "
-             "พิมพ์ r90 = หมุน 90° · ลากชิ้นงานด้วยเมาส์ซ้ายในโหมดเลือกก็ย้ายได้";
+             "พิมพ์ r90 = หมุน 90° · กด Ctrl = สลับเป็นคัดลอก (กดอีกครั้งกลับเป็นย้าย) · ลากชิ้นงานด้วยเมาส์ซ้ายในโหมดเลือกก็ย้ายได้";
     case Tool::Copy:
       return "คลิกชิ้นงาน แล้วคลิกจุดจับ แล้วคลิกจุดที่จะวางสำเนา · พิมพ์ 3000*4 = สำเนา 4 ชิ้นห่างกันชิ้นละ 3000 มม.";
+    case Tool::Rotate:
+      return "คลิกชิ้นงาน แล้วคลิกจุดหมุน แล้วคลิกจุดเริ่มมุม แล้วหมุนเมาส์ไปมุมที่ต้องการ (ได้ทุกองศา ดูดเข้า 15° 30° 45° 90° ให้) · "
+             "พิมพ์มุมเช่น 37.5 แล้ว Enter · 45*8 = หมุนคัดลอก 8 ชิ้น · ลูกศร → ← ↑ เปลี่ยนแกนหมุน X Y Z · กด Ctrl = เก็บชิ้นเดิมไว้";
+    case Tool::Mirror:
+      return "คลิกชิ้นงาน แล้วคลิกจุดแรกและจุดที่สองของเส้นสะท้อน (สแนปมุม กึ่งกลาง ลูกศรล็อคแกน) · "
+             "เก็บชิ้นเดิมไว้ให้ (กด Ctrl สลับเป็นไม่เก็บ)";
     case Tool::Column:
       return QString("คลิกในกรอบเสาบนแปลน ได้เสาตามรูปเลย หรือคลิกจุดใดก็ได้ได้เสา %1 · สูง %2 มม. · พิมพ์ 400,400 เปลี่ยนขนาด")
           .arg(S("col.sec", "RECT 300x300"), T("col.h", 3000));
+    case Tool::TieCol:
+      return QString("เสาเอ็นในผนังก่อ: คลิกที่ปลายผนัง มุมผนัง หรือในกรอบเล็กบนแปลน ได้เสาเอ็น %1 สูง %2 มม. · พิมพ์ 150,150 เปลี่ยนขนาด")
+          .arg(S("tcol.sec", "RECT 100x100"), T("tcol.h", 3000));
     case Tool::SteelCol:
       return QString("คลิกจุดที่ตั้งเสา (จุดตัดกริดบนแปลนสแนปให้) · %1 สูง %2 มม. · เลือกหน้าตัดอื่นในแผงค่า").arg(S("scol.sec", "H 150x150x7x10"), T("scol.h", 3000));
     case Tool::Beam:
@@ -787,6 +1050,17 @@ static gp_Pnt faceMiddle(const TopoDS_Face& f) {
 }
 
 bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
+  if (cur == Tool::Rotate || cur == Tool::Mirror) {
+    if (rtStage == 0) {
+      if (!h.body) return false;
+      dragBody = h.body;
+      emit bodyPicked(h.body);
+      rtStage = 1;
+      setStatus(cur == Tool::Rotate ? "คลิกจุดหมุน (มุม กึ่งกลาง ศูนย์กลาง สแนปให้)" : "คลิกจุดแรกของเส้นสะท้อน");
+      return true;
+    }
+    return rotMirPress(pos);
+  }
   switch (cur) {
     case Tool::Move:
     case Tool::Copy: {
@@ -803,7 +1077,7 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
         if (s.k == SnapPt::None) return true;
         mvBase = mvLast = s.p;
         mvStage = 2;
-        moveStatus(gp_Vec(), cur == Tool::Copy);
+        moveStatus(gp_Vec(), copyOn(QApplication::keyboardModifiers()));
         return true;
       }
       Plane3 pl;
@@ -811,31 +1085,39 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
       SnapPt s = snapAt(pos, &pl, &mvBase, dragBody);
       gp_Trsf t;
       t.SetTranslation(gp_Vec(mvBase, s.p));
-      commitMove(dragBody, t, cur == Tool::Copy);
-      mvStage = 1;
-      clearSnap();
+      const bool cp = copyOn(QApplication::keyboardModifiers());
+      commitMove(dragBody, t, cp);
+      if (cp) {
+        keepCopying(pos);
+      } else {
+        mvStage = 1;
+        clearSnap();
+      }
       return true;
     }
     case Tool::Column:
+    case Tool::TieCol:
     case Tool::SteelCol: {
-      bool steel = cur == Tool::SteelCol;
-      double z0 = planLevel() + toolZ(tp, cur), H = tp.value(steel ? "scol.h" : "col.h", 3000);
+      const bool steel = cur == Tool::SteelCol, tie = cur == Tool::TieCol;
+      double z0 = planLevel() + toolZ(tp, cur), H = tp.value(steel ? "scol.h" : tie ? "tcol.h" : "col.h", 3000);
       SkShape loop;
       gp_Pnt c;
       double area = 0;
-      bool fromLoop = tp.value("col.auto", 1) > 0.5 && planLoop(pos, loop, 2.5e6, &area, &c);
+      // a tie column takes a small box on the plan (up to 0.1 m²), a column one up to 2.5 m²
+      bool fromLoop = tp.value(tie ? "tcol.auto" : "col.auto", 1) > 0.5 && planLoop(pos, loop, tie ? 1e5 : 2.5e6, &area, &c);
       Feature f;
       if (fromLoop && !steel) {
-        f = memberF("LOOP", {}, "column", "rc");
+        f = memberF("LOOP", {}, tie ? "tiecol" : "column", "rc");
         f.shapes = {loop};
       } else {
-        f = memberF(steel ? ts.value("scol.sec", "H 150x150x7x10") : ts.value("col.sec", "RECT 300x300"), {}, "column", steel ? "steel" : "rc");
+        f = memberF(steel ? ts.value("scol.sec", "H 150x150x7x10") : tie ? ts.value("tcol.sec", "RECT 100x100") : ts.value("col.sec", "RECT 300x300"), {},
+                    tie ? "tiecol" : "column", steel ? "steel" : "rc");
         if (!fromLoop) c = toolPoint(pos, levelPlane(toolZ(tp, cur)));
         if (steel) f.P["roll"] = tp.value("scol.roll", 0);
       }
       f.p3 = {gp_Pnt(c.X(), c.Y(), z0), gp_Pnt(c.X(), c.Y(), z0 + H)};
       emit commit(f);
-      setStatus(fromLoop ? "ได้เสาตามกรอบบนแปลนแล้ว · คลิกกรอบต่อไปได้เลย" : "วางเสาแล้ว · คลิกจุดต่อไปได้เลย");
+      setStatus(QString(fromLoop ? "ได้%1ตามกรอบบนแปลนแล้ว · คลิกกรอบต่อไปได้เลย" : "วาง%1แล้ว · คลิกจุดต่อไปได้เลย").arg(tie ? "เสาเอ็น" : "เสา"));
       return true;
     }
     case Tool::AluProfile:
@@ -1083,6 +1365,8 @@ void Viewer::finishBuild(bool closed) {
         f.S["tr"] = ts.value("cw.tr", "1200");
         if (ts.contains(unit ? "cw.mu" : "cw.ms")) f.S["m"] = ts.value(unit ? "cw.mu" : "cw.ms");
         if (ts.contains("cw.t")) f.S["t"] = ts.value("cw.t");
+        for (const char* k : {"mrot", "mflip", "trot", "tflip", "nb", "last"})
+          if (tp.value(QString("cw.") + k) != 0) f.P[k] = tp.value(QString("cw.") + k);
         ok = true;
       }
       break;
@@ -1142,6 +1426,11 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
   } else {
     shiftAxis = -1;
   }
+  if (cur == Tool::Rotate || cur == Tool::Mirror) {
+    if (rtStage == 0) hitTest(pos);
+    else rotMirMove(pos, mods);
+    return;
+  }
   const bool moving = dragOn || ((cur == Tool::Move || cur == Tool::Copy) && mvStage == 2);
   if (moving) {
     gp_Pnt base = dragOn ? dragBase : mvBase;
@@ -1151,7 +1440,7 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
     SnapPt s = snapAt(pos, &pl, bp, dragBody);
     gp_Pnt p = s.p;
     gp_Vec v(base, p);
-    bool copy = cur == Tool::Copy || (dragOn && (mods & Qt::ControlModifier));
+    bool copy = copyOn(mods);
     gp_Trsf t;
     t.SetTranslation(v);
     previewMove(dragBody, t, copy);
@@ -1208,15 +1497,21 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
 
 // values typed in the bar while a moving / building tool is on
 bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
+  if (cur == Tool::Rotate || cur == Tool::Mirror) return rotMirTyped(n, text);
   const QString low = text.trimmed().toLower();
   // move / copy: distance, vector, array, rotation
   if ((cur == Tool::Move || cur == Tool::Copy) && mvStage == 2 && dragBody) {
     if (low.startsWith('r') || low.startsWith("หมุน")) {
       gp_Trsf t;
       t.SetRotation(gp_Ax1(mvBase, gp::DZ()), n[0] * M_PI / 180);
-      commitMove(dragBody, t, cur == Tool::Copy);
-      mvStage = 1;
-      clearSnap();
+      const bool cp = copyOn(QApplication::keyboardModifiers());
+      commitMove(dragBody, t, cp);
+      if (cp) {
+        keepCopying(mapFromGlobal(QCursor::pos()));
+      } else {
+        mvStage = 1;
+        clearSnap();
+      }
       return true;
     }
     gp_Vec dir(mvBase, mvLast);
@@ -1233,24 +1528,26 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
     } else {
       v = dir.Normalized() * n[0];
     }
-    if (cur == Tool::Copy && count > 1) {
+    if (copyOn(QApplication::keyboardModifiers()) && count > 1) {
       endMovePreview();
       QVector<Feature> fs;
       for (int k = 1; k <= count; ++k) {
-        Feature f;
-        f.type = FT::Copy;
-        f.src = dragBody;
-        f.trsf.SetTranslation(v * k);
-        fs.push_back(f);
+        gp_Trsf tk;
+        tk.SetTranslation(v * k);
+        fs += placeFeats(dragBody, tk, true, k);
       }
-      emit commitMany(fs, QString("คัดลอก %1 ชิ้น").arg(count));
+      emit commitMany(fs, QString("คัดลอก %1 ชุด").arg(count));
     } else {
       gp_Trsf t;
       t.SetTranslation(v * count);
-      commitMove(dragBody, t, cur == Tool::Copy);
+      commitMove(dragBody, t, copyOn(QApplication::keyboardModifiers()));
     }
-    mvStage = 1;
-    clearSnap();
+    if (copyOn(QApplication::keyboardModifiers())) {
+      keepCopying(mapFromGlobal(QCursor::pos()));
+    } else {
+      mvStage = 1;
+      clearSnap();
+    }
     return true;
   }
   // path tools: length along the mouse direction (or the locked axis), or x,y offsets
@@ -1279,6 +1576,7 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
   };
   switch (cur) {
     case Tool::Column: rectName("col.sec"); break;
+    case Tool::TieCol: rectName("tcol.sec"); break;
     case Tool::Beam: rectName("beam.sec"); break;
     case Tool::SteelCol: tp["scol.h"] = std::abs(n[0]); break;
     case Tool::SteelBeam: tp["sbeam.z"] = n[0]; break;
@@ -1313,7 +1611,7 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
 
 // default settings of the building tools
 void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
-  tp = {{"col.h", 3000}, {"col.z0", 0}, {"col.auto", 1}, {"scol.h", 3000}, {"scol.z0", 0}, {"scol.roll", 0},
+  tp = {{"col.h", 3000}, {"col.z0", 0}, {"col.auto", 1}, {"tcol.h", 3000}, {"tcol.z0", 0}, {"tcol.auto", 1}, {"scol.h", 3000}, {"scol.z0", 0}, {"scol.roll", 0},
         {"beam.z", 3000}, {"sbeam.z", 3000}, {"plate.w", 300}, {"plate.h", 300}, {"plate.t", 12}, {"plate.e", 50},
         {"plate.bd", 16}, {"plate.bl", 300}, {"plate.nx", 2}, {"plate.ny", 2}, {"plate.rot", 0}, {"plate.bolts", 1},
         {"plate.center", 1}, {"slab.z", 3000}, {"slab.t", 150}, {"slab.bw", 0}, {"slab.bd", 0}, {"slab.auto", 1},
@@ -1321,7 +1619,519 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}};
-  ts = {{"col.sec", "RECT 300x300"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
+  ts = {{"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
         {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
         {"cw.ms", "MUL 65x150x2.5"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"}};
+}
+
+// ---------------------------------------------------------------- rotate and mirror
+
+void Viewer::showTag(const gp_Pnt& p, const QString& text, QRgb col) {
+  if (ctx.IsNull()) return;
+  if (!tagLabel.IsNull()) {
+    ctx->Remove(tagLabel, Standard_False);
+    tagLabel.Nullify();
+  }
+  Handle(AIS_TextLabel) lb = new AIS_TextLabel();
+  lb->SetText(TCollection_ExtendedString(("    " + text).toUtf8().constData(), Standard_True));
+  lb->SetPosition(p);
+  lb->SetColor(rgb(col));
+  lb->SetHeight(15);
+  if (!uiFontName().empty()) lb->SetFont(uiFontName().c_str());
+  lb->SetHJustification(Graphic3d_HTA_LEFT);
+  lb->SetVJustification(Graphic3d_VTA_BOTTOM);
+  lb->SetDisplayType(Aspect_TODT_SUBTITLE);
+  lb->SetColorSubTitle(rgb(0xffffff));
+  lb->SetZLayer(liveTopLayer);
+  ctx->Display(lb, 0, -1, Standard_False);
+  tagLabel = lb;
+}
+
+// the mirror plane holds the drawn line and the up direction (or the view direction in a straight
+// top / front / side view), so a line drawn on a plan mirrors left-right as on paper
+bool Viewer::mirrorNormal(const gp_Vec& d, gp_Dir& out) const {
+  if (d.Magnitude() < 1e-6 || view.IsNull()) return false;
+  gp_Dir vd = view->Camera()->Direction();
+  gp_Vec other = (std::abs(vd.Z()) > 0.9 || std::abs(vd.Z()) < 0.1) ? gp_Vec(vd) : gp_Vec(0, 0, 1);
+  gp_Vec n = d.Crossed(other);
+  if (n.Magnitude() < 1e-6 * d.Magnitude()) n = d.Crossed(gp_Vec(0, 0, 1));
+  if (n.Magnitude() < 1e-6 * d.Magnitude()) n = d.Crossed(gp_Vec(1, 0, 0));
+  if (n.Magnitude() < 1e-9) return false;
+  out = gp_Dir(n);
+  return true;
+}
+
+void Viewer::rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
+  rtOk = false;
+  if (!dragBody || !bodyAis.contains(dragBody)) return;
+  const bool copy = copyOn(mods);
+  static const char* axn[] = {"แกนแดง X", "แกนเขียว Y", "แกนน้ำเงิน Z"};
+  if (rtStage == 1) {
+    Plane3 pl = levelPlane(0);
+    showSnap(snapAt(pos, &pl, nullptr), nullptr);
+    return;
+  }
+  if (cur == Tool::Mirror) {
+    Plane3 pl;
+    pl.o = rtC;
+    SnapPt s = snapAt(pos, &pl, &rtC);
+    if (s.k == SnapPt::None) {
+      clearSnap();
+      return;
+    }
+    gp_Vec d(rtC, s.p);
+    gp_Dir nrm;
+    if (!mirrorNormal(d, nrm)) {
+      endMovePreview();
+      clearPreview();
+      showSnap(s, &rtC);
+      return;
+    }
+    rtT = gp_Trsf();
+    rtT.SetMirror(gp_Ax2(rtC, nrm));
+    rtOk = true;
+    previewMove(dragBody, rtT, copy);
+    gp_Vec e = d.Normalized() * std::max(d.Magnitude() * 0.3, 300.0);
+    showPreview(BRepBuilderAPI_MakeEdge(rtC.Translated(-e), s.p.Translated(e)).Edge(), false, rgb(0x7b2ff7));
+    showSnap(s, &rtC);
+    showTag(s.p, QString("เส้นสะท้อน %1 มม.").arg(fmt(d.Magnitude())), 0x7b2ff7);
+    setStatus(QString("คลิกจุดที่สองของเส้นสะท้อน · ลูกศรล็อคแกน · %1").arg(copy ? "เก็บชิ้นเดิมไว้ (Ctrl สลับ)" : "ไม่เก็บชิ้นเดิม (Ctrl สลับ)"));
+    return;
+  }
+  // rotate: points on the plane the part turns in
+  const gp_Dir n = axisDir(rtAxis);
+  Plane3 pl;
+  pl.o = rtC;
+  pl.n = n;
+  pl.x = perpTo(n);
+  SnapPt s = snapAt(pos, &pl, &rtC);
+  if (s.k == SnapPt::None) {
+    clearSnap();
+    return;
+  }
+  gp_Vec w(rtC, s.p);
+  gp_Vec v = w - gp_Vec(n) * w.Dot(gp_Vec(n));
+  if (rtStage == 2) {
+    if (v.Magnitude() > 1e-6) showPreview(BRepBuilderAPI_MakeEdge(rtC, rtC.Translated(v)).Edge(), false, rgb(0x7b2ff7));
+    else clearPreview();
+    showSnap(s, &rtC);
+    setStatus(QString("หมุนรอบ%1 · คลิกจุดเริ่มมุม (แขนอ้างอิง) หรือพิมพ์มุมแล้ว Enter · ลูกศร → ← ↑ เปลี่ยนแกน").arg(axn[rtAxis]));
+    return;
+  }
+  if (v.Magnitude() < 1e-6) return;
+  double a = std::atan2(rtRef.Crossed(v).Dot(gp_Vec(n)), rtRef.Dot(v)) * 180 / M_PI;
+  const bool exact = s.k == SnapPt::End || s.k == SnapPt::Mid || s.k == SnapPt::Center || s.k == SnapPt::Int;
+  if (!exact) {
+    // any angle; near a 15° step (15, 30, 45, 90 ...) it settles on the step
+    double r15 = std::round(a / 15) * 15;
+    a = std::abs(a - r15) < 2.0 ? r15 : std::round(a * 10) / 10;
+  }
+  rtAng = a;
+  const double ar = a * M_PI / 180;
+  rtT = gp_Trsf();
+  rtT.SetRotation(gp_Ax1(rtC, n), ar);
+  rtOk = true;
+  previewMove(dragBody, rtT, copy);
+  // protractor: the reference arm, the arm at the angle and the arc between them
+  const double R = v.Magnitude();
+  BRep_Builder bb;
+  TopoDS_Compound c;
+  bb.MakeCompound(c);
+  gp_Vec arm = rtRef.Rotated(gp_Ax1(gp::Origin(), n), ar) * R;
+  try {
+    bb.Add(c, BRepBuilderAPI_MakeEdge(rtC, rtC.Translated(rtRef * R)).Edge());
+    bb.Add(c, BRepBuilderAPI_MakeEdge(rtC, rtC.Translated(arm)).Edge());
+    if (std::abs(ar) > 1e-3) {
+      gp_Circ circ(gp_Ax2(rtC, n, gp_Dir(rtRef)), R * 0.35);
+      double u0 = ar > 0 ? 0 : 2 * M_PI + ar, u1 = ar > 0 ? ar : 2 * M_PI;
+      bb.Add(c, BRepBuilderAPI_MakeEdge(circ, u0, u1).Edge());
+    }
+  } catch (...) {
+  }
+  showPreview(c, false, rgb(0x7b2ff7));
+  showSnap(s, nullptr);
+  showTag(rtC.Translated(arm), QString("%1°").arg(fmt(a)), 0x7b2ff7);
+  setStatus(QString("หมุน %1° รอบ%2 · คลิกวาง หรือพิมพ์มุมแล้ว Enter · %3")
+                .arg(fmt(a), axn[rtAxis], copy ? "เก็บชิ้นเดิมไว้ (Ctrl สลับ)" : "Ctrl = เก็บชิ้นเดิมไว้"));
+}
+
+bool Viewer::rotMirPress(const QPoint& pos) {
+  if (!dragBody || !bodyAis.contains(dragBody)) {
+    rtStage = 0;
+    return true;
+  }
+  const Qt::KeyboardModifiers mods = QApplication::keyboardModifiers();
+  if (rtStage == 1) {
+    Plane3 pl = levelPlane(0);
+    SnapPt s = snapAt(pos, &pl, nullptr);
+    if (s.k == SnapPt::None) return true;
+    rtC = s.p;
+    rtStage = 2;
+    rotMirMove(pos, mods);
+    return true;
+  }
+  if (cur == Tool::Mirror) {
+    rotMirMove(pos, mods);
+    if (rtOk) {
+      const bool cp = copyOn(mods);
+      const gp_Trsf t = rtT;
+      clearPreview();
+      clearSnap();
+      commitMove(dragBody, t, cp);
+    }
+    rtStage = 1;
+    rtOk = false;
+    clearPreview();
+    clearSnap();
+    return true;
+  }
+  if (rtStage == 2) {
+    const gp_Dir n = axisDir(rtAxis);
+    Plane3 pl;
+    pl.o = rtC;
+    pl.n = n;
+    pl.x = perpTo(n);
+    SnapPt s = snapAt(pos, &pl, &rtC);
+    gp_Vec w(rtC, s.p);
+    gp_Vec v = w - gp_Vec(n) * w.Dot(gp_Vec(n));
+    if (s.k == SnapPt::None || v.Magnitude() < 1e-6) return true;
+    rtRef = v.Normalized();
+    rtStage = 3;
+    rtAng = 0;
+    rotMirMove(pos, mods);
+    return true;
+  }
+  rotMirMove(pos, mods);
+  if (rtOk && std::abs(rtAng) > 1e-9) {
+    const bool cp = copyOn(mods);
+    const gp_Trsf t = rtT;
+    clearPreview();
+    clearSnap();
+    commitMove(dragBody, t, cp);
+    if (!cp) rtStage = 1;  // copies: turn the next one from the same reference, until Esc
+    else setStatus("หมุนคัดลอกแล้ว · หมุนเมาส์วางชิ้นต่อไปได้ · Esc จบ");
+  }
+  return true;
+}
+
+bool Viewer::rotMirTyped(const QVector<double>& n, const QString& text) {
+  const QString low = text.trimmed().toLower();
+  if (!dragBody || rtStage < 2) {
+    setStatus(cur == Tool::Rotate ? "คลิกชิ้นงานและจุดหมุนก่อน แล้วค่อยพิมพ์มุม" : "คลิกชิ้นงานและจุดแรกของเส้นสะท้อนก่อน แล้วค่อยพิมพ์มุมของเส้น");
+    return true;
+  }
+  const bool cp = copyOn(QApplication::keyboardModifiers());
+  if (cur == Tool::Mirror) {
+    // a typed number is the direction of the mirror line on the plan (0 = along X, 90 = along Y)
+    const double a = n[0] * M_PI / 180;
+    gp_Vec d(std::cos(a), std::sin(a), 0);
+    gp_Trsf t;
+    t.SetMirror(gp_Ax2(rtC, gp_Dir(d.Crossed(gp_Vec(0, 0, 1)))));
+    clearPreview();
+    clearSnap();
+    commitMove(dragBody, t, cp);
+    rtStage = 1;
+    return true;
+  }
+  const gp_Ax1 ax(rtC, axisDir(rtAxis));
+  int count = 1;
+  if (low.contains('*') || (low.contains('x') && n.size() == 2)) count = std::max(1, int(n.size() > 1 ? n[1] : 1));
+  clearPreview();
+  clearSnap();
+  if (count > 1) {
+    endMovePreview();
+    QVector<Feature> fs;
+    for (int k = 1; k <= count; ++k) {
+      gp_Trsf t;
+      t.SetRotation(ax, n[0] * k * M_PI / 180);
+      fs += placeFeats(dragBody, t, true, k);
+    }
+    emit commitMany(fs, QString("หมุนคัดลอก %1 ชุด ทีละ %2°").arg(count).arg(fmt(n[0])));
+    rtStage = 1;
+    return true;
+  }
+  gp_Trsf t;
+  t.SetRotation(ax, n[0] * M_PI / 180);
+  commitMove(dragBody, t, cp);
+  if (!cp) rtStage = 1;
+  return true;
+}
+
+// ---------------------------------------------------------------- measuring and dimensions
+// Lines of a dimension: two extension lines, the dimension line and slashes at both ends (as on
+// architectural drawings), plus the length written in the middle.
+void Viewer::dimPrs(const Dim& d, bool live, QVector<Handle(AIS_InteractiveObject)>& out) {
+  gp_Vec ab(d.a, d.b);
+  const double len = ab.Magnitude();
+  if (len < 1e-6) return;
+  const gp_Dir u(ab);
+  gp_Vec off = d.off;
+  gp_Dir od = off.Magnitude() > 1e-6 ? gp_Dir(off) : perpTo(u);
+  const gp_Pnt a2 = d.a.Translated(off), b2 = d.b.Translated(off);
+  const double tick = std::clamp(len * 0.04, 20.0, 400.0);
+  const gp_Vec over = gp_Vec(od) * tick * 0.8;
+  const gp_Vec sl = (gp_Vec(u) + gp_Vec(od)).Normalized() * tick * 0.6;
+  BRep_Builder bb;
+  TopoDS_Compound c;
+  bb.MakeCompound(c);
+  auto add = [&](const gp_Pnt& p, const gp_Pnt& q) {
+    if (p.Distance(q) > 1e-6) bb.Add(c, BRepBuilderAPI_MakeEdge(p, q).Edge());
+  };
+  if (off.Magnitude() > 1e-6) {
+    add(d.a, a2.Translated(over));
+    add(d.b, b2.Translated(over));
+  }
+  add(a2.Translated(-gp_Vec(u) * tick * 0.8), b2.Translated(gp_Vec(u) * tick * 0.8));
+  add(a2.Translated(-sl), a2.Translated(sl));
+  add(b2.Translated(-sl), b2.Translated(sl));
+  const QRgb col = live ? 0xe0571b : 0x1d3f8f;
+  Handle(AIS_Shape) s = new AIS_Shape(c);
+  s->SetColor(rgb(col));
+  s->SetWidth(live ? 2.0 : 1.5);
+  s->SetZLayer(live ? liveTopLayer : Graphic3d_ZLayerId(Graphic3d_ZLayerId_Topmost));
+  out.push_back(s);
+  Handle(AIS_TextLabel) lb = new AIS_TextLabel();
+  lb->SetText(TCollection_ExtendedString(fmt(len).toUtf8().constData(), Standard_True));
+  lb->SetPosition(gp_Pnt((a2.XYZ() + b2.XYZ()) / 2));
+  lb->SetColor(rgb(col));
+  lb->SetHeight(live ? 16 : 14);
+  if (!uiFontName().empty()) lb->SetFont(uiFontName().c_str());
+  lb->SetHJustification(Graphic3d_HTA_CENTER);
+  lb->SetVJustification(Graphic3d_VTA_BOTTOM);
+  lb->SetDisplayType(Aspect_TODT_SUBTITLE);
+  lb->SetColorSubTitle(rgb(0xffffff));
+  lb->SetZLayer(live ? liveTopLayer : Graphic3d_ZLayerId(Graphic3d_ZLayerId_Topmost));
+  out.push_back(lb);
+}
+
+void Viewer::showDims() {
+  if (ctx.IsNull()) return;
+  for (auto& a : dimAis) ctx->Remove(a, Standard_False);
+  dimAis.clear();
+  if (!model || asmMode) return;
+  for (const Dim& d : model->dims) dimPrs(d, false, dimAis);
+  for (auto& a : dimAis) {
+    ctx->Display(a, 0, -1, Standard_False);
+    ctx->Deactivate(a);
+  }
+}
+
+// the plane the dimension line is pulled out on: flat on the floor for a level line seen from above,
+// otherwise the plane through the line that faces the eye
+Plane3 Viewer::dimPlane(const gp_Pnt& a, const gp_Pnt& b) const {
+  Plane3 pl;
+  pl.o = a;
+  gp_Vec ab(a, b);
+  if (ab.Magnitude() < 1e-6) return pl;
+  const gp_Dir u(ab);
+  const gp_Dir v = view->Camera()->Direction();
+  if (std::abs(u.Z()) < 1e-3 && std::abs(v.Z()) > 0.25) {
+    pl.n = gp::DZ();
+  } else {
+    gp_Vec n = gp_Vec(v) - gp_Vec(u) * gp_Vec(v).Dot(gp_Vec(u));
+    pl.n = n.Magnitude() > 1e-6 ? gp_Dir(n) : perpTo(u);
+  }
+  pl.x = u;
+  return pl;
+}
+
+void Viewer::measureLive(const Dim& d) {
+  QVector<Handle(AIS_InteractiveObject)> v;
+  dimPrs(d, true, v);
+  if (v.size() == 2) {
+    rubber = v[0];
+    tagLabel = v[1];
+    ctx->Display(rubber, AIS_WireFrame, -1, Standard_False);
+    ctx->Display(tagLabel, 0, -1, Standard_False);
+  }
+}
+
+void Viewer::measureMove(const QPoint& pos) {
+  if (QApplication::keyboardModifiers() & Qt::ShiftModifier) {
+    if (shiftAxis < 0 && lastAxis >= 0) shiftAxis = lastAxis;
+  } else {
+    shiftAxis = -1;
+  }
+  if (measure.size() < 2) {
+    const gp_Pnt* base = measure.isEmpty() ? nullptr : &measure[0];
+    SnapPt s = snapAt(pos, nullptr, base);
+    showSnap(s, base);
+    if (base && s.k != SnapPt::None) {
+      Dim d;
+      d.a = *base;
+      d.b = s.p;
+      measureLive(d);
+      gp_Vec v(*base, s.p);
+      setStatus(QString("ระยะ %1 มม.  (X %2  Y %3  Z %4) · คลิกจุดที่สอง")
+                    .arg(fmt(v.Magnitude()), fmt(v.X()), fmt(v.Y()), fmt(v.Z())));
+    }
+    return;
+  }
+  // third step: pull the dimension line out to where it reads well
+  clearSnap();
+  const Plane3 pl = dimPlane(measure[0], measure[1]);
+  gp_Pnt p;
+  if (rayPlane(pos, pl, p)) {
+    const gp_Vec u(pl.x);
+    gp_Vec w(measure[0], p);
+    gp_Vec off = w - u * w.Dot(u);
+    const double g = gridSnap() > 0 ? gridSnap() : 1;
+    const double m = std::round(off.Magnitude() / g) * g;
+    measOff = off.Magnitude() > 1e-6 ? off.Normalized() * m : gp_Vec();
+  }
+  Dim d{measure[0], measure[1], measOff};
+  measureLive(d);
+  setStatus(QString("ระยะ %1 มม. · เลื่อนเมาส์วางเส้นบอกขนาดแล้วคลิก (พิมพ์ระยะห่างได้) · Esc ไม่เก็บ")
+                .arg(fmt(measure[0].Distance(measure[1]))));
+}
+
+void Viewer::measurePress(const QPoint& pos) {
+  if (measure.size() < 2) {
+    const gp_Pnt* base = measure.isEmpty() ? nullptr : &measure[0];
+    SnapPt s = snapAt(pos, nullptr, base);
+    if (s.k == SnapPt::None) return;
+    if (base && base->Distance(s.p) < 1e-6) return;
+    measure.push_back(s.p);
+    measOff = gp_Vec();
+    if (measure.size() == 2) {
+      gp_Vec v(measure[0], measure[1]);
+      emit status(QString("ระยะ %1 มม.  (X %2  Y %3  Z %4)").arg(fmt(v.Magnitude()), fmt(v.X()), fmt(v.Y()), fmt(v.Z())));
+      measureMove(pos);
+    } else {
+      setStatus("คลิกจุดที่สอง");
+    }
+    return;
+  }
+  measureDone();
+}
+
+void Viewer::measureDone() {
+  if (measure.size() < 2) return;
+  Dim d{measure[0], measure[1], measOff};
+  measure.clear();
+  measOff = gp_Vec();
+  clearSnap();
+  setStatus(QString("เก็บเส้นบอกขนาด %1 มม. แล้ว · คลิกวัดต่อได้เลย · Ctrl+Z ย้อน").arg(fmt(d.a.Distance(d.b))));
+  emit addDim(d);
+}
+
+// ---------------------------------------------------------------- box selection (as in CAD)
+void Viewer::boxUpdate(const QPoint& pos) {
+  if (ctx.IsNull() || view.IsNull()) return;
+  if ((pos - boxFrom).manhattanLength() < 4 && boxBand.IsNull()) return;
+  const bool crossing = pos.x() < boxFrom.x();
+  const QPoint a = dev(boxFrom), b = dev(pos);
+  Standard_Integer W = 0, H = 0;
+  view->Window()->Size(W, H);
+  const bool fresh = boxBand.IsNull();
+  if (fresh) {
+    boxBand = new AIS_RubberBand(rgb(0x2546f0), Aspect_TOL_SOLID, rgb(0x2546f0), 0.85, 1.5 * devicePixelRatioF());
+    boxBand->SetZLayer(liveTopLayer);
+  }
+  // left to right: solid blue (wholly inside) · right to left: dashed green (touching)
+  boxBand->SetLineColor(rgb(crossing ? 0x15a04a : 0x2546f0));
+  boxBand->SetLineType(crossing ? Aspect_TOL_DASH : Aspect_TOL_SOLID);
+  boxBand->SetFillColor(rgb(crossing ? 0x15a04a : 0x2546f0));
+  boxBand->SetFillTransparency(0.85);
+  boxBand->SetRectangle(std::min(a.x(), b.x()), H - std::max(a.y(), b.y()), std::max(a.x(), b.x()), H - std::min(a.y(), b.y()));
+  // shown only once it has its corners (an empty band cannot be drawn)
+  if (fresh) ctx->Display(boxBand, 0, -1, Standard_False);
+  else ctx->Redisplay(boxBand, Standard_False);
+  setStatus(crossing ? "ลากขวาไปซ้าย: เลือกทุกชิ้นที่กรอบโดน" : "ลากซ้ายไปขวา: เลือกเฉพาะชิ้นที่อยู่ในกรอบทั้งชิ้น");
+  redraw(false);
+}
+
+QVector<int> Viewer::bodiesInBox(const QRectF& r, bool crossing) {
+  QVector<int> out;
+  Handle(Graphic3d_Camera) cam = view->Camera();
+  Standard_Integer W = 0, H = 0;
+  view->Window()->Size(W, H);
+  auto proj = [&](const gp_Pnt& p) {
+    gp_Pnt n = cam->Project(p);
+    return QPointF((n.X() + 1) * 0.5 * W, (1 - n.Y()) * 0.5 * H);
+  };
+  auto segHits = [&](QPointF p, QPointF q) {
+    if (r.contains(p) || r.contains(q)) return true;
+    const QLineF l(p, q);
+    const QLineF sides[4] = {QLineF(r.topLeft(), r.topRight()), QLineF(r.topRight(), r.bottomRight()),
+                             QLineF(r.bottomRight(), r.bottomLeft()), QLineF(r.bottomLeft(), r.topLeft())};
+    for (const QLineF& s : sides)
+      if (l.intersects(s, nullptr) == QLineF::BoundedIntersection) return true;
+    return false;
+  };
+  for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
+    const int id = it.key();
+    if (!ctx->IsDisplayed(it.value())) continue;
+    const BodySnap& bs = bodySnap(id);
+    if (bs.box.IsVoid()) continue;
+    // the part where it is shown (a moved part in the assembly page carries its own placement)
+    const gp_Trsf T = it.value()->LocalTransformation();
+    QVector<QPointF> pts;
+    for (const gp_Pnt& p : bs.ends) pts.push_back(proj(p.Transformed(T)));
+    for (const QVector<gp_Pnt>& pl : bs.polys)
+      for (const gp_Pnt& p : pl) pts.push_back(proj(p.Transformed(T)));
+    if (pts.isEmpty()) {
+      double x0, y0, z0, x1, y1, z1;
+      bs.box.Get(x0, y0, z0, x1, y1, z1);
+      for (int c = 0; c < 8; ++c) pts.push_back(proj(gp_Pnt(c & 1 ? x1 : x0, c & 2 ? y1 : y0, c & 4 ? z1 : z0).Transformed(T)));
+    }
+    double sx0 = 1e300, sy0 = 1e300, sx1 = -1e300, sy1 = -1e300;
+    for (const QPointF& q : pts) sx0 = std::min(sx0, q.x()), sx1 = std::max(sx1, q.x()), sy0 = std::min(sy0, q.y()), sy1 = std::max(sy1, q.y());
+    const QRectF sb(QPointF(sx0, sy0), QPointF(sx1, sy1));
+    if (r.contains(sb)) {
+      out.push_back(id);
+      continue;
+    }
+    if (!crossing || !r.intersects(sb.adjusted(-1, -1, 1, 1))) continue;
+    bool hit = false;
+    for (const QPointF& q : pts)
+      if (r.contains(q)) {
+        hit = true;
+        break;
+      }
+    for (const QVector<gp_Pnt>& pl : bs.polys) {
+      if (hit) break;
+      for (int i = 0; i + 1 < pl.size() && !hit; ++i) hit = segHits(proj(pl[i].Transformed(T)), proj(pl[i + 1].Transformed(T)));
+    }
+    if (hit) out.push_back(id);
+  }
+  if (crossing) {
+    // a box drawn wholly inside a big face (a slab seen from above) touches that part too
+    QPoint c = r.center().toPoint();
+    ctx->MoveTo(c.x(), c.y(), view, Standard_False);
+    const Handle(StdSelect_ViewerSelector3d)& sel = ctx->MainSelector();
+    for (int i = 1; i <= sel->NbPicked(); ++i) {
+      Handle(SelectMgr_EntityOwner) ow = sel->Picked(i);
+      if (ow.IsNull()) continue;
+      Handle(BodyPrs) bp = Handle(BodyPrs)::DownCast(ow->Selectable());
+      if (!bp.IsNull() && !out.contains(bp->bodyId)) out.push_back(bp->bodyId);
+      break;
+    }
+    if (ctx->HasDetected()) ctx->ClearDetected(Standard_False);
+  }
+  return out;
+}
+
+void Viewer::boxFinish(const QPoint& pos, Qt::KeyboardModifiers mods) {
+  boxOn = false;
+  const bool shown = !boxBand.IsNull();
+  if (shown) {
+    ctx->Remove(boxBand, Standard_False);
+    boxBand.Nullify();
+  }
+  setStatus(QString());
+  if (!shown || (pos - boxFrom).manhattanLength() < 4) {
+    // a click on empty space: nothing picked (Ctrl / Shift keep what is picked)
+    if (!(mods & (Qt::ControlModifier | Qt::ShiftModifier))) emit bodyPicked(0);
+    redraw(false);
+    return;
+  }
+  const bool crossing = pos.x() < boxFrom.x();
+  const QPoint a = dev(boxFrom), b = dev(pos);
+  QVector<int> ids = bodiesInBox(QRectF(QPointF(std::min(a.x(), b.x()), std::min(a.y(), b.y())),
+                                        QPointF(std::max(a.x(), b.x()), std::max(a.y(), b.y()))),
+                                 crossing);
+  const int mode = mods & Qt::ShiftModifier ? 2 : mods & Qt::ControlModifier ? 1 : 0;
+  emit pickMany(ids, mode);
+  redraw(false);
 }

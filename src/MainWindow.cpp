@@ -25,6 +25,10 @@
 #include <QKeyEvent>
 #include <QWheelEvent>
 #include <QLabel>
+#include <QLockFile>
+#include <QSaveFile>
+#include <QDateTime>
+#include <QDir>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
@@ -51,6 +55,7 @@
 #include <QVBoxLayout>
 
 #include <BRepBndLib.hxx>
+#include <gp_Quaternion.hxx>
 #include <BRepGProp.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
@@ -113,6 +118,8 @@ static const QMap<QString, QString>& iconPaths() {
       {"sketch", "M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"},
       {"import", "M12 3v12M7 10l5 5 5-5M4 21h16"},
       {"move", "M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"},
+      {"rotate", "M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5M12 12h.01"},
+      {"mirror", "M12 2v3M12 8v3M12 14v3M12 20v2M9 6L3 18h6zM15 6l6 12h-6z"},
       {"mate", "M4 4h7v7H4zM13 13h7v7h-7zM7.5 11v6.5H13"},
       {"jrev", "M12 3v18M4.5 10.5a7.5 3.5 0 0 0 15 0M16.5 7.5l3 3-3.5 1"},
       {"jslide", "M3 18h18M7 8h7v6H7zM16.5 11H21M19 9l2 2-2 2"},
@@ -123,6 +130,7 @@ static const QMap<QString, QString>& iconPaths() {
       {"restart", "M4 4v6h6M4.6 10A8 8 0 1 1 6 16.5"},
       {"explode", "M9 9h6v6H9zM4 4l3 3M20 4l-3 3M4 20l3-3M20 20l-3-3"},
       {"column", "M8 4h8v16H8zM5 4h14M5 20h14M8 9h8"},
+      {"tcol", "M3 8h6v8H3zM15 8h6v8h-6zM9.5 7h5v10h-5zM3 12h6M15 12h6"},
       {"beam", "M2 8h20v5H2zM5 13v8M19 13v8M2 10.5h20"},
       {"scol", "M7 3v18M17 3v18M7 12h10M5 3h4M15 3h4M5 21h4M15 21h4"},
       {"sbeam", "M4 5h16M4 19h16M12 5v14"},
@@ -211,6 +219,7 @@ const QVector<Ws>& workspaces() {
   static const QVector<Ws> W{
       {"arch", "สถาปัตย์", "ws_arch", "plaster", 1000, 20000, 50,
        {{"column", "เสา", Tool::Column, true, ""},
+        {"tcol", "เสาเอ็น", Tool::TieCol, true, ""},
         {"beam", "คาน", Tool::Beam, true, ""},
         {"scol", "เสาเหล็ก", Tool::SteelCol, true, ""},
         {"sbeam", "คานเหล็ก", Tool::SteelBeam, true, ""},
@@ -300,6 +309,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(view, &Viewer::editLast, this, &MainWindow::onEditLast);
   connect(view, &Viewer::commitMany, this, &MainWindow::onCommitMany);
   connect(view, &Viewer::toolSettingsChanged, this, [this] { fillProps(); });
+  connect(view, &Viewer::pickMany, this, &MainWindow::onPickMany);
+  connect(view, &Viewer::contextAt, this, &MainWindow::viewMenu);
+  connect(view, &Viewer::addDim, this, [this](Dim d) {
+    pushUndo();
+    model.dims.push_back(d);
+    view->showDims();
+    view->update();
+    setTitle();
+    if (undoBtn) undoBtn->setEnabled(true);
+    fillProps();
+  });
   connect(view, &Viewer::bodyPicked, this, &MainWindow::selectBody);
   connect(view, &Viewer::paintBody, this, [this](int id) { paintBody(id, curMat); });
   connect(view, &Viewer::hint, this, [this](const QString& t, const QString& s) {
@@ -340,6 +360,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   sc(QKeySequence("Ctrl+C"), [this] {
     if (!asmStage) setTool(Tool::Copy);
   });
+  sc(QKeySequence("Q"), [this] {
+    if (!asmStage) setTool(Tool::Rotate);
+  });
+  sc(QKeySequence("Ctrl+A"), [this] {
+    if (asmStage) return;
+    QVector<int> all;
+    for (const Body& b : model.bodies)
+      if (model.bodyShown(b) && model.shape.contains(b.id)) all.push_back(b.id);
+    setSelection(all);
+  });
+  sc(QKeySequence("D"), [this] {
+    if (!asmStage) setTool(Tool::Measure);
+  });
+  sc(QKeySequence("Shift+M"), [this] {
+    if (!asmStage) setTool(Tool::Mirror);
+  });
   sc(QKeySequence("Space"), [this] { setTool(Tool::Select); });
   sc(QKeySequence("Ctrl+0"), [this] { view->fitAll(); });
 
@@ -350,6 +386,111 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   rebuild();
   setTool(Tool::Select);
   setTitle();
+  initAutosave();
+}
+
+MainWindow::~MainWindow() {
+  delete autosaveLock;
+}
+
+// ---------------------------------------------------------------- automatic backup
+void MainWindow::initAutosave() {
+  autosaveDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/autosave";
+  if (!QDir().mkpath(autosaveDir)) return;
+  autosaveTag = QString::number(QCoreApplication::applicationPid());
+  autosaveLock = new QLockFile(autosaveDir + "/run-" + autosaveTag + ".lock");
+  autosaveLock->setStaleLockTime(0);  // a lock is only stale when its program is gone
+  autosaveLock->tryLock(0);
+  autosaveTimer = new QTimer(this);
+  connect(autosaveTimer, &QTimer::timeout, this, [this] { autosave(); });
+  autosaveTimer->start(2 * 60 * 1000);
+}
+
+void MainWindow::autosave() {
+  if (autosaveTag.isEmpty() || !dirty || (model.feats.isEmpty() && model.plans.isEmpty())) return;
+  try {
+    QSaveFile f(autosaveDir + "/work-" + autosaveTag + ".ccad");
+    if (!f.open(QIODevice::WriteOnly)) return;
+    f.write(QJsonDocument(model.toJson()).toJson(QJsonDocument::Compact));
+    if (!f.commit()) return;
+    QFile p(autosaveDir + "/work-" + autosaveTag + ".path");
+    if (p.open(QIODevice::WriteOnly)) p.write(filePath.toUtf8());
+  } catch (...) {
+  }
+}
+
+void MainWindow::dropAutosave() {
+  if (autosaveTag.isEmpty()) return;
+  QFile::remove(autosaveDir + "/work-" + autosaveTag + ".ccad");
+  QFile::remove(autosaveDir + "/work-" + autosaveTag + ".path");
+}
+
+void MainWindow::checkAutosave() {
+  if (autosaveTag.isEmpty()) return;
+  QDir d(autosaveDir);
+  // locks left by runs that ended without a backup (closed by the system): nothing to restore
+  for (const QFileInfo& fi : d.entryInfoList({"run-*.lock"}, QDir::Files)) {
+    const QString tag = fi.completeBaseName().mid(4);
+    if (tag == autosaveTag || QFile::exists(autosaveDir + "/work-" + tag + ".ccad")) continue;
+    QLockFile lk(fi.absoluteFilePath());
+    lk.setStaleLockTime(0);
+    if (lk.tryLock(0)) lk.unlock();  // unlock removes the file
+  }
+  QFileInfoList found;
+  for (const QFileInfo& fi : d.entryInfoList({"work-*.ccad"}, QDir::Files, QDir::Time)) {
+    QString tag = fi.completeBaseName().mid(5);
+    if (tag == autosaveTag) continue;
+    QLockFile lk(autosaveDir + "/run-" + tag + ".lock");
+    lk.setStaleLockTime(0);
+    if (!lk.tryLock(0)) continue;  // that program is still open
+    lk.unlock();
+    found.push_back(fi);
+  }
+  if (found.isEmpty()) return;
+  const QFileInfo last = found.first();
+  const QString lastTag = last.completeBaseName().mid(5);
+  QMessageBox box(QMessageBox::Question, "ช่างแคด",
+                  QString("ครั้งก่อนโปรแกรมปิดไปโดยงานยังไม่ได้บันทึก\nมีงานที่สำรองไว้อัตโนมัติเมื่อ %1\n\nเปิดงานนั้นกลับมาไหม")
+                      .arg(last.lastModified().toString("d/M/yyyy HH:mm")),
+                  QMessageBox::NoButton, this);
+  QPushButton* yes = box.addButton("เปิดงานที่สำรองไว้", QMessageBox::AcceptRole);
+  box.addButton("ไม่ต้อง", QMessageBox::RejectRole);
+  box.setDefaultButton(yes);
+  box.exec();
+  const auto r = box.clickedButton() == yes ? QMessageBox::Yes : QMessageBox::No;
+  QString orig;
+  QFile p(autosaveDir + "/work-" + lastTag + ".path");
+  if (p.open(QIODevice::ReadOnly)) orig = QString::fromUtf8(p.readAll());
+  p.close();
+  if (r == QMessageBox::Yes && openFile(last.absoluteFilePath())) {
+    filePath = orig;
+    dirty = true;
+    setTitle();
+    // keep it as this run's backup until the work is saved
+    QFile::remove(autosaveDir + "/work-" + autosaveTag + ".ccad");
+    QFile::rename(last.absoluteFilePath(), autosaveDir + "/work-" + autosaveTag + ".ccad");
+    toast("เปิดงานที่สำรองไว้แล้ว · กด Ctrl+S เพื่อบันทึก");
+  }
+  for (const QFileInfo& fi : found) {
+    QString tag = fi.completeBaseName().mid(5);
+    QFile::remove(fi.absoluteFilePath());
+    QFile::remove(autosaveDir + "/work-" + tag + ".path");
+    QFile::remove(autosaveDir + "/run-" + tag + ".lock");
+  }
+}
+
+void MainWindow::reportError(const QString& what) {
+  static bool inside = false;
+  if (inside) return;
+  inside = true;
+  QFile log(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/errors.log");
+  if (log.open(QIODevice::Append)) log.write(QString("%1  %2\n").arg(QDateTime::currentDateTime().toString(Qt::ISODate), what).toUtf8());
+  try {
+    view->cancel();
+  } catch (...) {
+  }
+  toast("คำสั่งนี้ทำไม่สำเร็จ (" + what.left(80) + ") · ยกเลิกให้แล้ว งานเดิมยังอยู่ ควรกด Ctrl+S บันทึก", true);
+  inside = false;
 }
 
 QToolButton* MainWindow::toolButton(const QString& ic, const QString& label, Tool t, const QString& key) {
@@ -553,7 +694,8 @@ QWidget* MainWindow::buildRibbon() {
   l->addWidget(wsFrame);
 
   {
-    QFrame* g = group("แก้ไข", {toolButton("move", "ย้าย", Tool::Move, "M"), toolButton("copy", "คัดลอก", Tool::Copy, "Ctrl+C")});
+    QFrame* g = group("แก้ไข", {toolButton("move", "ย้าย", Tool::Move, "M"), toolButton("copy", "คัดลอก", Tool::Copy, "Ctrl+C"),
+                                toolButton("rotate", "หมุน", Tool::Rotate, "Q"), toolButton("mirror", "สะท้อน", Tool::Mirror, "Shift+M")});
     QToolButton* del = new QToolButton;
     del->setObjectName("tb");
     del->setIcon(icon("trash"));
@@ -569,7 +711,7 @@ QWidget* MainWindow::buildRibbon() {
     static_cast<QHBoxLayout*>(static_cast<QVBoxLayout*>(g->layout())->itemAt(0)->layout())->addWidget(del);
   }
   group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "B")});
-  group("ตรวจ", {toolButton("measure", "วัดระยะ", Tool::Measure)});
+  group("ตรวจ", {toolButton("measure", "วัดระยะ", Tool::Measure, "D")});
   l->addStretch(1);
 
   // assembly page ribbon: same three-step idea, different tools
@@ -676,9 +818,12 @@ QWidget* MainWindow::buildLeft() {
   tree->setIconSize(QSize(18, 18));
   tree->setContextMenuPolicy(Qt::CustomContextMenu);
   l->addWidget(tree, 1);
+  tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
   connect(tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it) {
     int b = it->data(0, Qt::UserRole).toInt(), f = it->data(0, Qt::UserRole + 1).toInt();
-    if (b) selectBody(b);
+    const Qt::KeyboardModifiers km = QApplication::keyboardModifiers();
+    if (b && (km & (Qt::ControlModifier | Qt::ShiftModifier))) onPickMany({b}, km & Qt::ShiftModifier ? 2 : 1);
+    else if (b) selectBody(b);
     else if (f) selectFeature(f);
   });
   connect(tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it) {
@@ -702,7 +847,25 @@ QWidget* MainWindow::buildLeft() {
       return;
     }
     int b = it->data(0, Qt::UserRole).toInt();
+    const QVariant lay = it->data(0, Qt::UserRole + 2);
+    if (!b && lay.isValid()) {
+      // a layer: pick, hide or delete everything on it
+      const QString L = lay.toString() == "\x01" ? QString() : lay.toString();
+      const QVector<int> ids = bodiesOfLayer(L);
+      const QString nm = L.isEmpty() ? QString("ชิ้นงาน") : L;
+      QMenu m;
+      m.addAction(QString("เลือกทั้งเลเยอร์ «%1» (%2 ชิ้น)").arg(nm).arg(ids.size()), [this, ids] { setSelection(ids); });
+      QAction* del = m.addAction(QString("ลบทั้งเลเยอร์ «%1» (%2 ชิ้น)").arg(nm).arg(ids.size()),
+                                 [this, ids, nm] { deleteBodies(ids, QString("เลเยอร์ %1 (%2 ชิ้น)").arg(nm).arg(ids.size())); });
+      del->setEnabled(!ids.isEmpty());
+      m.exec(tree->viewport()->mapToGlobal(p));
+      return;
+    }
     if (!b) return;
+    if (selMany.size() > 1 && selMany.contains(b)) {
+      viewMenu(b, tree->viewport()->mapToGlobal(p));
+      return;
+    }
     QMenu m;
     m.addAction("เปลี่ยนชื่อ…", [this, b] {
       Body* body = model.body(b);
@@ -728,7 +891,17 @@ QWidget* MainWindow::buildLeft() {
       selectBody(b);
       setTool(Tool::Copy);
     });
+    m.addAction("หมุน (Q)", [this, b] {
+      selectBody(b);
+      setTool(Tool::Rotate);
+    });
+    m.addAction("สะท้อน (Shift+M)", [this, b] {
+      selectBody(b);
+      setTool(Tool::Mirror);
+    });
     m.addAction("ลบชิ้นนี้ (Delete)", [this, b] { deleteBody(b); });
+    m.addSeparator();
+    addGroupMenus(m, {b});
     m.exec(tree->viewport()->mapToGlobal(p));
   });
   QLabel* tip = new QLabel("ทุกงานใช้หลักเดียวกัน: <b>วาด → ขึ้นรูป → แต่ง</b> ต่างกันแค่เครื่องมือเฉพาะงานแถบสีเหลือง");
@@ -1064,7 +1237,7 @@ QWidget* MainWindow::buildPlayBar() {
 
 // ---------------------------------------------------------------- document state
 void MainWindow::pushUndo() {
-  undoStack.push_back(QJsonDocument(model.toJson()).toJson(QJsonDocument::Compact));
+  undoStack.push_back(QJsonDocument(model.toJson(false)).toJson(QJsonDocument::Compact));
   if (undoStack.size() > 200) undoStack.removeFirst();
   redoStack.clear();
   dirty = true;
@@ -1072,7 +1245,7 @@ void MainWindow::pushUndo() {
 
 void MainWindow::undo() {
   if (undoStack.isEmpty()) return;
-  redoStack.push_back(QJsonDocument(model.toJson()).toJson(QJsonDocument::Compact));
+  redoStack.push_back(QJsonDocument(model.toJson(false)).toJson(QJsonDocument::Compact));
   QString err;
   model.fromJson(QJsonDocument::fromJson(undoStack.takeLast()).object(), &err);
   dirty = true;
@@ -1082,7 +1255,7 @@ void MainWindow::undo() {
 
 void MainWindow::redo() {
   if (redoStack.isEmpty()) return;
-  undoStack.push_back(QJsonDocument(model.toJson()).toJson(QJsonDocument::Compact));
+  undoStack.push_back(QJsonDocument(model.toJson(false)).toJson(QJsonDocument::Compact));
   QString err;
   model.fromJson(QJsonDocument::fromJson(redoStack.takeLast()).object(), &err);
   dirty = true;
@@ -1096,8 +1269,12 @@ void MainWindow::rebuild(bool) {
   model.pruneJoints();
   QApplication::restoreOverrideCursor();
   if (selBody && !model.body(selBody)) selBody = 0;
+  for (int i = selMany.size() - 1; i >= 0; --i)
+    if (!model.body(selMany[i])) selMany.remove(i);
+  if (selBody && !selMany.contains(selBody)) selMany.push_back(selBody);
+  if (!selBody && !selMany.isEmpty()) selBody = selMany.last();
   if (selFeature && !model.feat(selFeature)) selFeature = 0;
-  view->setSelectedBody(selBody);
+  view->setSelectedBodies(selMany);
   view->refresh();
   fillTree();
   fillTimeline();
@@ -1160,6 +1337,7 @@ bool MainWindow::save(bool as) {
   f.write(QJsonDocument(model.toJson()).toJson(QJsonDocument::Indented));
   filePath = path;
   dirty = false;
+  dropAutosave();
   setTitle();
   toast("บันทึกแล้ว");
   return true;
@@ -1174,7 +1352,9 @@ void MainWindow::newDoc() {
   undoStack.clear();
   redoStack.clear();
   selBody = selFeature = 0;
+  selMany.clear();
   dirty = false;
+  model.prunePlanStore();
   rebuild();
   view->fitAll();
 }
@@ -1203,7 +1383,9 @@ bool MainWindow::openFile(const QString& path) {
   dirty = false;
   undoStack.clear();
   redoStack.clear();
+  model.prunePlanStore();
   selBody = selFeature = 0;
+  selMany.clear();
   setWorkspace(model.ws, true);
   rebuild();
   view->fitAll();
@@ -1275,8 +1457,12 @@ void MainWindow::saveImage() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
-  if (maybeSave()) e->accept();
-  else e->ignore();
+  if (maybeSave()) {
+    dropAutosave();
+    e->accept();
+  } else {
+    e->ignore();
+  }
 }
 
 // ---------------------------------------------------------------- viewer events
@@ -1312,10 +1498,12 @@ void MainWindow::onCommit(Feature f) {
       selFeature = f.id;
       fillProps();
       toast(nf->err, true);
-    } else if (f.type == FT::Move) {
-      toast("ย้ายแล้ว · พิมพ์ระยะทับได้ที่ช่องค่า · Ctrl+Z ย้อน");
-    } else if (f.type == FT::Copy) {
-      toast("คัดลอกแล้ว · คลิกจุดใหม่เพื่อคัดลอกอีก");
+    } else if (f.type == FT::Move || f.type == FT::Copy) {
+      const bool mirror = f.trsf.IsNegative(), turn = !mirror && std::abs(f.trsf.GetRotation().GetRotationAngle()) > 1e-9;
+      if (mirror) toast(f.type == FT::Copy ? "สะท้อนเป็นชิ้นใหม่แล้ว · Ctrl+Z ย้อน" : "สะท้อนแล้ว · Ctrl+Z ย้อน");
+      else if (turn) toast(f.type == FT::Copy ? "หมุนคัดลอกแล้ว · Ctrl+Z ย้อน" : "หมุนแล้ว · Ctrl+Z ย้อน");
+      else if (f.type == FT::Move) toast("ย้ายแล้ว · พิมพ์ระยะทับได้ที่ช่องค่า · Ctrl+Z ย้อน");
+      else toast("คัดลอกแล้ว · คลิกวางต่อได้อีก · Esc จบ");
     }
     if (model.bodies.size() <= 3 && model.feats.size() <= 3 && model.plans.isEmpty()) view->fitAll();
     return;
@@ -1422,8 +1610,14 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
     sb->setValue(sb->value() - (w->angleDelta().y() + w->angleDelta().x()));
     return true;
   }
+  if (o == view && (e->type() == QEvent::KeyPress || e->type() == QEvent::KeyRelease) &&
+      static_cast<QKeyEvent*>(e)->key() == Qt::Key_Control && !static_cast<QKeyEvent*>(e)->isAutoRepeat()) {
+    view->ctrlKey(e->type() == QEvent::KeyPress);
+    return false;
+  }
   if (o == view && e->type() == QEvent::KeyPress) {
     QKeyEvent* k = static_cast<QKeyEvent*>(e);
+    view->otherKey();
     QString t = k->text();
     bool moveWord = view->busy() && (t == "*" || t == "r" || t == "R");
     if (!t.isEmpty() && (t[0].isDigit() || t == "." || t == "-" || t == "," || moveWord) && !(k->modifiers() & Qt::ControlModifier)) {
@@ -1460,6 +1654,7 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
 
 void MainWindow::selectBody(int id) {
   selBody = id;
+  selMany = id ? QVector<int>{id} : QVector<int>();
   if (id) selFeature = 0;
   view->setSelectedBody(id);
   fillTree();
@@ -1502,6 +1697,16 @@ void MainWindow::paintBody(int id, const QString& mat) {
   Body* b = model.body(id);
   if (!b || mat.isEmpty()) return;
   pushUndo();
+  if (selMany.size() > 1 && selMany.contains(id)) {
+    for (int k : selMany)
+      if (Body* o = model.body(k)) o->mat = mat;
+    view->refresh();
+    fillTree();
+    fillProps();
+    setTitle();
+    if (const Mat* m = MatLib::get().find(mat)) toast(QString("ใส่วัสดุ %1 ให้ %2 ชิ้น").arg(m->name).arg(selMany.size()));
+    return;
+  }
   b->mat = mat;
   view->refresh();
   fillTree();
@@ -1559,7 +1764,7 @@ void MainWindow::fillTree() {
     it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
     it->setCheckState(0, b.visible ? Qt::Checked : Qt::Unchecked);
     it->setToolTip(0, m ? m->name : QString());
-    if (b.id == selBody) it->setSelected(true);
+    if (selMany.contains(b.id)) it->setSelected(true);
   }
   if (asmStage) {
     tree->expandAll();
@@ -1710,7 +1915,7 @@ void MainWindow::fillProps() {
     form->addRow(label, cb);
   };
 
-  const bool toolPanel = view->isBuildTool();
+  const bool toolPanel = view->isBuildTool() || view->tool() == Tool::Measure;
   if (toolPanel) fillToolSettings();
   const Feature* f = model.feat(selFeature);
   if (f) {
@@ -1811,6 +2016,51 @@ void MainWindow::fillProps() {
     row->addWidget(off);
     row->addWidget(del);
     propsLay->addLayout(row);
+  } else if (selMany.size() > 1) {
+    title(QString("เลือกไว้ %1 ชิ้น").arg(selMany.size()), "ลากกรอบ · Ctrl+คลิก = เพิ่ม · Shift+คลิก = เพิ่ม/เอาออก · Esc = เลิกเลือก");
+    QMap<QString, int> per;
+    for (int id : selMany)
+      if (const Body* b = model.body(id)) per[b->layer.isEmpty() ? QString("ชิ้นงาน") : b->layer]++;
+    QStringList parts;
+    for (auto it = per.begin(); it != per.end(); ++it) parts << QString("%1 %2").arg(it.key()).arg(it.value());
+    QLabel* sum = new QLabel(parts.join(" · "));
+    sum->setObjectName("muted");
+    sum->setWordWrap(true);
+    propsLay->addWidget(sum);
+    auto btnRow = [&](const QString& a, std::function<void()> fa, const QString& b, std::function<void()> fb) {
+      QHBoxLayout* row = new QHBoxLayout;
+      QPushButton* x = new QPushButton(a);
+      connect(x, &QPushButton::clicked, this, [fa] { fa(); });
+      row->addWidget(x);
+      if (!b.isEmpty()) {
+        QPushButton* y = new QPushButton(b);
+        connect(y, &QPushButton::clicked, this, [fb] { fb(); });
+        row->addWidget(y);
+      }
+      propsLay->addLayout(row);
+    };
+    btnRow("ย้าย (M)", [this] { setTool(Tool::Move); }, "คัดลอก (Ctrl+C)", [this] { setTool(Tool::Copy); });
+    btnRow("หมุน (Q)", [this] { setTool(Tool::Rotate); }, "สะท้อน (Shift+M)", [this] { setTool(Tool::Mirror); });
+    btnRow("ซ่อนที่เลือก", [this] {
+      pushUndo();
+      for (int id : selMany)
+        if (Body* b = model.body(id)) b->visible = false;
+      selMany.clear();
+      selBody = 0;
+      view->setSelectedBodies({});
+      view->refresh();
+      fillTree();
+      fillProps();
+      setTitle();
+    }, QString(), nullptr);
+    QLabel* hint = new QLabel("คลิกวัสดุในแท็บวัสดุ = ใส่ให้ทุกชิ้นที่เลือก · คลิกขวาที่ชิ้นงาน = เลือก/ลบทั้งเลเยอร์ หรือทุกชิ้นแบบเดียวกัน");
+    hint->setObjectName("muted");
+    hint->setWordWrap(true);
+    propsLay->addWidget(hint);
+    QPushButton* dl = new QPushButton(QString("ลบที่เลือก %1 ชิ้น (Delete)").arg(selMany.size()));
+    dl->setObjectName("danger");
+    connect(dl, &QPushButton::clicked, this, [this] { QTimer::singleShot(0, this, [this] { deleteSelection(); }); });
+    propsLay->addWidget(dl);
   } else if (Body* b = model.body(selBody)) {
     title(b->name, "ชิ้นงาน");
     QLineEdit* name = new QLineEdit(b->name);
@@ -2308,6 +2558,7 @@ void MainWindow::loadDemo(const QString& which) {
   undoStack.clear();
   redoStack.clear();
   selBody = selFeature = 0;
+  selMany.clear();
   dirty = false;
   setWorkspace(model.ws, true);
   rebuild();

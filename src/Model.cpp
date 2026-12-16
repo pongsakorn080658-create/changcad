@@ -1,10 +1,13 @@
 // ChangCAD - parametric model implementation (OpenCascade).
 #include "Model.h"
+#include "Plan.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSet>
 #include <QLineF>
 #include <QtMath>
+#include <gp_Quaternion.hxx>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -424,7 +427,7 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Wall: return QString("ผนัง หนา %1 สูง %2").arg(num(f.th), num(f.h));
     case FT::Member: {
       QString k = f.s("kind");
-      QString what = k == "column" ? "เสา" : k == "beam" ? "คาน" : k == "steel" ? "เหล็ก" : k == "alu" ? "อลูมิเนียม" : "ท่อน";
+      QString what = k == "column" ? "เสา" : k == "tiecol" ? "เสาเอ็น" : k == "beam" ? "คาน" : k == "steel" ? "เหล็ก" : k == "alu" ? "อลูมิเนียม" : "ท่อน";
       return QString("%1 %2").arg(what, f.s("sec"));
     }
     case FT::Plate: return QString("แผ่นเหล็ก %1×%2×%3").arg(num(f.p("w", 300)), num(f.p("h", 300)), num(f.p("t", 12)));
@@ -433,8 +436,14 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Drop: return QString("ดรอปพื้น %1").arg(num(f.p("d", 50)));
     case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
     case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
-    case FT::Move: return "ย้าย";
-    case FT::Copy: return "คัดลอก";
+    case FT::Move:
+    case FT::Copy: {
+      const bool mirror = f.trsf.IsNegative();
+      const bool turn = !mirror && std::abs(f.trsf.GetRotation().GetRotationAngle()) > 1e-9;
+      QString w = mirror ? "สะท้อน" : turn ? QString("หมุน %1°").arg(num(f.trsf.GetRotation().GetRotationAngle() * 180 / M_PI)) : "ย้าย";
+      if (f.type == FT::Copy) w = mirror || turn ? w + " (ชิ้นใหม่)" : "คัดลอก";
+      return w;
+    }
   }
   return f.name;
 }
@@ -506,6 +515,7 @@ void Model::clear() {
   joints.clear();
   profiles.clear();
   plans.clear();
+  dims.clear();
   planOx = planOy = 0;
   planOrigin = false;
   hiddenLayers.clear();
@@ -1035,6 +1045,7 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
     j["mat"] = b.mat;
     j["visible"] = b.visible;
     if (!b.layer.isEmpty()) j["layer"] = b.layer;
+    if (b.set) j["set"] = b.set;
     if (b.place.Form() != gp_Identity) j["place"] = trsfJ(b.place);
     bs.append(j);
   }
@@ -1051,8 +1062,11 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
       QJsonObject j{{"id", p.id}, {"name", p.name}, {"unit", p.unit}, {"z", p.z}, {"visible", p.visible},
                     {"hidden", QJsonArray::fromStringList(p.hidden)}};
       auto it = planStore.find(p.id);
-      if (withPlanFiles && it != planStore.end() && it.value())
-        j["dxf"] = QString::fromLatin1(qCompress(it.value()->dxf, 9).toBase64());
+      if (withPlanFiles && it != planStore.end() && it.value()) {
+        const PlanBlob& b = *it.value();
+        if (b.packed.isEmpty()) b.packed = qCompress(b.dxf, 6).toBase64();
+        j["dxf"] = QString::fromLatin1(b.packed);
+      }
       ps.append(j);
     }
     o["plans"] = ps;
@@ -1076,6 +1090,10 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
     js.append(j);
   }
   if (!js.isEmpty()) o["joints"] = js;
+  QJsonArray ds;
+  for (const Dim& d : dims)
+    ds.append(arr({d.a.X(), d.a.Y(), d.a.Z(), d.b.X(), d.b.Y(), d.b.Z(), d.off.X(), d.off.Y(), d.off.Z()}));
+  if (!ds.isEmpty()) o["dims"] = ds;
   QJsonArray fs;
   for (const Feature& f : feats) {
     QJsonObject j;
@@ -1174,6 +1192,36 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
   return o;
 }
 
+QVector<int> Model::partSet(int id) const {
+  QVector<int> out;
+  int set = 0;
+  for (const Body& b : bodies)
+    if (b.id == id) set = b.set;
+  if (set) {
+    for (const Body& b : bodies)
+      if (b.set == set && shape.contains(b.id)) out.push_back(b.id);
+    if (!out.contains(id)) out.push_back(id);
+    return out;
+  }
+  for (const Feature& f : feats) {
+    if (!(f.body2 || f.body3) || (f.body != id && f.body2 != id && f.body3 != id)) continue;
+    for (int x : {f.body, f.body2, f.body3})
+      if (x && shape.contains(x) && !out.contains(x)) out.push_back(x);
+    break;
+  }
+  if (!out.contains(id)) out.push_back(id);
+  return out;
+}
+
+void Model::prunePlanStore() {
+  QSet<int> used;
+  for (const PlanRef& p : plans) used.insert(p.id);
+  for (auto it = planStore.begin(); it != planStore.end();) {
+    if (used.contains(it.key())) ++it;
+    else it = planStore.erase(it);
+  }
+}
+
 bool Model::fromJson(const QJsonObject& o, QString* err) {
   if (o["app"].toString() != "ChangCAD") {
     if (err) *err = "ไม่ใช่ไฟล์ของช่างแคด";
@@ -1191,6 +1239,7 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     b.mat = j["mat"].toString();
     b.visible = j["visible"].toBool(true);
     b.layer = j["layer"].toString();
+    b.set = j["set"].toInt();
     b.place = trsfF(j["place"]);
     bodies.push_back(b);
   }
@@ -1218,13 +1267,30 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     for (const QJsonValue& h : j["hidden"].toArray()) p.hidden.push_back(h.toString());
     if (j.contains("dxf")) {
       auto blob = std::make_shared<PlanBlob>();
-      blob->dxf = qUncompress(QByteArray::fromBase64(j["dxf"].toString().toLatin1()));
+      blob->packed = j["dxf"].toString().toLatin1();
+      blob->dxf = qUncompress(QByteArray::fromBase64(blob->packed));
       // same file as before (undo / redo): keep what was already read
       auto old = planStore.find(p.id);
-      if (old != planStore.end() && old.value() && old.value()->dxf == blob->dxf) blob = old.value();
+      if (old != planStore.end() && old.value() && old.value()->dxf == blob->dxf && old.value()->data) {
+        blob = old.value();
+      } else {
+        // a work file opened: read the plan's lines again
+        blob->data = std::make_shared<PlanData>();
+        QString perr;
+        if (!Plan::parse(blob->dxf, p.unit > 0 ? p.unit : 1, *blob->data, &perr)) blob->data.reset();
+      }
       planStore[p.id] = blob;
     }
     if (p.id && planStore.contains(p.id)) plans.push_back(p);
+  }
+  for (const QJsonValue& v : o["dims"].toArray()) {
+    QJsonArray a = v.toArray();
+    if (a.size() != 9) continue;
+    Dim d;
+    d.a = gp_Pnt(a[0].toDouble(), a[1].toDouble(), a[2].toDouble());
+    d.b = gp_Pnt(a[3].toDouble(), a[4].toDouble(), a[5].toDouble());
+    d.off = gp_Vec(a[6].toDouble(), a[7].toDouble(), a[8].toDouble());
+    dims.push_back(d);
   }
   for (const QJsonValue& v : o["joints"].toArray()) {
     QJsonObject j = v.toObject();

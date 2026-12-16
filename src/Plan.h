@@ -41,6 +41,8 @@ struct PlanSnap {
   enum K { None = 0, End, Mid, Center, Int, Near };
   K k = None;
   QPointF p;
+  bool line = false;   // Near on a straight line: its two ends (for crossing it with a guide line)
+  QPointF s0, s1;
 };
 
 struct PlanIndex;

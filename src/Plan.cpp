@@ -842,6 +842,28 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
           if (s.t == 'L') ix->addPt(Plan::segEnd(s), PlanSnap::End);
         }
     }
+    // middle of closed outlines (column boxes, rooms): area centre of a polygon, box centre otherwise
+    for (int c = 0; c < closed.size(); ++c) {
+      if (c < closedLayer.size() && closedLayer[c] >= 0 && closedLayer[c] < layers.size() &&
+          hidden.contains(layers[closedLayer[c]].name))
+        continue;
+      const QVector<Seg>& o = closed[c];
+      if (o.size() < 3) continue;  // circles already have their centre
+      bool lines = true;
+      double A = 0, cx = 0, cy = 0;
+      QRectF bb;
+      for (const Seg& sg : o) {
+        QPointF a = Plan::segStart(sg), b = Plan::segEnd(sg);
+        bb = bb.isNull() ? QRectF(a, b).normalized() : bb.united(QRectF(a, b).normalized());
+        if (sg.t != 'L') lines = false;
+        double cr = a.x() * b.y() - b.x() * a.y();
+        A += cr;
+        cx += (a.x() + b.x()) * cr;
+        cy += (a.y() + b.y()) * cr;
+      }
+      if (lines && std::abs(A) > 1e-9) ix->addPt(QPointF(cx / (3 * A), cy / (3 * A)), PlanSnap::Center);
+      else ix->addPt(bb.center(), PlanSnap::Center);
+    }
     index = ix;
     indexHidden = hidden;
     indexBuilt = true;
@@ -851,8 +873,9 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
   double bestD = 1e300;
   int i0 = ix.ci(q.x() - r), i1 = ix.ci(q.x() + r), j0 = ix.ci(q.y() - r), j1 = ix.ci(q.y() + r);
   if ((i1 - i0 + 1) * (j1 - j0 + 1) > 400) return best;  // zoomed far out: nothing to snap to precisely
-  // points: ends, middles, centres
-  static const int prio[] = {9, 0, 2, 1, 0, 4};
+  // points: ends, middles, centres and crossings compete by distance, ends winning a near tie
+  static const int prio[] = {9, 0, 0, 0, 0, 4};
+  auto score = [r](int kind, double d) { return d - (kind == PlanSnap::End || kind == PlanSnap::Int ? 0.25 * r : 0.0); };
   int bestPrio = 99;
   QSet<int> segIds;
   for (int i = i0; i <= i1; ++i)
@@ -863,9 +886,10 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
           double d = QLineF(q, ix.pts[id]).length();
           if (d > r) continue;
           int pr = prio[ix.kind[id]];
-          if (pr < bestPrio || (pr == bestPrio && d < bestD)) {
+          double sc = score(ix.kind[id], d);
+          if (pr < bestPrio || (pr == bestPrio && sc < bestD)) {
             bestPrio = pr;
-            bestD = d;
+            bestD = sc;
             best.k = PlanSnap::K(ix.kind[id]);
             best.p = ix.pts[id];
           }
@@ -891,9 +915,10 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
       if (l1.intersects(l2, &x) != QLineF::BoundedIntersection) continue;
       double d = QLineF(q, x).length();
       if (d > r) continue;
-      if (prio[PlanSnap::Int] < bestPrio || (prio[PlanSnap::Int] == bestPrio && d < bestD)) {
+      double sc = score(PlanSnap::Int, d);
+      if (prio[PlanSnap::Int] < bestPrio || (prio[PlanSnap::Int] == bestPrio && sc < bestD)) {
         bestPrio = prio[PlanSnap::Int];
-        bestD = d;
+        bestD = sc;
         best.k = PlanSnap::Int;
         best.p = x;
       }
@@ -907,6 +932,9 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
       bestD = d;
       best.k = PlanSnap::Near;
       best.p = n;
+      const Seg& sg = ix.segs[id];
+      best.line = sg.t == 'L';
+      if (best.line) best.s0 = QPointF(sg.a[0], sg.a[1]), best.s1 = QPointF(sg.a[2], sg.a[3]);
     }
   }
   return best;

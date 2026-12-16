@@ -9,6 +9,7 @@
 #include <AIS_InteractiveContext.hxx>
 #include <AIS_Manipulator.hxx>
 #include <AIS_Shape.hxx>
+#include <AIS_RubberBand.hxx>
 #include <AIS_ViewController.hxx>
 #include <AIS_ViewCube.hxx>
 #include <Bnd_Box.hxx>
@@ -24,7 +25,11 @@ enum class Tool {
   // assembly page (Move also works on the design page)
   Move, Mate, JRevolve, JSlide, JFix, Couple,
   // design page: copy, building, aluminium and sheet tools
-  Copy, Column, Beam, SteelCol, SteelBeam, Plate, Weld, Slab, Drop, AluProfile, Curtain, Glass, Panel, Sheet
+  Copy, Column, Beam, SteelCol, SteelBeam, Plate, Weld, Slab, Drop, AluProfile, Curtain, Glass, Panel, Sheet,
+  // design page: turning and mirroring parts
+  Rotate, Mirror,
+  // architecture: small concrete column inside a brick wall
+  TieCol
 };
 
 class BodyPrs;
@@ -49,9 +54,12 @@ public:
 
   void setModel(Model* m) { model = m; }
   void refresh();                         // re-create 3D objects from the model's last rebuild
+  void showDims();                        // redraw the kept dimension lines
   void setTool(Tool t);
   Tool tool() const { return cur; }
   void cancel();
+  void ctrlKey(bool down);       // Ctrl pressed / released (Move tool: copy)
+  void otherKey() { ctrlTap = false; }
   bool typed(const QString& text);        // value typed in the hint bar; true if a tool used it
   void enter();                           // Enter key without a value
   void fitAll();
@@ -60,7 +68,10 @@ public:
   void setProjection(bool perspective);
   void setPaintMaterial(const QString& id) { paintMat = id; }
   void setSelectedBody(int id);
+  void setSelectedBodies(const QVector<int>& ids);   // several parts picked (box, Ctrl / Shift click)
   int selectedBody() const { return selBody; }
+  const QVector<int>& selectedBodies() const { return selMany; }
+  QVector<int> groupOf(int body) const;   // what moves with this part: its set, or all picked parts
   void setGrid(double step, double extent, double snap);
   void showSketch(int fid) { focusSketch = fid; }
   bool grab(QImage& out, int w, int h);
@@ -102,6 +113,9 @@ signals:
   void editLast(QString text);
   void commitMany(QVector<Feature> fs, QString what);  // several steps as one undo step (arrays of copies)
   void toolSettingsChanged();             // a typed value changed a tool setting
+  void addDim(Dim d);                     // a dimension line to keep in the work
+  void pickMany(QVector<int> ids, int mode);   // parts picked by a box or a click with Ctrl / Shift: 0 replace, 1 add, 2 toggle
+  void contextAt(int body, QPoint global);    // right click (no drag) on a part or on empty space
 
 protected:
   QPaintEngine* paintEngine() const override { return nullptr; }
@@ -134,6 +148,9 @@ private:
   bool rayPlane(const QPoint& pos, const Plane3& pl, gp_Pnt& out) const;
   Plane3 defaultPlane() const;
   QPointF snap(QPointF p) const;
+  double gridSnap() const;
+  bool sketchTool() const;
+  void sketchMove(const QPoint& pos);
   void showPreview(const TopoDS_Shape& s, bool solid, const Quantity_Color& c);
   void clearPreview();
   void showPicks();
@@ -200,6 +217,8 @@ private:
   QMap<AIS_InteractiveObject*, QPair<int, int>> regionOf;  // region object -> (sketch, index)
   Handle(AIS_Shape) preview, preview2, pickAis;
   bool needFull = true;
+  // layers redrawn on their own (cursor marks, rubber bands, ghosts): moving the mouse never repaints the whole scene
+  Graphic3d_ZLayerId liveLayer = Graphic3d_ZLayerId_Top, liveTopLayer = Graphic3d_ZLayerId_Topmost;
   int styleMode = 0;
 
   Tool cur = Tool::Select;
@@ -229,8 +248,30 @@ private:
   QVector<TopoDS_Face> pickFaces;
 
   QVector<gp_Pnt> measure;
+  gp_Dir planeAxis[2];          // directions of a tilted drawing plane (axis 3 and 4 of a snap)
+  bool planeAxes = false;
+  gp_Vec measOff;
+  QVector<Handle(AIS_InteractiveObject)> dimAis;
+  void dimPrs(const Dim& d, bool live, QVector<Handle(AIS_InteractiveObject)>& out);
+  Plane3 dimPlane(const gp_Pnt& a, const gp_Pnt& b) const;
+  void measureLive(const Dim& d);
+  void measureMove(const QPoint& pos);
+  void measurePress(const QPoint& pos);
+  void measureDone();
   QString paintMat;
   int selBody = 0;
+  QVector<int> selMany;
+  // CAD box selection: left to right = parts wholly inside, right to left = parts the box touches
+  bool boxOn = false;
+  QPoint boxFrom;
+  Handle(AIS_RubberBand) boxBand;
+  void boxUpdate(const QPoint& pos);
+  void boxFinish(const QPoint& pos, Qt::KeyboardModifiers mods);
+  QVector<int> bodiesInBox(const QRectF& r, bool crossing);
+  int pendingPick = 0;                    // Ctrl / Shift click on a part: picked on release when not dragged
+  Qt::KeyboardModifiers pendingMods;
+  bool rightDown = false;
+  QPoint rightFrom;
   int focusSketch = 0;
   double gridStep = 10, gridExtent = 200, snapStep = 1;
   double wsStep = 10, wsExtent = 200;   // the workspace's own grid, before it grows to fit the work
@@ -258,8 +299,29 @@ private:
   int lockAxis = -1;                      // -1 none, 0 X, 1 Y, 2 Z
   int shiftAxis = -1;                     // axis held while Shift is down
   int lastAxis = -1;
-  Handle(AIS_Shape) ghost;                // copy being placed
+  QVector<Handle(AIS_Shape)> ghosts;      // the part (and the parts that go with it) following the mouse
   int ghostBody = 0;
+  bool ghostCopy = false;
+  QVector<int> hiddenBodies;              // the real parts, hidden while their ghosts move
+  // rotate / mirror tools
+  int rtStage = 0;                        // 0 pick a part, 1 centre / first point, 2 reference / second point, 3 angle
+  gp_Pnt rtC;
+  gp_Vec rtRef;
+  int rtAxis = 2;
+  double rtAng = 0;
+  gp_Trsf rtT;
+  bool rtOk = false;
+  Handle(AIS_InteractiveObject) tagLabel;
+  void rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods);
+  bool rotMirPress(const QPoint& pos);
+  bool rotMirTyped(const QVector<double>& n, const QString& text);
+  bool mirrorNormal(const gp_Vec& d, gp_Dir& out) const;
+  void showTag(const gp_Pnt& p, const QString& text, QRgb col);
+  QVector<Feature> placeFeats(int body, const gp_Trsf& t, bool copy, int step) const;
+  bool mvCopy = false;                    // Move tool switched to copying with a tap on Ctrl
+  bool ctrlTap = false;
+  bool copyOn(Qt::KeyboardModifiers m) const;
+  void keepCopying(const QPoint& pos);
   // drag a part with the left button (select tool)
   int dragBody = 0;
   bool dragArmed = false, dragOn = false;

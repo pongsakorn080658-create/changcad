@@ -18,6 +18,7 @@ class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QLockFile;
 class QPushButton;
 class QScrollArea;
 class QSlider;
@@ -27,6 +28,7 @@ class QTabWidget;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
+class QMenu;
 class QVBoxLayout;
 
 class MainWindow : public QMainWindow {
@@ -39,6 +41,11 @@ public:
   void showAssembly(double seconds, double explode, bool play);
   Viewer* viewer() const { return view; }
   Model& doc() { return model; }
+  ~MainWindow() override;
+  // work saved automatically by a run that ended without closing (crash, power cut): offer to open it
+  void checkAutosave();
+  // something went wrong inside a command: tell the user, cancel the command, keep the program running
+  void reportError(const QString& what);
 
 protected:
   void closeEvent(QCloseEvent* e) override;
@@ -104,7 +111,16 @@ private:
   // building, aluminium and sheet work (MainWindowBuild.cpp)
   void importPlan(const QString& path);
   void deleteBody(int id);
+  void deleteBodies(QVector<int> ids, const QString& what = QString());
   void deleteSelection();
+  // several parts picked: box, Ctrl / Shift click, a whole layer or every part of one kind
+  void setSelection(const QVector<int>& ids);
+  void onPickMany(QVector<int> ids, int mode);
+  void viewMenu(int body, const QPoint& global);
+  void addGroupMenus(QMenu& m, const QVector<int>& sel);
+  QString kindOf(int body) const;               // "เสา RECT 300x300": parts made the same way
+  QVector<int> bodiesOfLayer(const QString& layer) const;
+  QVector<int> bodiesOfKind(const QString& kind) const;
   void onCommitMany(QVector<Feature> fs, QString what);
   bool assignParts(Feature& f);                 // bodies, materials and layers of a new step
   void fillToolSettings();                       // side panel while a building tool is on
@@ -121,9 +137,17 @@ private:
   Viewer* view = nullptr;
   QString filePath;
   bool dirty = false;
+  // automatic backup every 2 minutes while there is unsaved work
+  QString autosaveDir, autosaveTag;
+  QLockFile* autosaveLock = nullptr;
+  QTimer* autosaveTimer = nullptr;
+  void initAutosave();
+  void autosave();
+  void dropAutosave();
   QVector<QByteArray> undoStack, redoStack;
   int selFeature = 0;
   int selBody = 0;
+  QVector<int> selMany;                          // every picked part (selBody is the last one)
   QString curMat;
 
   QButtonGroup* wsGroup = nullptr;

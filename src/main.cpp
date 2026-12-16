@@ -22,6 +22,11 @@
 #include "FileIO.h"
 #include "Plan.h"
 #include "MainWindow.h"
+#include <OSD.hxx>
+#include <Standard_Failure.hxx>
+#include <QPointer>
+#include <new>
+#include <stdexcept>
 #include "Materials.h"
 
 static const char* kStyle = R"(
@@ -551,18 +556,92 @@ static int selftest(const QString& outDir) {
   return fails ? 1 : 0;
 }
 
+// Times each step of reading a DXF plan (for finding what makes big drawings slow): --bench-dxf file.dxf
+static int benchDxf(const QString& path) {
+  QTextStream out(stdout);
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly)) {
+    out << "cannot open " << path << "\n";
+    return 1;
+  }
+  QElapsedTimer t;
+  t.start();
+  QByteArray raw = f.readAll();
+  out << "read          " << t.restart() << " ms, " << raw.size() / 1024 << " KB\n";
+  double unit = Plan::fileUnit(raw);
+  PlanData pd;
+  QString err;
+  bool ok = Plan::parse(raw, unit > 0 ? unit : 1, pd, &err);
+  int segs = 0, texts = 0;
+  for (const PlanLayer& L : pd.layers) {
+    texts += L.texts.size();
+    for (const PlanGroup& g : L.groups) segs += g.segs.size();
+  }
+  out << "plan parse    " << t.restart() << " ms, ok " << ok << ", " << pd.layers.size() << " layers, " << segs << " segments, "
+      << texts << " texts, " << pd.closed.size() << " closed\n";
+  QPointF c = pd.bounds.center();
+  pd.snap(c, 50, {});
+  out << "snap index    " << t.restart() << " ms\n";
+  for (int i = 0; i < 200; ++i) pd.snap(c + QPointF(i * 37.0, i * 23.0), 50, {});
+  out << "200 snaps     " << t.restart() << " ms\n";
+  QVector<Seg> loop;
+  bool got = pd.loopAt(c + QPointF(300, 300), {}, loop);
+  out << "loopAt        " << t.restart() << " ms, found " << got << "\n";
+  FileIO::DxfResult r;
+  bool shapes = FileIO::importDxf(path, r, &err);
+  out << "solid outlines " << t.restart() << " ms, ok " << shapes << ", " << r.loops.size() << " loops\n";
+  return 0;
+}
+
+// An error inside one command must not close the whole program: catch it where Qt hands out events,
+// tell the user and carry on (the work is also backed up every 2 minutes).
+static QPointer<MainWindow> gMain;
+class SafeApp : public QApplication {
+public:
+  using QApplication::QApplication;
+  bool notify(QObject* o, QEvent* e) override {
+    try {
+      return QApplication::notify(o, e);
+    } catch (const Standard_Failure& f) {
+      report(QString::fromUtf8(f.DynamicType()->Name()) + ": " + QString::fromUtf8(f.GetMessageString()));
+    } catch (const std::bad_alloc&) {
+      report("หน่วยความจำไม่พอ");
+    } catch (const std::exception& x) {
+      report(QString::fromUtf8(x.what()));
+    } catch (...) {
+      report("ไม่ทราบสาเหตุ");
+    }
+    return false;
+  }
+  static void report(const QString& what) {
+    fprintf(stderr, "error caught: %s\n", what.toUtf8().constData());
+    if (gMain) {
+      QString w = what;
+      QTimer::singleShot(0, gMain.data(), [w] {
+        if (gMain) gMain->reportError(w);
+      });
+    }
+  }
+};
+
 int main(int argc, char** argv) {
   QStringList args;
   for (int i = 1; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
   bool test = args.contains("--selftest");
+  if (args.contains("--bench-dxf")) qputenv("QT_QPA_PLATFORM", "offscreen");
   if (test) qputenv("QT_QPA_PLATFORM", "offscreen");
   QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
-  QApplication app(argc, argv);
+#ifdef _WIN32
+  // turn crashes inside the geometry kernel (access violations, divide by zero) into errors we can catch
+  OSD::SetSignal(Standard_False);
+#endif
+  SafeApp app(argc, argv);
   app.setApplicationName("ChangCAD");
   app.setOrganizationName("ChangCAD");
   app.setApplicationDisplayName("ช่างแคด");
   app.setApplicationVersion(CHANGCAD_VERSION);
   for (const char* f : {":/fonts/Prompt-Regular.ttf", ":/fonts/Prompt-Medium.ttf", ":/fonts/Prompt-SemiBold.ttf"}) QFontDatabase::addApplicationFont(f);
+  if (int bi = args.indexOf("--bench-dxf"); bi >= 0 && bi + 1 < args.size()) return benchDxf(args[bi + 1]);
   if (test) {
     int i = args.indexOf("--selftest");
     QString dir = i + 1 < args.size() && !args[i + 1].startsWith("--") ? args[i + 1] : QDir::tempPath() + "/changcad-selftest";
@@ -572,6 +651,7 @@ int main(int argc, char** argv) {
   app.setStyleSheet(kStyle);
 
   MainWindow w;
+  gMain = &w;
   QString shot;
   int si = args.indexOf("--shot");
   if (si >= 0 && si + 1 < args.size()) shot = args[si + 1];
@@ -592,6 +672,10 @@ int main(int argc, char** argv) {
       break;
     }
   if (!demo.isEmpty()) QTimer::singleShot(50, &w, [&w, demo] { w.loadDemo(demo); });
+  bool opensFile = false;
+  for (const QString& a : args) opensFile |= !a.startsWith("--") && a.endsWith(".ccad", Qt::CaseInsensitive);
+  if (demo.isEmpty() && shot.isEmpty() && !opensFile && !args.contains("--no-restore"))
+    QTimer::singleShot(300, &w, [&w] { w.checkAutosave(); });
   int ti = args.indexOf("--tool");
   if (ti >= 0 && ti + 1 < args.size()) {
     int t = args[ti + 1].toInt();

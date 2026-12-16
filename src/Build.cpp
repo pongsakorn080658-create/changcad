@@ -8,6 +8,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -120,6 +121,56 @@ static SkShape moved(SkShape s, double dx, double dy) {
     }
   }
   return s;
+}
+
+// a section turned by quarter turns (counter-clockwise) and/or flipped left-right (x -> -x, done first)
+static SkShape turnFlip(SkShape s, int quarter, bool flip) {
+  quarter = ((quarter % 4) + 4) % 4;
+  auto T = [&](double x, double y) {
+    if (flip) x = -x;
+    for (int k = 0; k < quarter; ++k) {
+      double nx = -y, ny = x;
+      x = nx, y = ny;
+    }
+    return QPointF(x, y);
+  };
+  auto angle = [&](double a) {
+    if (flip) a = M_PI - a;
+    return a + quarter * M_PI / 2;
+  };
+  if (s.t == "rect") {
+    QPointF a = T(s.v[0], s.v[1]), b = T(s.v[0] + s.v[2], s.v[1] + s.v[3]);
+    s.v[0] = std::min(a.x(), b.x()), s.v[1] = std::min(a.y(), b.y());
+    s.v[2] = std::abs(a.x() - b.x()), s.v[3] = std::abs(a.y() - b.y());
+  } else if (s.t == "circle" || s.t == "poly") {
+    QPointF c = T(s.v[0], s.v[1]);
+    s.v[0] = c.x(), s.v[1] = c.y();
+    if (s.t == "poly") s.v[4] = angle(s.v[4]);
+  } else {
+    for (Seg& g : s.segs) {
+      if (g.t == 'L') {
+        QPointF a = T(g.a[0], g.a[1]), b = T(g.a[2], g.a[3]);
+        g.a[0] = a.x(), g.a[1] = a.y(), g.a[2] = b.x(), g.a[3] = b.y();
+      } else {
+        QPointF c = T(g.a[0], g.a[1]);
+        double a0 = angle(g.a[3]), a1 = angle(g.a[4]);
+        g.a[0] = c.x(), g.a[1] = c.y();
+        if (flip) std::swap(a0, a1);  // the arc keeps running counter-clockwise
+        g.a[3] = a0, g.a[4] = a1;
+      }
+    }
+  }
+  return s;
+}
+
+// moved, turned or mirrored: a mirror cannot be a shape location, so the shape is rebuilt for it
+static TopoDS_Shape placedBy(const TopoDS_Shape& s, const gp_Trsf& t) {
+  if (s.IsNull()) return s;
+  if (t.IsNegative() || std::abs(std::abs(t.ScaleFactor()) - 1) > 1e-9) {
+    BRepBuilderAPI_Transform tr(s, t, Standard_True);
+    return tr.IsDone() ? tr.Shape() : s;
+  }
+  return s.Moved(TopLoc_Location(t));
 }
 
 static TopoDS_Face polyFace(const Plane3& pl, const QVector<QPointF>& p) {
@@ -573,6 +624,19 @@ static Parts curtain(const Feature& f, const Model& m) {
     out.err = "ทรานซัม: " + e2;
     return out;
   }
+  // sections turned / flipped as set by the user (e.g. a profile drawn on its side, or for the other hand)
+  auto turnAll = [&](QVector<SkShape>& loops, QRectF& box, double deg, bool flip) {
+    int q = int(std::lround(deg / 90.0));
+    if ((q % 4 == 0) && !flip) return;
+    QRectF nb;
+    for (SkShape& sh : loops) {
+      sh = turnFlip(sh, q, flip);
+      for (const QPointF& p : skPoints(sh)) nb = nb.isNull() ? QRectF(p, QSizeF(1e-9, 1e-9)) : nb.united(QRectF(p, QSizeF(1e-9, 1e-9)));
+    }
+    box = nb;
+  };
+  turnAll(lm, bm, f.p("mrot"), f.p("mflip") > 0.5);
+  turnAll(lt, bt, f.p("trot"), f.p("tflip") > 0.5);
   const double wM = bm.width(), dM = bm.height(), wT = bt.width();
   QVector<SkShape> secM, secT;
   for (const SkShape& s : lm) secM.push_back(moved(s, -bm.center().x(), -bm.top()));  // front face on the line
@@ -608,12 +672,24 @@ static Parts curtain(const Feature& f, const Model& m) {
     if (L < 1) continue;
     gp_Dir dd(gp_Vec(A, B));
     gp_Dir nn(gp_Vec(Z).Crossed(gp_Vec(dd)) * side);  // towards the building
-    int nb = std::max(1, int(std::ceil(L / sp - 1e-9)));
-    double bay = L / nb;
+    // bays: a set number or as many as the spacing needs; the last bay may have its own width,
+    // the others share the rest equally
+    const int want = std::max(0, int(std::lround(f.p("nb", 0))));
+    const double last = f.p("last", 0);
+    int nb;
+    QVector<double> pos;
+    if (last > 1 && last < L - 1 && want != 1) {
+      nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((L - last) / sp - 1e-9)));
+      const double bay = (L - last) / (nb - 1);
+      for (int k = 0; k < nb; ++k) pos.push_back(k * bay);
+      pos.push_back(L);
+    } else {
+      nb = want >= 1 ? want : std::max(1, int(std::ceil(L / sp - 1e-9)));
+      const double bay = L / nb;
+      for (int k = 0; k <= nb; ++k) pos.push_back(k * bay);
+    }
     gp_Dir xM = side > 0 ? dd : gp_Dir(-gp_Vec(dd));
     gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
-    QVector<double> pos;
-    for (int k = 0; k <= nb; ++k) pos.push_back(k * bay);
     // ---- mullions
     for (int k = 0; k <= nb; ++k) {
       if (k == 0 && i > 0) continue;  // the corner mullion was made with the previous side
@@ -1081,8 +1157,8 @@ bool Model::applyBuild(Feature& f) {
         f.err = "ไม่พบชิ้นงาน";
         return true;
       }
-      shape[f.body] = shape[f.body].Moved(TopLoc_Location(f.trsf));
-      if (envelope.contains(f.body)) envelope[f.body] = envelope[f.body].Moved(TopLoc_Location(f.trsf));
+      shape[f.body] = Build::placedBy(shape[f.body], f.trsf);
+      if (envelope.contains(f.body)) envelope[f.body] = Build::placedBy(envelope[f.body], f.trsf);
       bodyOwner[f.body] = f.id;
       return true;
     }
@@ -1091,8 +1167,8 @@ bool Model::applyBuild(Feature& f) {
         f.err = "ไม่พบชิ้นต้นแบบ";
         return true;
       }
-      shape[f.body] = shape[f.src].Moved(TopLoc_Location(f.trsf));
-      if (envelope.contains(f.src)) envelope[f.body] = envelope[f.src].Moved(TopLoc_Location(f.trsf));
+      shape[f.body] = Build::placedBy(shape[f.src], f.trsf);
+      if (envelope.contains(f.src)) envelope[f.body] = Build::placedBy(envelope[f.src], f.trsf);
       bodyOwner[f.body] = f.id;
       return true;
     }

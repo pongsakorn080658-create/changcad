@@ -6,6 +6,7 @@
 #include "Plan.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
 #include <QMouseEvent>
@@ -134,6 +135,21 @@ void Viewer::initOcc() {
     viewer->AddLight(key);
     viewer->AddLight(fill);
     viewer->SetLightOn();
+  }
+  {
+    auto addLive = [&](bool depth) -> Graphic3d_ZLayerId {
+      Graphic3d_ZLayerId id = Graphic3d_ZLayerId_UNKNOWN;
+      Graphic3d_ZLayerSettings st;
+      st.SetName(depth ? "live" : "live-top");
+      st.SetImmediate(Standard_True);
+      st.SetEnableDepthTest(depth);
+      st.SetEnableDepthWrite(depth);
+      st.SetClearDepth(Standard_False);
+      if (!viewer->AddZLayer(id, st)) return depth ? Graphic3d_ZLayerId_Top : Graphic3d_ZLayerId_Topmost;
+      return id;
+    };
+    liveLayer = addLive(true);
+    liveTopLayer = addLive(false);
   }
   view = viewer->CreateView();
   view->SetImmediateUpdate(false);
@@ -297,6 +313,10 @@ void Viewer::paintEvent(QPaintEvent*) {
     refresh();
     fitAll();
   }
+  static const bool timing = qEnvironmentVariableIsSet("CHANGCAD_TIMING");
+  QElapsedTimer t;
+  if (timing) t.start();
+  const bool full = needFull;
   if (needFull) {
     view->Invalidate();
     needFull = false;
@@ -304,6 +324,7 @@ void Viewer::paintEvent(QPaintEvent*) {
     view->InvalidateImmediate();
   }
   FlushViewEvents(ctx, view, Standard_True);
+  if (timing) fprintf(stderr, "paint %s %lld ms\n", full ? "full" : "fast", (long long)t.elapsed());
 }
 
 void Viewer::handleViewRedraw(const Handle(AIS_InteractiveContext)& c, const Handle(V3d_View)& v) {
@@ -341,10 +362,12 @@ void Viewer::refresh() {
   regionOf.clear();
   snapCache.clear();
   clearSnap();
-  if (!ghost.IsNull()) ctx->Remove(ghost, false);
-  ghost.Nullify();
+  for (auto& g : ghosts) ctx->Remove(g, false);
+  ghosts.clear();
   ghostBody = 0;
+  hiddenBodies.clear();
   showPlans();
+  showDims();
   fitGrid(false);
 
   for (const Body& b : model->bodies) {
@@ -362,7 +385,7 @@ void Viewer::refresh() {
     if (asmMode) p->SetLocalTransformation(bodyLoc(b.id));
     // NB: must display with a real selection mode; Display(-1) + Activate() later is never pickable (OCCT 7.6)
     ctx->Display(p, styleMode == 2 ? AIS_WireFrame : AIS_Shaded, 0, Standard_False);
-    if (b.id == selBody) ctx->HilightWithColor(p, ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
+    if (selMany.contains(b.id)) ctx->HilightWithColor(p, ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
     bodyAis[b.id] = p;
   }
   if (asmMode) {
@@ -426,7 +449,10 @@ void Viewer::applyModes() {
     case Tool::JRevolve:
     case Tool::JSlide: faces = edges = true; break;
     case Tool::Copy:
+    case Tool::Rotate:
+    case Tool::Mirror:
     case Tool::Column:
+    case Tool::TieCol:
     case Tool::Beam:
     case Tool::SteelCol:
     case Tool::SteelBeam:
@@ -456,13 +482,30 @@ void Viewer::applyModes() {
 }
 
 void Viewer::setSelectedBody(int id) {
-  selBody = id;
+  setSelectedBodies(id ? QVector<int>{id} : QVector<int>());
+}
+
+void Viewer::setSelectedBodies(const QVector<int>& ids) {
+  selMany = ids;
+  selBody = ids.isEmpty() ? 0 : ids.last();
   if (ctx.IsNull()) return;
   for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
-    if (it.key() == id) ctx->HilightWithColor(it.value(), ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
+    if (selMany.contains(it.key())) ctx->HilightWithColor(it.value(), ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
     else ctx->Unhilight(it.value(), Standard_False);
   }
   redraw();
+}
+
+QVector<int> Viewer::groupOf(int body) const {
+  if (!model) return {body};
+  if (selMany.size() > 1 && selMany.contains(body)) {
+    QVector<int> all;
+    for (int id : selMany)
+      for (int k : model->partSet(id))
+        if (!all.contains(k)) all.push_back(k);
+    return all;
+  }
+  return model->partSet(body);
 }
 
 void Viewer::fitAll() {
@@ -571,8 +614,9 @@ Plane3 Viewer::defaultPlane() const {
 }
 
 QPointF Viewer::snap(QPointF p) const {
-  if (snapStep <= 0) return p;
-  return QPointF(std::round(p.x() / snapStep) * snapStep, std::round(p.y() / snapStep) * snapStep);
+  const double st = gridSnap();
+  if (st <= 0) return p;
+  return QPointF(std::round(p.x() / st) * st, std::round(p.y() / st) * st);
 }
 
 Viewer::Hit Viewer::hitTest(const QPoint& pos) {
@@ -625,7 +669,6 @@ Viewer::Hit Viewer::hitTest(const QPoint& pos) {
 // ---------------------------------------------------------------- previews
 void Viewer::showPreview(const TopoDS_Shape& s, bool solid, const Quantity_Color& c) {
   if (ctx.IsNull()) return;
-  needFull = true;
   if (preview.IsNull()) {
     preview = new AIS_Shape(s);
   } else {
@@ -638,8 +681,8 @@ void Viewer::showPreview(const TopoDS_Shape& s, bool solid, const Quantity_Color
     preview->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(c, Aspect_TOL_SOLID, 1.5));
   } else {
     preview->SetWidth(2.5);
-    preview->SetZLayer(Graphic3d_ZLayerId_Top);
   }
+  preview->SetZLayer(solid ? liveLayer : liveTopLayer);
   if (ctx->IsDisplayed(preview)) {
     ctx->SetDisplayMode(preview, solid ? AIS_Shaded : AIS_WireFrame, Standard_False);
     ctx->Redisplay(preview, Standard_False);
@@ -649,7 +692,6 @@ void Viewer::showPreview(const TopoDS_Shape& s, bool solid, const Quantity_Color
 }
 
 void Viewer::clearPreview() {
-  if (!preview.IsNull() || !preview2.IsNull()) needFull = true;
   if (!ctx.IsNull()) {
     if (!preview.IsNull()) ctx->Remove(preview, Standard_False);
     if (!preview2.IsNull()) ctx->Remove(preview2, Standard_False);
@@ -710,9 +752,16 @@ SkShape Viewer::currentShape() const {
 void Viewer::setTool(Tool t) {
   cancel();
   cur = t;
+  mvCopy = false;
   if (!asmMode && (t == Tool::Move || t == Tool::Copy)) {
     dragBody = selBody;
     mvStage = selBody ? 1 : 0;
+  }
+  if (!asmMode && (t == Tool::Rotate || t == Tool::Mirror)) {
+    dragBody = selBody;
+    rtStage = selBody ? 1 : 0;
+    rtAxis = 2;
+    mvCopy = t == Tool::Mirror && tp.value("mir.del") < 0.5;  // a mirror keeps the original unless asked
   }
   if (asmMode) {
     if (t == Tool::Move && selBody && bodyAis.contains(selBody)) attachManip(selBody);
@@ -728,7 +777,8 @@ QString Viewer::toolHint() const {
   switch (cur) {
     case Tool::Select:
       if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · ลากที่ว่างหรือเมาส์ขวาเพื่อหมุนมุมมอง · ปุ่มกลางเลื่อน · ล้อเมาส์ซูม";
-      return "คลิกชิ้นงานเพื่อเลือก · ลากชิ้นงานด้วยเมาส์ซ้าย = ย้าย (กด Ctrl ค้าง = คัดลอก, ลูกศรล็อคแกน) · Delete ลบ · ลากที่ว่างหมุนมุมมอง";
+      return "คลิกชิ้นงานเพื่อเลือก · Ctrl+คลิก เพิ่ม · Shift+คลิก เพิ่ม/เอาออก · ลากกรอบ ซ้าย→ขวา = เลือกที่อยู่ในกรอบ, ขวา→ซ้าย = เลือกที่โดน · "
+             "ลากชิ้นงาน = ย้าย (Ctrl ค้าง = คัดลอก) · คลิกขวา = เมนูลบทั้งเลเยอร์/แบบเดียวกัน · เมาส์ขวาลาก = หมุนมุมมอง";
     case Tool::Rect: return "คลิกบนพื้นหรือบนหน้าชิ้นงานเป็นมุมแรก แล้วคลิกมุมตรงข้าม · พิมพ์ 80,60 แล้ว Enter ได้ขนาดเป๊ะ";
     case Tool::Circle: return "คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์เส้นผ่านศูนย์กลาง แล้ว Enter";
     case Tool::Poly: return QString("คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์ 20,6 = รัศมี 20 หกเหลี่ยม (ตอนนี้ %1 เหลี่ยม)").arg(vPolyN);
@@ -743,7 +793,7 @@ QString Viewer::toolHint() const {
     case Tool::Brick: return "คลิกเพื่อวางตัวต่อ 2×4 แล้วปรับจำนวนปุ่มได้ในแผงค่า";
     case Tool::Wall: return QString("คลิกจุดต่อกันเป็นแนวผนัง กด Enter หรือดับเบิลคลิกเพื่อจบ · หนา %1 สูง %2 มม.").arg(fmt(vWallTh), fmt(vWallH));
     case Tool::Paint: return "เลือกวัสดุจากแผงขวา แล้วคลิกชิ้นงานที่จะใส่";
-    case Tool::Measure: return "คลิก 2 จุดบนชิ้นงานหรือพื้นเพื่อวัดระยะ";
+    case Tool::Measure: return "คลิกจุดแรก คลิกจุดที่สอง (สแนปมุม กึ่งกลาง ศูนย์กลาง ทั้งชิ้นงานและแปลน) แล้วเลื่อนวางเส้นบอกขนาดแล้วคลิก · Esc = ไม่เก็บ";
     case Tool::Move:
       if (!asmMode) return toolHintBuild();
       return "คลิกชิ้นงาน แล้วลากลูกศรเพื่อเลื่อน หรือลากวงแหวนเพื่อหมุน · ชิ้นที่ยึดติดอยู่จะไปด้วย";
@@ -762,15 +812,28 @@ void Viewer::sayHint() {
                                 "ลบเหลี่ยม", "เปลือกบาง", "รูเจาะ", "เฟือง", "ตัวต่อ", "ผนัง", "ใส่วัสดุ", "วัดระยะ",
                                 "ย้าย / หมุน", "ประกบ", "ข้อต่อหมุน", "ข้อต่อเลื่อน", "ยึดติด", "ขบกัน",
                                 "คัดลอก", "เสา", "คาน", "เสาเหล็ก", "คานเหล็ก", "แผ่นเหล็ก + น็อต", "ตัดชนเชื่อม", "พื้น",
-                                "ดรอปพื้น", "โปรไฟล์อลูมิเนียม", "ผนังกระจก (Curtain wall)", "กระจก", "แผ่นคอมโพสิต", "แผ่นชีทอลูมิเนียม"};
-  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Sheet) + 1, "a name for every tool");
+                                "ดรอปพื้น", "โปรไฟล์อลูมิเนียม", "ผนังกระจก (Curtain wall)", "กระจก", "แผ่นคอมโพสิต", "แผ่นชีทอลูมิเนียม",
+                                "หมุน", "สะท้อน (Mirror)", "เสาเอ็น"};
+  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::TieCol) + 1, "a name for every tool");
   emit hint(QString::fromUtf8(names[int(cur)]), toolHint());
 }
 
 void Viewer::cancel() {
-  if (dragOn || mvStage == 2 || !ghost.IsNull()) endMovePreview();
+  if (dragOn || mvStage == 2 || !ghosts.isEmpty()) endMovePreview();
+  boxOn = false;
+  if (!boxBand.IsNull()) {
+    ctx->Remove(boxBand, Standard_False);
+    boxBand.Nullify();
+  }
+  pendingPick = 0;
+  if (mvStage == 2 && mvCopy) {
+    mvCopy = false;
+    emit hint(QString::fromUtf8("ย้าย"), toolHint());
+  }
   dragArmed = dragOn = false;
   if (mvStage == 2) mvStage = 1;
+  if (rtStage >= 2) rtStage = 1;
+  rtOk = false;
   bpath.clear();
   weldFirst = 0;
   dropBody = 0;
@@ -796,11 +859,16 @@ static bool coplanar(const Plane3& a, const Plane3& b) {
 
 void Viewer::mousePressEvent(QMouseEvent* e) {
   setFocus();
+  ctrlTap = false;
   QPoint pos = e->position().toPoint();
   pressPos = pos;
   QPoint d = dev(pos);
   Aspect_VKeyFlags fl = qtMods(e->modifiers());
   if (e->button() != Qt::LeftButton) {
+    if (e->button() == Qt::RightButton) {
+      rightDown = true;
+      rightFrom = pos;
+    }
     UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), qtButtons(e->buttons()), fl, false);
     update();
     return;
@@ -861,7 +929,18 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
         const int b = h.body;
         gp_Pnt hp = h.p;
         bool hasP = h.hasP;
-        emit bodyPicked(b);
+        // Ctrl / Shift click adds or removes the part; a plain click on one of several picked parts keeps
+        // them all (to drag them together) until the button comes up without a drag
+        pendingPick = 0;
+        if (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) {
+          pendingPick = b;
+          pendingMods = e->modifiers();
+        } else if (selMany.size() > 1 && selMany.contains(b)) {
+          pendingPick = b;
+          pendingMods = Qt::NoModifier;
+        } else {
+          emit bodyPicked(b);
+        }
         // ready to drag the part: grab it by the nearest corner / middle / centre, else where it was clicked
         dragArmed = true;
         dragOn = false;
@@ -872,8 +951,9 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
         else dragBase = bodySnap(b).box.IsVoid() ? gp_Pnt() : gp_Pnt((bodySnap(b).box.CornerMin().XYZ() + bodySnap(b).box.CornerMax().XYZ()) / 2);
         mvLast = dragBase;
       } else {
-        leftOrbit = true;
-        UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_RightButton, fl, false);
+        // empty space: a selection box like in CAD (orbit with the right or middle button)
+        boxOn = true;
+        boxFrom = pos;
       }
       break;
     case Tool::Paint:
@@ -885,11 +965,13 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       if (stage == 0) {
         gp_Pnt p;
         if (!pickPlane(dPlane, dHost, p)) break;
-        a0 = a1 = snap(dPlane.uv(p));
+        QPointF q;
+        a0 = a1 = snapUV(pos, dPlane, q) ? q : snap(dPlane.uv(p));
         stage = 1;
       } else {
-        gp_Pnt p;
-        if (rayPlane(pos, dPlane, p)) a1 = snap(dPlane.uv(p));
+        QPointF q;
+        if (snapUV(pos, dPlane, q, cur == Tool::Rect ? nullptr : &a0)) a1 = q;
+        clearSnap();
         SkShape s = currentShape();
         bool ok = s.t == "rect" ? (std::abs(s.v[2]) > 1e-6 && std::abs(s.v[3]) > 1e-6) : s.v[2] > 1e-6;
         if (ok) {
@@ -914,11 +996,12 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       gp_Pnt p;
       if (stage == 0) {
         if (!pickPlane(dPlane, dHost, p)) break;
-        path = {snap(dPlane.uv(p))};
+        QPointF q;
+        path = {snapUV(pos, dPlane, q) ? q : snap(dPlane.uv(p))};
         stage = 1;
       } else {
-        if (!rayPlane(pos, dPlane, p)) break;
-        QPointF q = snap(dPlane.uv(p));
+        QPointF q;
+        if (!snapUV(pos, dPlane, q, &path.last())) break;
         if (cur == Tool::Line && path.size() >= 3) {
           gp_Pnt first = dPlane.at(path[0].x(), path[0].y());
           Standard_Integer sx, sy;
@@ -1024,8 +1107,14 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       }
       gp_Pnt p = h.hasP ? h.p : Model::faceRef(h.face).c;
       QPointF q = pl.uv(p);
-      double s = 0.5;
-      q = QPointF(std::round(q.x() / s) * s, std::round(q.y() / s) * s);
+      SnapPt sp = snapAt(pos, &pl, nullptr);
+      if (sp.k != SnapPt::None && sp.k != SnapPt::Grid && sp.k != SnapPt::OnFace) {
+        q = pl.uv(sp.p);  // a corner, middle or centre on the face
+      } else {
+        double s = 0.5;
+        q = QPointF(std::round(q.x() / s) * s, std::round(q.y() / s) * s);
+      }
+      clearSnap();
       Feature f;
       f.type = FT::Hole;
       f.pl = pl;
@@ -1042,7 +1131,9 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       int host;
       gp_Pnt p;
       if (!pickPlane(pl, host, p)) break;
-      QPointF q = snap(pl.uv(p));
+      QPointF q;
+      if (!snapUV(pos, pl, q)) q = snap(pl.uv(p));
+      clearSnap();
       Feature f;
       f.type = cur == Tool::Gear ? FT::Gear : FT::Brick;
       f.pl = pl;
@@ -1051,23 +1142,9 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       emit commit(f);
       break;
     }
-    case Tool::Measure: {
-      gp_Pnt p;
-      if (h.hasP) p = h.p;
-      else if (!rayPlane(pos, defaultPlane(), p)) break;
-      if (measure.size() >= 2) measure.clear();
-      measure.push_back(p);
-      if (measure.size() == 2) {
-        gp_Pnt a = measure[0], b = measure[1];
-        if (a.Distance(b) > 1e-9) showPreview(BRepBuilderAPI_MakeEdge(a, b).Edge(), false, rgb(ORANGE));
-        setStatus(QString("ระยะ %1 มม.  (X %2  Y %3  Z %4)")
-                      .arg(fmt(a.Distance(b)), fmt(b.X() - a.X()), fmt(b.Y() - a.Y()), fmt(b.Z() - a.Z())));
-      } else {
-        clearPreview();
-        setStatus("คลิกจุดที่สอง");
-      }
+    case Tool::Measure:
+      measurePress(pos);
       break;
-    }
     default:
       break;
   }
@@ -1094,6 +1171,10 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
     manip->ProcessDragging(ctx, view, ctx->DetectedOwner(), Graphic3d_Vec2i(d.x(), d.y()), Graphic3d_Vec2i(d.x(), d.y()),
                            AIS_DragAction_Update);
     redraw(false);
+    return;
+  }
+  if (boxOn && (e->buttons() & Qt::LeftButton)) {
+    boxUpdate(pos);
     return;
   }
   if (asmMode) {
@@ -1150,17 +1231,52 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
     return;
   }
 
+  if (cur == Tool::Measure) {
+    measureMove(pos);
+    redraw(false);
+    return;
+  }
   if (stage == 1) {
     // while drawing, the hover highlight would hide the rubber band
     if (ctx->HasDetected()) ctx->ClearDetected(Standard_False);
+    sketchMove(pos);
   } else {
+    // the same snap marker as every other tool shows where the first click lands
+    if (sketchTool()) showSnap(snapAt(pos, nullptr, nullptr), nullptr);
     hitTest(pos);  // hover highlight
   }
+  redraw(false);
+}
+
+bool Viewer::sketchTool() const {
+  switch (cur) {
+    case Tool::Rect:
+    case Tool::Circle:
+    case Tool::Poly:
+    case Tool::Line:
+    case Tool::Wall:
+    case Tool::Gear:
+    case Tool::Brick:
+    case Tool::Hole:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// rubber band of the shape or path being drawn, on the snapped point
+void Viewer::sketchMove(const QPoint& pos) {
+  if (QApplication::keyboardModifiers() & Qt::ShiftModifier) {
+    if (shiftAxis < 0 && lastAxis >= 0) shiftAxis = lastAxis;
+  } else {
+    shiftAxis = -1;
+  }
   if (stage == 1) {
-    gp_Pnt p;
-    if (rayPlane(pos, dPlane, p)) {
-      QPointF q = snap(dPlane.uv(p));
-      if (cur == Tool::Rect || cur == Tool::Circle || cur == Tool::Poly) {
+    QPointF q;
+    const bool rectLike = cur == Tool::Rect || cur == Tool::Circle || cur == Tool::Poly;
+    const QPointF* base = cur == Tool::Rect ? nullptr : rectLike ? &a0 : path.isEmpty() ? nullptr : &path.last();
+    if (snapUV(pos, dPlane, q, base)) {
+      if (rectLike) {
         a1 = q;
         Feature f;
         f.pl = dPlane;
@@ -1195,6 +1311,19 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   if (e->button() != Qt::LeftButton) {
     UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), qtButtons(e->buttons()), fl, false);
     update();
+    if (e->button() == Qt::RightButton && rightDown) {
+      rightDown = false;
+      // a right click that did not turn the view: the menu for the part under the mouse
+      if ((pos - rightFrom).manhattanLength() < 5 && !asmMode && !busy() && model && !ctx.IsNull()) {
+        Hit h = hitTest(pos);
+        int b = (h.k == Hit::Body || h.k == Hit::Face || h.k == Hit::Edge) ? h.body : 0;
+        emit contextAt(b, mapToGlobal(pos));
+      }
+    }
+    return;
+  }
+  if (boxOn) {
+    boxFinish(pos, e->modifiers());
     return;
   }
   if (manipDrag) {
@@ -1220,7 +1349,12 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
       gp_Trsf t;
       t.SetTranslation(gp_Vec(dragBase, mvLast));
       commitMove(dragBody, t, e->modifiers() & Qt::ControlModifier);
+    } else if (pendingPick) {
+      // a click without a drag: Ctrl = add, Shift = add / remove, plain = only this part
+      const int mode = pendingMods & Qt::ShiftModifier ? 2 : pendingMods & Qt::ControlModifier ? 1 : 0;
+      emit pickMany({pendingPick}, mode);
     }
+    pendingPick = 0;
     redraw();
     return;
   }
@@ -1235,9 +1369,8 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
         preview2 = new AIS_Shape(pushSrc);
         preview2->SetColor(rgb(ORANGE));
         preview2->SetTransparency(0.4);
-        preview2->SetZLayer(Graphic3d_ZLayerId_Top);
+        preview2->SetZLayer(liveLayer);
         ctx->Display(preview2, AIS_Shaded, -1, Standard_False);
-        needFull = true;
       }
     }
   }
@@ -1331,6 +1464,26 @@ bool Viewer::typed(const QString& text) {
   if (n.isEmpty()) return false;
   if (buildTool() && typedBuild(n, text)) return true;
   switch (cur) {
+    case Tool::Measure:
+      if (measure.size() == 2) {
+        // typed: how far the dimension line stands off the measured points
+        gp_Vec dir = measOff.Magnitude() > 1e-6 ? measOff.Normalized() : gp_Vec(dimPlane(measure[0], measure[1]).y());
+        measOff = dir * n[0];
+        measureDone();
+        return true;
+      }
+      if (measure.size() == 1) {
+        // typed: a length along the mouse direction, like drawing a line
+        QPoint cp = mapFromGlobal(QCursor::pos());
+        SnapPt s = snapAt(cp, nullptr, &measure[0]);
+        gp_Vec v(measure[0], s.p);
+        if (v.Magnitude() < 1e-6) v = gp_Vec(1, 0, 0);
+        measure.push_back(measure[0].Translated(v.Normalized() * std::abs(n[0])));
+        measureMove(cp);
+        redraw(false);
+        return true;
+      }
+      break;
     case Tool::Rect:
       if (stage == 1) {
         double w = std::abs(n[0]), h = n.size() > 1 ? std::abs(n[1]) : w;
@@ -1441,6 +1594,9 @@ void Viewer::enter() {
     return;
   }
   switch (cur) {
+    case Tool::Measure:
+      measureDone();
+      break;
     case Tool::Line:
       if (stage == 1 && path.size() >= 3) finishPath(true);
       break;
