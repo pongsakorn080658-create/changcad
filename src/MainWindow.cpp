@@ -1401,6 +1401,11 @@ bool MainWindow::eventFilter(QObject* o, QEvent* e) {
     if (QComboBox* cb = qobject_cast<QComboBox*>(c)) {
       cb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
       cb->setMinimumContentsLength(6);
+      if (QLineEdit* le = cb->lineEdit()) {
+        // a long name in a narrow field: show its beginning, not its end
+        le->setCursorPosition(0);
+        connect(cb, &QComboBox::currentIndexChanged, le, [le] { le->setCursorPosition(0); });
+      }
     } else if (QAbstractSpinBox* sb = qobject_cast<QAbstractSpinBox*>(c)) {
       sb->setMinimumWidth(84);
     } else if (QLineEdit* le = qobject_cast<QLineEdit*>(c)) {
