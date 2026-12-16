@@ -1,6 +1,7 @@
 // ChangCAD - 3D view: OpenCascade viewer embedded in a native Qt window, tools and picking.
 #pragma once
 
+#include <QMap>
 #include <QWidget>
 
 #include <functional>
@@ -10,6 +11,7 @@
 #include <AIS_Shape.hxx>
 #include <AIS_ViewController.hxx>
 #include <AIS_ViewCube.hxx>
+#include <Bnd_Box.hxx>
 #include <V3d_View.hxx>
 #include <V3d_Viewer.hxx>
 
@@ -19,11 +21,25 @@ struct Mat;
 
 enum class Tool {
   Select, Rect, Circle, Poly, Line, Push, Revolve, Fillet, Chamfer, Shell, Hole, Gear, Brick, Wall, Paint, Measure,
-  // assembly page
-  Move, Mate, JRevolve, JSlide, JFix, Couple
+  // assembly page (Move also works on the design page)
+  Move, Mate, JRevolve, JSlide, JFix, Couple,
+  // design page: copy, building, aluminium and sheet tools
+  Copy, Column, Beam, SteelCol, SteelBeam, Plate, Weld, Slab, Drop, AluProfile, Curtain, Glass, Panel, Sheet
 };
 
 class BodyPrs;
+class PlanPrs;
+
+// a point found by snapping, like other CAD programs: end, middle, centre, crossing, on an edge or face,
+// on a plan line, along an axis from the last point, or on the grid
+struct SnapPt {
+  enum K { None, Grid, End, Mid, Center, Int, OnEdge, OnFace, Axis, Free } k = None;
+  gp_Pnt p;
+  int axis = -1;      // on the X / Y / Z line through the base point
+  bool plan = false;  // found on the CAD plan
+  bool locked = false;  // held on an axis by the arrow keys or Shift
+  int body = 0;
+};
 
 class Viewer : public QWidget, public AIS_ViewController {
   Q_OBJECT
@@ -64,6 +80,18 @@ public:
   int vPolyN = 6;
   double vWallTh = 150, vWallH = 2800;
 
+  // settings of the building, aluminium and sheet tools (shown in the side panel while a tool is on)
+  QMap<QString, double> tp;
+  QMap<QString, QString> ts;
+  double planLevel() const;               // level of the visible plan (tools measure heights from it)
+  void plansChanged();                    // plans or their visible layers changed
+  void axisKey(int key);                  // arrow keys: lock to X (right), Y (left), Z (up); down unlocks
+  bool busy() const;                      // in the middle of drawing / moving (Esc cancels)
+  bool editingVertex() const { return false; }
+  void setLightPlan(bool on) { planOnDark = !on; }
+  void refreshHint() { sayHint(); }
+  bool isBuildTool() const { return buildTool(); }
+
 signals:
   void commit(Feature f);                 // add a new feature
   void appendShape(int sketchId, SkShape s);
@@ -72,6 +100,8 @@ signals:
   void hint(const QString& title, const QString& text);
   void status(const QString& s);
   void editLast(QString text);
+  void commitMany(QVector<Feature> fs, QString what);  // several steps as one undo step (arrays of copies)
+  void toolSettingsChanged();             // a typed value changed a tool setting
 
 protected:
   QPaintEngine* paintEngine() const override { return nullptr; }
@@ -114,6 +144,38 @@ private:
   void sayHint();
   void setStatus(const QString& s) { emit status(s); }
   QPoint dev(const QPointF& p) const;
+
+  // snapping
+  struct BodySnap {
+    QVector<gp_Pnt> ends, mids, centers;
+    QVector<QVector<gp_Pnt>> polys;
+    Bnd_Box box;
+  };
+  const BodySnap& bodySnap(int id);
+  SnapPt snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base, int skipBody = 0, bool planOnly = false);
+  bool snapUV(const QPoint& pos, const Plane3& pl, QPointF& uv, const QPointF* baseUV = nullptr);
+  void showSnap(const SnapPt& s, const gp_Pnt* base);
+  void clearSnap();
+  QString snapName(const SnapPt& s) const;
+  Plane3 levelPlane(double dz) const;     // horizontal plane at the plan level + dz
+  void showPath3(const QVector<gp_Pnt>& pts, const gp_Pnt* cur, bool closed);
+  // building tools
+  bool buildPress(const Hit& h, const QPoint& pos);
+  void buildMove(const QPoint& pos, Qt::KeyboardModifiers mods);
+  void finishBuild(bool closed);
+  bool pathTool() const;
+  void commitMove(int body, const gp_Trsf& t, bool copy);
+  void previewMove(int body, const gp_Trsf& t, bool copy);
+  void endMovePreview();
+  bool planLoop(const QPoint& pos, SkShape& out, double maxArea, double* area = nullptr, gp_Pnt* centre = nullptr,
+                const Plane3* plane = nullptr);
+  QStringList planHidden(const PlanRef& r) const;
+  bool buildTool() const;
+  gp_Pnt toolPoint(const QPoint& pos, const Plane3& pl, SnapPt* s = nullptr);
+  void buildClick(const gp_Pnt& p);
+  bool typedBuild(const QVector<double>& n, const QString& text);
+  void moveStatus(const gp_Vec& v, bool copy);
+  QString toolHintBuild() const;
 
   // assembly
   bool asmPress(const Hit& h, const QPoint& d);
@@ -171,6 +233,9 @@ private:
   int selBody = 0;
   int focusSketch = 0;
   double gridStep = 10, gridExtent = 200, snapStep = 1;
+  double wsStep = 10, wsExtent = 200;   // the workspace's own grid, before it grows to fit the work
+  void fitGrid(bool force);
+  void buildGrid();
 
   bool asmMode = false;
   double asmT = 0, explodeK = 0;
@@ -182,4 +247,30 @@ private:
   int asmFirst = 0;                       // first part clicked (mate, fix, couple)
   TopoDS_Shape asmFirstShape;             // first face / edge clicked (mate)
   QVector<Handle(AIS_InteractiveObject)> jointAis;
+
+  // plans
+  QVector<Handle(AIS_InteractiveObject)> planAis;
+  bool planOnDark = false;
+  void showPlans();
+  // snapping
+  QMap<int, BodySnap> snapCache;
+  Handle(AIS_InteractiveObject) snapMark, snapLabel, axisLine, rubber;
+  int lockAxis = -1;                      // -1 none, 0 X, 1 Y, 2 Z
+  int shiftAxis = -1;                     // axis held while Shift is down
+  int lastAxis = -1;
+  Handle(AIS_Shape) ghost;                // copy being placed
+  int ghostBody = 0;
+  // drag a part with the left button (select tool)
+  int dragBody = 0;
+  bool dragArmed = false, dragOn = false;
+  gp_Pnt dragBase;
+  gp_Trsf dragT;
+  // move / copy tool on the design page
+  int mvStage = 0;                        // 0 pick a part, 1 pick the base point, 2 pick where it goes
+  gp_Pnt mvBase, mvLast;
+  // building tools: points clicked so far (3D) and the plane they are on
+  QVector<gp_Pnt> bpath;
+  Plane3 bplane;
+  int weldFirst = 0;
+  int dropBody = 0;
 };

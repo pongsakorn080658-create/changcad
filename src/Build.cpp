@@ -1,0 +1,1102 @@
+// ChangCAD - building, aluminium and sheet parts.
+#include "Build.h"
+
+#include <QFile>
+#include <QRegularExpression>
+#include <QTextStream>
+
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepGProp.hxx>
+#include <BRepOffsetAPI_MakeOffset.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Builder.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <GProp_GProps.hxx>
+#include <ShapeFix_Face.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Pln.hxx>
+
+#include <algorithm>
+#include <cmath>
+
+#include "Plan.h"
+
+namespace Build {
+
+// ---------------------------------------------------------------- small helpers
+static QVector<double> nums(const QString& t) {
+  QVector<double> v;
+  static const QRegularExpression re("[-+]?\\d*\\.?\\d+");
+  auto it = re.globalMatch(t);
+  while (it.hasNext()) v.push_back(it.next().captured(0).toDouble());
+  return v;
+}
+
+static SkShape rectS(double x, double y, double w, double h, double r = 0) {
+  SkShape s;
+  s.t = "rect";
+  s.v[0] = x;
+  s.v[1] = y;
+  s.v[2] = w;
+  s.v[3] = h;
+  s.v[4] = r;
+  return s;
+}
+static SkShape circleS(double cx, double cy, double r) {
+  SkShape s;
+  s.t = "circle";
+  s.v[0] = cx;
+  s.v[1] = cy;
+  s.v[2] = r;
+  return s;
+}
+static SkShape polyS(const QVector<QPointF>& p) {
+  SkShape s;
+  s.t = "path";
+  for (int i = 0; i < p.size(); ++i) {
+    Seg g;
+    g.t = 'L';
+    g.a[0] = p[i].x();
+    g.a[1] = p[i].y();
+    g.a[2] = p[(i + 1) % p.size()].x();
+    g.a[3] = p[(i + 1) % p.size()].y();
+    s.segs.push_back(g);
+  }
+  return s;
+}
+
+static QVector<QPointF> skPoints(const SkShape& s) {
+  if (s.t == "rect") {
+    double x = s.v[0], y = s.v[1], w = s.v[2], h = s.v[3];
+    return {{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}};
+  }
+  if (s.t == "circle") {
+    QVector<QPointF> p;
+    for (int k = 0; k < 24; ++k) p.push_back({s.v[0] + s.v[2] * std::cos(k * M_PI / 12), s.v[1] + s.v[2] * std::sin(k * M_PI / 12)});
+    return p;
+  }
+  if (s.t == "poly") {
+    QVector<QPointF> p;
+    int n = std::max(3, int(s.v[3]));
+    for (int i = 0; i < n; ++i) {
+      double a = s.v[4] + 2 * M_PI * i / n;
+      p.push_back({s.v[0] + s.v[2] * std::cos(a), s.v[1] + s.v[2] * std::sin(a)});
+    }
+    return p;
+  }
+  return Plan::loopPoints(s.segs);
+}
+
+static bool inside(const QVector<QPointF>& p, const QPointF& q) {
+  bool in = false;
+  for (int i = 0, j = p.size() - 1; i < p.size(); j = i++)
+    if (((p[i].y() > q.y()) != (p[j].y() > q.y())) && (q.x() < (p[j].x() - p[i].x()) * (q.y() - p[i].y()) / (p[j].y() - p[i].y()) + p[i].x()))
+      in = !in;
+  return in;
+}
+
+static SkShape moved(SkShape s, double dx, double dy) {
+  if (s.t == "rect" || s.t == "circle" || s.t == "poly") {
+    s.v[0] += dx;
+    s.v[1] += dy;
+  } else {
+    for (Seg& g : s.segs) {
+      g.a[0] += dx;
+      g.a[1] += dy;
+      if (g.t == 'L') {
+        g.a[2] += dx;
+        g.a[3] += dy;
+      }
+    }
+  }
+  return s;
+}
+
+static TopoDS_Face polyFace(const Plane3& pl, const QVector<QPointF>& p) {
+  BRepBuilderAPI_MakePolygon mp;
+  for (const QPointF& q : p) mp.Add(pl.at(q.x(), q.y()));
+  mp.Close();
+  if (!mp.IsDone()) return TopoDS_Face();
+  return Model::planeFace(pl, mp.Wire());
+}
+
+// a block spanned by three directions from a corner
+static TopoDS_Shape block(const gp_Pnt& c, const gp_Dir& u, const gp_Dir& v, const gp_Dir& w, double du, double dv, double dw) {
+  if (du <= 1e-6 || dv <= 1e-6 || dw <= 1e-6) return TopoDS_Shape();
+  BRepBuilderAPI_MakePolygon mp(c, c.Translated(gp_Vec(u) * du), c.Translated(gp_Vec(u) * du + gp_Vec(v) * dv), c.Translated(gp_Vec(v) * dv), Standard_True);
+  BRepBuilderAPI_MakeFace mf(mp.Wire(), Standard_True);
+  if (!mf.IsDone()) return TopoDS_Shape();
+  return BRepPrimAPI_MakePrism(mf.Face(), gp_Vec(w) * dw).Shape();
+}
+
+static gp_Dir perp(const gp_Dir& n) {
+  gp_Vec a = std::abs(n.Z()) < 0.9 ? gp_Vec(0, 0, 1) : gp_Vec(1, 0, 0);
+  return gp_Dir(gp_Vec(n).Crossed(a));
+}
+
+// remove the part of s on the side (X - p) . n > 0
+static TopoDS_Shape halfCut(const TopoDS_Shape& s, const gp_Pnt& p, const gp_Dir& n, double big) {
+  gp_Dir xx = perp(n);
+  gp_Dir yy = n.Crossed(xx);
+  gp_Pnt c = p.Translated(gp_Vec(xx) * -big + gp_Vec(yy) * -big);
+  TopoDS_Shape box = BRepPrimAPI_MakeBox(gp_Ax2(c, n, xx), 2 * big, 2 * big, big).Shape();
+  BRepAlgoAPI_Cut op(s, box);
+  return op.HasErrors() ? s : op.Shape();
+}
+
+static TopoDS_Shape fuseAll(const QVector<TopoDS_Shape>& v) {
+  TopoDS_Shape out;
+  for (const TopoDS_Shape& s : v) {
+    if (s.IsNull()) continue;
+    if (out.IsNull()) {
+      out = s;
+      continue;
+    }
+    BRepAlgoAPI_Fuse op(out, s);
+    if (!op.HasErrors()) out = op.Shape();
+  }
+  return out.IsNull() ? out : Model::unified(out);
+}
+
+static TopoDS_Shape compound(const QVector<TopoDS_Shape>& v) {
+  BRep_Builder b;
+  TopoDS_Compound c;
+  b.MakeCompound(c);
+  int n = 0;
+  for (const TopoDS_Shape& s : v)
+    if (!s.IsNull()) {
+      b.Add(c, s);
+      ++n;
+    }
+  return n ? TopoDS_Shape(c) : TopoDS_Shape();
+}
+
+static double faceArea(const TopoDS_Shape& f) {
+  GProp_GProps g;
+  BRepGProp::SurfaceProperties(f, g);
+  return std::abs(g.Mass());
+}
+
+// ---------------------------------------------------------------- sections
+QVector<Preset> presets(const QString& group) {
+  if (group == "steel")
+    return {{"H 100x100x6x8", "H 100×100 (เหล็กเอช)"},     {"H 150x150x7x10", "H 150×150"},       {"H 200x200x8x12", "H 200×200"},
+            {"H 250x250x9x14", "H 250×250"},               {"H 300x300x10x15", "H 300×300"},      {"H 150x75x5x7", "I 150×75 (ไวด์แฟลงก์)"},
+            {"H 200x100x5.5x8", "I 200×100"},               {"H 250x125x6x9", "I 250×125"},         {"H 300x150x6.5x9", "I 300×150"},
+            {"H 350x175x7x11", "I 350×175"},                {"H 400x200x8x13", "I 400×200"},        {"BOX 50x50x2.3", "กล่อง 50×50×2.3"},
+            {"BOX 75x75x3.2", "กล่อง 75×75×3.2"},           {"BOX 100x100x3.2", "กล่อง 100×100×3.2"}, {"BOX 100x100x4.5", "กล่อง 100×100×4.5"},
+            {"BOX 150x150x4.5", "กล่อง 150×150×4.5"},       {"BOX 200x200x6", "กล่อง 200×200×6"},   {"BOX 50x100x2.3", "กล่อง 50×100×2.3"},
+            {"BOX 50x100x3.2", "กล่อง 50×100×3.2"},         {"BOX 100x150x4.5", "กล่อง 100×150×4.5"}, {"C 100x50x20x2.3", "ตัวซี 100×50×20×2.3"},
+            {"C 150x50x20x3.2", "ตัวซี 150×50×20×3.2"},     {"U 100x50x5x7.5", "รางน้ำ 100×50"},   {"U 150x75x6.5x10", "รางน้ำ 150×75"},
+            {"L 50x50x5", "เหล็กฉาก 50×50×5"},              {"L 65x65x6", "เหล็กฉาก 65×65×6"},     {"L 100x100x10", "เหล็กฉาก 100×100×10"},
+            {"PIPE 60.5x3.2", "ท่อกลม 2\" (60.5×3.2)"},     {"PIPE 114.3x4.5", "ท่อกลม 4\" (114.3×4.5)"}, {"FLAT 50x6", "แบน 50×6"},
+            {"T 100x100x6x8", "ตัวที 100×100"}};
+  if (group == "concrete")
+    return {{"RECT 200x200", "200×200"}, {"RECT 200x400", "200×400"}, {"RECT 200x500", "200×500"}, {"RECT 250x500", "250×500"},
+            {"RECT 300x300", "300×300"}, {"RECT 300x600", "300×600"}, {"RECT 400x400", "400×400"}, {"ROUND 300", "กลม Ø300"}};
+  if (group == "mullion")
+    return {{"MUL 65x150x2.5", "มัลเลียน 65×150"}, {"MUL 65x200x3", "มัลเลียน 65×200"}, {"MUL 75x200x3", "มัลเลียน 75×200 (ยูนิไทซ์)"},
+            {"ALU 50.8x101.6x1.8", "กล่อง 2×4 นิ้ว"}, {"ALU 44.5x101.6x1.6", "กล่อง 1¾×4 นิ้ว"}};
+  if (group == "transom")
+    return {{"TR 65x100x2.2", "ทรานซัม 65×100"}, {"TR 65x120x2.5", "ทรานซัม 65×120"}, {"TR 75x120x2.5", "ทรานซัม 75×120"},
+            {"ALU 50.8x101.6x1.8", "กล่อง 2×4 นิ้ว"}, {"ALU 44.5x101.6x1.6", "กล่อง 1¾×4 นิ้ว"}};
+  // aluminium profiles
+  return {{"ALU 25.4x76.2x1.2", "กล่อง 1×3 นิ้ว"},   {"ALU 25.4x101.6x1.2", "กล่อง 1×4 นิ้ว"}, {"ALU 38.1x101.6x1.5", "กล่อง 1½×4 นิ้ว"},
+          {"ALU 44.5x101.6x1.6", "กล่อง 1¾×4 นิ้ว"}, {"ALU 50.8x101.6x1.8", "กล่อง 2×4 นิ้ว"},  {"ALU 25.4x25.4x1.2", "กล่อง 1×1 นิ้ว"},
+          {"ALU 50.8x50.8x1.5", "กล่อง 2×2 นิ้ว"},   {"MUL 65x150x2.5", "มัลเลียน 65×150"},    {"TR 65x100x2.2", "ทรานซัม 65×100"},
+          {"L 25.4x25.4x1.5", "ฉากอลู 1×1 นิ้ว"},    {"U 25.4x12.7x1.2x1.2", "รางยู 1×½ นิ้ว"},  {"FLAT 50x3", "แผ่นแบน 50×3"}};
+}
+
+bool section(const QString& nameIn, const Model& m, const Feature* f, QVector<SkShape>& loops, QRectF& box, QString* err) {
+  loops.clear();
+  QString name = nameIn.trimmed();
+  QString up = name.toUpper();
+  QVector<double> v = nums(name);
+  auto need = [&](int n) {
+    if (v.size() >= n) return true;
+    if (err) *err = QString("ขนาดหน้าตัดไม่ครบ ต้องมี %1 ค่า เช่น %2").arg(n).arg(n == 4 ? "H 200x100x5.5x8" : n == 3 ? "BOX 100x100x3.2" : "RECT 200x400");
+    return false;
+  };
+  if (up.startsWith("USER:")) {
+    const ProfileDef* p = m.profile(name.mid(5));
+    if (!p) {
+      if (err) *err = "ไม่พบหน้าตัด \"" + name.mid(5) + "\"";
+      return false;
+    }
+    loops = p->loops;
+  } else if (up == "LOOP") {
+    if (!f || f->shapes.isEmpty()) {
+      if (err) *err = "ไม่มีรูปหน้าตัด";
+      return false;
+    }
+    loops = f->shapes;
+  } else if (up.startsWith("H") || up.startsWith("I ")) {
+    if (!need(4)) return false;
+    double h = v[0], b = v[1], tw = v[2], tf = v[3], B = b / 2, Hh = h / 2;
+    loops = {polyS({{-B, -Hh}, {B, -Hh}, {B, -Hh + tf}, {tw / 2, -Hh + tf}, {tw / 2, Hh - tf}, {B, Hh - tf}, {B, Hh}, {-B, Hh},
+                    {-B, Hh - tf}, {-tw / 2, Hh - tf}, {-tw / 2, -Hh + tf}, {-B, -Hh + tf}})};
+  } else if (up.startsWith("BOX") || up.startsWith("RHS") || up.startsWith("SHS") || up.startsWith("ALU") || up.startsWith("TR")) {
+    if (!need(3)) return false;
+    double a = v[0], b = v[1], t = v[2];
+    bool steel = up.startsWith("BOX") || up.startsWith("RHS") || up.startsWith("SHS");
+    double ro = steel ? 1.5 * t : 0.6, ri = steel ? 0.5 * t : 0.3;
+    if (2 * t >= std::min(a, b)) {
+      if (err) *err = "ผนังหนาเกินขนาดหน้าตัด";
+      return false;
+    }
+    loops = {rectS(-a / 2, -b / 2, a, b, ro), rectS(-a / 2 + t, -b / 2 + t, a - 2 * t, b - 2 * t, ri)};
+  } else if (up.startsWith("MUL")) {
+    if (!need(3)) return false;
+    double a = v[0], b = v[1], t = v[2];
+    // two chambers and a screw port at the front, like curtain wall mullions
+    double yw = -b / 2 + b * 0.38;
+    loops = {rectS(-a / 2, -b / 2, a, b, 0.6), rectS(-a / 2 + t, -b / 2 + t, a - 2 * t, yw - t / 2 - (-b / 2 + t), 0.3),
+             rectS(-a / 2 + t, yw + t / 2, a - 2 * t, b / 2 - t - (yw + t / 2), 0.3)};
+  } else if (up.startsWith("U")) {
+    if (!need(4)) return false;
+    double h = v[0], b = v[1], tw = v[2], tf = v[3];
+    loops = {polyS({{-b / 2, -h / 2}, {b / 2, -h / 2}, {b / 2, -h / 2 + tf}, {-b / 2 + tw, -h / 2 + tf}, {-b / 2 + tw, h / 2 - tf},
+                    {b / 2, h / 2 - tf}, {b / 2, h / 2}, {-b / 2, h / 2}})};
+  } else if (up.startsWith("C")) {
+    if (!need(4)) return false;
+    double h = v[0], b = v[1], c = v[2], t = v[3];
+    loops = {polyS({{-b / 2, -h / 2}, {b / 2, -h / 2}, {b / 2, -h / 2 + c}, {b / 2 - t, -h / 2 + c}, {b / 2 - t, -h / 2 + t}, {-b / 2 + t, -h / 2 + t},
+                    {-b / 2 + t, h / 2 - t}, {b / 2 - t, h / 2 - t}, {b / 2 - t, h / 2 - c}, {b / 2, h / 2 - c}, {b / 2, h / 2}, {-b / 2, h / 2}})};
+  } else if (up.startsWith("L")) {
+    if (!need(3)) return false;
+    double a = v[0], b = v[1], t = v[2];
+    loops = {polyS({{-a / 2, -b / 2}, {a / 2, -b / 2}, {a / 2, -b / 2 + t}, {-a / 2 + t, -b / 2 + t}, {-a / 2 + t, b / 2}, {-a / 2, b / 2}})};
+  } else if (up.startsWith("T")) {
+    if (!need(4)) return false;
+    double h = v[0], b = v[1], tw = v[2], tf = v[3];
+    loops = {polyS({{-tw / 2, -h / 2}, {tw / 2, -h / 2}, {tw / 2, h / 2 - tf}, {b / 2, h / 2 - tf}, {b / 2, h / 2}, {-b / 2, h / 2},
+                    {-b / 2, h / 2 - tf}, {-tw / 2, h / 2 - tf}})};
+  } else if (up.startsWith("PIPE")) {
+    if (!need(2)) return false;
+    loops = {circleS(0, 0, v[0] / 2), circleS(0, 0, v[0] / 2 - v[1])};
+  } else if (up.startsWith("ROUND")) {
+    if (!need(1)) return false;
+    loops = {circleS(0, 0, v[0] / 2)};
+  } else if (up.startsWith("RECT") || up.startsWith("FLAT")) {
+    if (!need(2)) return false;
+    loops = {rectS(-v[0] / 2, -v[1] / 2, v[0], v[1])};
+  } else {
+    if (err) *err = "ไม่รู้จักหน้าตัด \"" + name + "\" ใช้แบบ H, BOX, C, U, L, T, PIPE, RECT, ROUND, FLAT, ALU, MUL, TR";
+    return false;
+  }
+  double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+  for (const SkShape& s : loops)
+    for (const QPointF& p : skPoints(s)) {
+      x0 = std::min(x0, p.x());
+      y0 = std::min(y0, p.y());
+      x1 = std::max(x1, p.x());
+      y1 = std::max(y1, p.y());
+    }
+  if (x1 <= x0 || y1 <= y0) {
+    if (err) *err = "หน้าตัดว่าง";
+    return false;
+  }
+  // user outlines: centre them on their bounding box
+  if (up.startsWith("USER:") || up == "LOOP") {
+    double cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    if (up != "LOOP")
+      for (SkShape& s : loops) s = moved(s, -cx, -cy);
+    if (up != "LOOP") {
+      x0 -= cx;
+      x1 -= cx;
+      y0 -= cy;
+      y1 -= cy;
+    }
+  }
+  box = QRectF(QPointF(x0, y0), QPointF(x1, y1));
+  return true;
+}
+
+TopoDS_Shape sectionFace(const QVector<SkShape>& loops, const Plane3& pl) {
+  int n = loops.size();
+  QVector<QVector<QPointF>> pts(n);
+  for (int i = 0; i < n; ++i) pts[i] = skPoints(loops[i]);
+  QVector<int> depth(n, 0);
+  QVector<double> area(n, 0);
+  for (int i = 0; i < n; ++i) {
+    const QVector<QPointF>& p = pts[i];
+    double a = 0;
+    for (int k = 0; k < p.size(); ++k) a += p[k].x() * p[(k + 1) % p.size()].y() - p[(k + 1) % p.size()].x() * p[k].y();
+    area[i] = std::abs(a) / 2;
+    if (p.isEmpty()) continue;
+    for (int j = 0; j < n; ++j)
+      if (j != i && !pts[j].isEmpty() && area[i] >= 0 && inside(pts[j], p[0])) ++depth[i];
+  }
+  QVector<TopoDS_Shape> faces;
+  for (int i = 0; i < n; ++i) {
+    if (depth[i] % 2 != 0) continue;
+    TopoDS_Wire ow = Model::skWire(pl, loops[i]);
+    if (ow.IsNull()) continue;
+    BRepBuilderAPI_MakeFace mf(gp_Pln(pl.ax3()), ow, Standard_True);
+    if (!mf.IsDone()) continue;
+    for (int j = 0; j < n; ++j) {
+      if (depth[j] != depth[i] + 1 || pts[j].isEmpty() || !inside(pts[i], pts[j][0])) continue;
+      TopoDS_Wire iw = Model::skWire(pl, loops[j]);
+      if (!iw.IsNull()) mf.Add(iw);
+    }
+    ShapeFix_Face fix(mf.Face());
+    fix.FixOrientation();
+    fix.Perform();
+    faces.push_back(fix.Face());
+  }
+  if (faces.size() == 1) return faces[0];
+  return compound(faces);
+}
+
+// ---------------------------------------------------------------- members
+static void memberFrame(const gp_Dir& d, double roll, gp_Dir& xs) {
+  if (std::abs(d.Z()) < 0.999) {
+    xs = gp_Dir(gp_Vec(0, 0, 1).Crossed(gp_Vec(d)));  // horizontal; the section's y then points up
+  } else {
+    xs = gp_Dir(1, 0, 0);
+  }
+  if (std::abs(roll) > 1e-12) xs.Rotate(gp_Ax1(gp_Pnt(0, 0, 0), d), roll);
+}
+
+static Parts member(const Feature& f, const Model& m) {
+  Parts out;
+  QVector<gp_Pnt> path = f.p3;
+  if (path.size() < 2) {
+    out.err = "ท่อนต้องมีอย่างน้อย 2 จุด";
+    return out;
+  }
+  QVector<SkShape> loops;
+  QRectF box;
+  if (!section(f.s("sec"), m, &f, loops, box, &out.err)) return out;
+  int anchor = int(f.p("anchor", 0));
+  double sx = -box.center().x() + f.p("ox"), sy = -box.center().y() + f.p("oy");
+  if (anchor == 1) sy = -box.bottom() + f.p("oy");       // top of the section on the line (beams)
+  else if (anchor == 2) sy = -box.top() + f.p("oy");     // bottom on the line
+  QVector<SkShape> sec;
+  for (const SkShape& s : loops) sec.push_back(moved(s, sx, sy));
+  QVector<SkShape> env{rectS(box.left() + sx, box.top() + sy, box.width(), box.height())};
+  double roll = f.p("roll") * M_PI / 180;
+  double ext = 3 * std::hypot(box.width(), box.height()) + 10;
+  double big = 20 * ext + 10000;
+  bool closed = f.p("closed") > 0.5 && path.size() >= 3;
+  int N = path.size(), segs = closed ? N : N - 1;
+  QVector<gp_Dir> dirs;
+  for (int i = 0; i < segs; ++i) {
+    gp_Vec v(path[i], path[(i + 1) % N]);
+    dirs.push_back(v.Magnitude() > 1e-9 ? gp_Dir(v) : gp_Dir(1, 0, 0));
+  }
+  QVector<TopoDS_Shape> parts, envs;
+  for (int i = 0; i < segs; ++i) {
+    gp_Pnt A = path[i], B = path[(i + 1) % N];
+    double L = A.Distance(B);
+    if (L < 1e-6) continue;
+    gp_Dir d = dirs[i];
+    bool hasPrev = closed || i > 0, hasNext = closed || i < segs - 1;
+    gp_Dir dp = dirs[(i - 1 + segs) % segs], dn = dirs[(i + 1) % segs];
+    double e0 = hasPrev ? ext : 0, e1 = hasNext ? ext : 0;
+    gp_Dir xs;
+    memberFrame(d, roll, xs);
+    Plane3 pl;
+    pl.o = A.Translated(gp_Vec(d) * -e0);
+    pl.n = d;
+    pl.x = xs;
+    for (int pass = 0; pass < 2; ++pass) {
+      TopoDS_Shape face = sectionFace(pass == 0 ? sec : env, pl);
+      if (face.IsNull()) {
+        out.err = "สร้างหน้าตัดไม่สำเร็จ";
+        return out;
+      }
+      TopoDS_Shape s = BRepPrimAPI_MakePrism(face, gp_Vec(d) * (L + e0 + e1)).Shape();
+      // mitre cuts where the path turns
+      if (hasPrev) {
+        gp_Vec bis = gp_Vec(dp) + gp_Vec(d);
+        if (bis.Magnitude() > 1e-6) s = halfCut(s, A, gp_Dir(-bis), big);
+      }
+      if (hasNext) {
+        gp_Vec bis = gp_Vec(d) + gp_Vec(dn);
+        if (bis.Magnitude() > 1e-6) s = halfCut(s, B, gp_Dir(bis), big);
+      }
+      (pass == 0 ? parts : envs).push_back(s);
+    }
+  }
+  out.a = parts.size() == 1 ? parts[0] : fuseAll(parts);
+  out.env = envs.size() == 1 ? envs[0] : compound(envs);
+  if (out.a.IsNull()) out.err = "สร้างท่อนไม่สำเร็จ";
+  return out;
+}
+
+// ---------------------------------------------------------------- plate + bolts
+static TopoDS_Shape hexPrism(const gp_Pnt& c, const gp_Dir& n, const gp_Dir& x, double acrossFlats, double h) {
+  Plane3 pl;
+  pl.o = c;
+  pl.n = n;
+  pl.x = x;
+  double R = acrossFlats / std::sqrt(3.0);
+  QVector<QPointF> p;
+  for (int k = 0; k < 6; ++k) p.push_back({R * std::cos(k * M_PI / 3), R * std::sin(k * M_PI / 3)});
+  TopoDS_Face f = polyFace(pl, p);
+  if (f.IsNull()) return TopoDS_Shape();
+  return BRepPrimAPI_MakePrism(f, gp_Vec(n) * h).Shape();
+}
+
+static Parts plate(const Feature& f) {
+  Parts out;
+  double w = f.p("w", 300), h = f.p("h", 300), t = f.p("t", 12), e = f.p("e", 50), bd = f.p("bd", 16), bl = f.p("bl", 300);
+  int nx = std::max(0, int(f.p("nx", 2))), ny = std::max(0, int(f.p("ny", 2)));
+  double rot = f.p("rot") * M_PI / 180;
+  gp_Dir n = f.pl.n, x = f.pl.x;
+  if (std::abs(rot) > 1e-12) x.Rotate(gp_Ax1(f.pl.o, n), rot);
+  gp_Dir y = n.Crossed(x);
+  gp_Pnt c0 = f.pl.o.Translated(gp_Vec(x) * (-w / 2) + gp_Vec(y) * (-h / 2));
+  TopoDS_Shape pl = block(c0, x, y, n, w, h, t);
+  if (pl.IsNull()) {
+    out.err = "ขนาดแผ่นเหล็กไม่ถูกต้อง";
+    return out;
+  }
+  QVector<gp_Pnt> holes;
+  for (int i = 0; i < nx; ++i)
+    for (int j = 0; j < ny; ++j) {
+      double px = nx == 1 ? 0 : -w / 2 + e + i * (w - 2 * e) / (nx - 1);
+      double py = ny == 1 ? 0 : -h / 2 + e + j * (h - 2 * e) / (ny - 1);
+      holes.push_back(f.pl.o.Translated(gp_Vec(x) * px + gp_Vec(y) * py));
+    }
+  QVector<TopoDS_Shape> bolts;
+  double hole = bd + 2;
+  for (const gp_Pnt& c : holes) {
+    TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(n) * -1), n), hole / 2, t + 2).Shape();
+    BRepAlgoAPI_Cut op(pl, cyl);
+    if (!op.HasErrors()) pl = op.Shape();
+    if (f.p("bolts", 1) < 0.5) continue;
+    double wt = std::max(3.0, 0.2 * bd), nh = 0.8 * bd, proj = 0.5 * bd;
+    TopoDS_Shape rod = BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(n) * -bl), n), bd / 2, bl + t + wt + nh + proj).Shape();
+    TopoDS_Shape washer = BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(n) * t), n), bd * 1.1, wt).Shape();
+    TopoDS_Shape nut = hexPrism(c.Translated(gp_Vec(n) * (t + wt)), n, x, 1.5 * bd, nh);
+    bolts << rod << washer << nut;
+  }
+  out.a = Model::unified(pl);
+  out.b = compound(bolts);
+  return out;
+}
+
+// ---------------------------------------------------------------- slab
+static TopoDS_Face outlineFace(const Feature& f, const Plane3& pl) {
+  if (!f.shapes.isEmpty()) {
+    TopoDS_Wire w = Model::skWire(pl, f.shapes[0]);
+    if (!w.IsNull()) return Model::planeFace(pl, w);
+  }
+  if (f.pts.size() >= 3) return polyFace(pl, f.pts);
+  return TopoDS_Face();
+}
+
+static TopoDS_Shape offsetFace(const TopoDS_Face& face, double d, const Plane3& pl) {
+  // d > 0 grows the outline, d < 0 shrinks it
+  double a0 = faceArea(face);
+  for (double s : {d, -d}) {
+    try {
+      BRepOffsetAPI_MakeOffset mk(face, GeomAbs_Intersection);
+      mk.Perform(s);
+      if (!mk.IsDone()) continue;
+      TopoDS_Shape w = mk.Shape();
+      TopExp_Explorer ex(w, TopAbs_WIRE);
+      if (!ex.More()) continue;
+      TopoDS_Face f2 = Model::planeFace(pl, TopoDS::Wire(ex.Current()));
+      if (f2.IsNull()) continue;
+      double a = faceArea(f2);
+      if ((d > 0 && a > a0) || (d < 0 && a < a0)) return f2;
+    } catch (...) {
+    }
+  }
+  return TopoDS_Shape();
+}
+
+static Parts slab(const Feature& f) {
+  Parts out;
+  double th = std::max(1.0, f.th);
+  Plane3 low = f.pl;
+  low.o = f.pl.o.Translated(gp_Vec(f.pl.n) * -th);
+  TopoDS_Face face = outlineFace(f, low);
+  if (face.IsNull()) {
+    out.err = "ขอบเขตพื้นไม่ถูกต้อง ต้องเป็นรูปปิด";
+    return out;
+  }
+  TopoDS_Shape s = BRepPrimAPI_MakePrism(face, gp_Vec(f.pl.n) * th).Shape();
+  double bw = f.p("bw"), bd = f.p("bd");
+  if (bw > 0 && bd > th) {
+    Plane3 bot = f.pl;
+    bot.o = f.pl.o.Translated(gp_Vec(f.pl.n) * -bd);
+    TopoDS_Face fb = outlineFace(f, bot);
+    TopoDS_Shape inner = offsetFace(fb, -bw, bot);
+    if (!fb.IsNull() && !inner.IsNull()) {
+      BRepAlgoAPI_Cut ring(fb, inner);
+      if (!ring.HasErrors()) {
+        TopoDS_Shape beam = BRepPrimAPI_MakePrism(ring.Shape(), gp_Vec(f.pl.n) * (bd - th)).Shape();
+        s = fuseAll({s, beam});
+      }
+    } else {
+      out.err = "ทำคานขอบไม่ได้ ลองลดความกว้างคาน";
+    }
+  }
+  out.a = s;
+  return out;
+}
+
+// ---------------------------------------------------------------- curtain wall
+static Parts curtain(const Feature& f, const Model& m) {
+  Parts out;
+  if (f.pts.size() < 2) {
+    out.err = "ผนังกระจกต้องมีอย่างน้อย 2 จุด";
+    return out;
+  }
+  const bool unit = f.p("sys") > 0.5;
+  const double H = std::max(300.0, f.h), sp = std::max(200.0, f.p("sp", 1500)), fh = std::max(500.0, f.p("fh", 3500));
+  const double gt = std::max(1.0, f.p("gt", 10)), side = f.p("side", 1) >= 0 ? 1 : -1;
+  const double gs = f.p("gs", unit ? 250 : 200), ug = std::max(2.0, f.p("ug", 12));
+  const bool brackets = f.p("br", 1) > 0.5, glass = f.p("glass", 1) > 0.5;
+  QVector<SkShape> lm, lt;
+  QRectF bm, bt;
+  QString e1, e2;
+  if (!section(f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), m, &f, lm, bm, &e1)) {
+    out.err = "เสา: " + e1;
+    return out;
+  }
+  if (!section(f.s("t", "TR 65x100x2.2"), m, &f, lt, bt, &e2)) {
+    out.err = "ทรานซัม: " + e2;
+    return out;
+  }
+  const double wM = bm.width(), dM = bm.height(), wT = bt.width();
+  QVector<SkShape> secM, secT;
+  for (const SkShape& s : lm) secM.push_back(moved(s, -bm.center().x(), -bm.top()));  // front face on the line
+  for (const SkShape& s : lt) secT.push_back(moved(s, -bt.center().x(), -bt.top()));
+  QVector<double> trs;
+  for (double z : nums(f.s("tr", "1200")))
+    if (z > wT && z < H - wT) trs.push_back(z);
+  std::sort(trs.begin(), trs.end());
+  QVector<double> levels;
+  for (double z = 0; z < H - 1; z += fh) levels.push_back(z);
+  const gp_Dir Z = f.pl.n;
+  auto P3 = [&](QPointF q, double z) { return f.pl.at(q.x(), q.y()).Translated(gp_Vec(Z) * z); };
+
+  QVector<TopoDS_Shape> frame, panes, brk;
+  // a hollow box tube between two heights, at a point along the facade
+  auto tube = [&](const gp_Pnt& base, const gp_Dir& dd, const gp_Dir& nn, double xc, double w, double d, double z0, double z1, double t) {
+    gp_Pnt c = base.Translated(gp_Vec(dd) * (xc - w / 2) + gp_Vec(Z) * z0);
+    TopoDS_Shape o = block(c, dd, nn, Z, w, d, z1 - z0);
+    TopoDS_Shape i = block(c.Translated(gp_Vec(dd) * t + gp_Vec(nn) * t + gp_Vec(Z) * -1), dd, nn, Z, w - 2 * t, d - 2 * t, z1 - z0 + 2);
+    if (o.IsNull()) return o;
+    if (i.IsNull()) return o;
+    BRepAlgoAPI_Cut op(o, i);
+    return op.HasErrors() ? o : op.Shape();
+  };
+  auto boxAt = [&](const gp_Pnt& base, const gp_Dir& dd, const gp_Dir& nn, double s0, double s1, double y0, double y1, double z0, double z1) {
+    return block(base.Translated(gp_Vec(dd) * s0 + gp_Vec(nn) * y0 + gp_Vec(Z) * z0), dd, nn, Z, s1 - s0, y1 - y0, z1 - z0);
+  };
+
+  for (int i = 0; i + 1 < f.pts.size(); ++i) {
+    QPointF a = f.pts[i], b = f.pts[i + 1];
+    gp_Pnt A = P3(a, 0), B = P3(b, 0);
+    double L = A.Distance(B);
+    if (L < 1) continue;
+    gp_Dir dd(gp_Vec(A, B));
+    gp_Dir nn(gp_Vec(Z).Crossed(gp_Vec(dd)) * side);  // towards the building
+    int nb = std::max(1, int(std::ceil(L / sp - 1e-9)));
+    double bay = L / nb;
+    gp_Dir xM = side > 0 ? dd : gp_Dir(-gp_Vec(dd));
+    gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
+    QVector<double> pos;
+    for (int k = 0; k <= nb; ++k) pos.push_back(k * bay);
+    // ---- mullions
+    for (int k = 0; k <= nb; ++k) {
+      if (k == 0 && i > 0) continue;  // the corner mullion was made with the previous side
+      gp_Pnt at = A.Translated(gp_Vec(dd) * pos[k]);
+      if (!unit) {
+        Plane3 pl;
+        pl.o = at;
+        pl.n = Z;
+        pl.x = xM;
+        TopoDS_Shape face = sectionFace(secM, pl);
+        if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * H).Shape());
+      } else {
+        // each unit has its own half mullion; the halves meet with a gap
+        double hw = (wM - ug) / 2, t = std::max(2.0, std::min(4.0, hw / 8));
+        for (int bnd = 0; bnd < levels.size(); ++bnd) {
+          double z0 = levels[bnd] + ug / 2, z1 = (bnd + 1 < levels.size() ? levels[bnd + 1] : H) - ug / 2;
+          if (k > 0) frame.push_back(tube(at, dd, nn, -(ug / 2 + hw / 2), hw, dM, z0, z1, t));
+          if (k < nb || (i + 2 < f.pts.size())) frame.push_back(tube(at, dd, nn, ug / 2 + hw / 2, hw, dM, z0, z1, t));
+        }
+      }
+      // ---- supports at each floor
+      if (brackets)
+        for (double zl : levels) {
+          if (!unit) {
+            double ta = 8;
+            for (int sd : {-1, 1}) {
+              double s0 = sd > 0 ? wM / 2 : -wM / 2 - ta, s1 = s0 + ta;
+              double h0 = sd > 0 ? wM / 2 : -wM / 2 - 100, h1 = h0 + 100;
+              brk.push_back(boxAt(at, dd, nn, s0, s1, dM * 0.35, gs + 150, zl, zl + 150));  // leg on the mullion side
+              brk.push_back(boxAt(at, dd, nn, h0, h1, gs, gs + 150, zl, zl + ta));          // leg on the slab
+            }
+            gp_Pnt bc = at.Translated(gp_Vec(dd) * (-wM / 2 - 25) + gp_Vec(nn) * ((dM * 0.35 + dM) / 2) + gp_Vec(Z) * (zl + 75));
+            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc, dd), 6, wM + 50).Shape());
+          }
+        }
+      if (brackets && unit) {
+        QVector<double> hang = levels.mid(1);
+        hang.push_back(H);
+        for (double zl : hang) {
+          // anchor on the slab edge (steel)
+          brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 10, gs + 160, zl, zl + 10));
+          brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 20, gs + 32, zl, zl + 70));
+          // hooks on each half mullion, hooked over the anchor (aluminium, part of the units)
+          double hw = (wM - ug) / 2;
+          for (int sd : {-1, 1}) {
+            if ((sd < 0 && k == 0) || (sd > 0 && k == nb && i + 2 >= f.pts.size())) continue;
+            double c = sd * (ug / 2 + hw / 2);
+            frame.push_back(boxAt(at, dd, nn, c - 30, c + 30, dM, dM + 10, zl - ug / 2 - 150, zl + 85));
+            frame.push_back(boxAt(at, dd, nn, c - 30, c + 30, dM, gs + 50, zl + 73, zl + 85));
+            frame.push_back(boxAt(at, dd, nn, c - 30, c + 30, gs + 38, gs + 50, zl + 40, zl + 85));
+          }
+        }
+      }
+    }
+    // ---- transoms and glass, bay by bay
+    for (int k = 0; k < nb; ++k) {
+      double s0 = pos[k], s1 = pos[k + 1];
+      QVector<QPair<double, double>> bands;  // glass bands between transom centres
+      auto transom = [&](double zc) {
+        Plane3 pl;
+        pl.o = A.Translated(gp_Vec(dd) * (s0 + wM / 2) + gp_Vec(Z) * zc);
+        pl.n = dd;
+        pl.x = xT;
+        TopoDS_Shape face = sectionFace(secT, pl);
+        if (!face.IsNull() && s1 - s0 - wM > 1) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(dd) * (s1 - s0 - wM)).Shape());
+      };
+      QVector<double> zs;
+      if (!unit) {
+        zs.push_back(wT / 2);
+        zs += trs;
+        zs.push_back(H - wT / 2);
+      } else {
+        for (int bnd = 0; bnd < levels.size(); ++bnd) {
+          double zb = levels[bnd], zt = bnd + 1 < levels.size() ? levels[bnd + 1] : H;
+          QVector<double> u{zb + ug / 2 + wT / 2};
+          for (double z : trs)
+            if (z > zb + wT && z < zt - wT) u.push_back(z);
+          u.push_back(zt - ug / 2 - wT / 2);
+          for (double z : u) transom(z);
+          for (int j = 0; j + 1 < u.size(); ++j) bands.push_back({u[j], u[j + 1]});
+        }
+      }
+      if (!unit) {
+        for (double z : zs) transom(z);
+        for (int j = 0; j + 1 < zs.size(); ++j) bands.push_back({zs[j], zs[j + 1]});
+      }
+      if (glass)
+        for (const auto& bd : bands) {
+          double g0 = unit ? s0 + ug / 2 + 6 : s0 + 10, g1 = unit ? s1 - ug / 2 - 6 : s1 - 10;
+          if (k == 0 && i == 0) g0 = s0 - (unit ? 0 : wM / 2 - 10);
+          if (k == nb - 1 && i + 2 == f.pts.size()) g1 = s1 + (unit ? 0 : wM / 2 - 10);
+          panes.push_back(boxAt(A, dd, nn, g0, g1, -(15 + gt), -15, bd.first + 10, bd.second - 10));
+        }
+    }
+  }
+  out.a = compound(frame);
+  out.b = compound(panes);
+  out.c = compound(brk);
+  if (out.a.IsNull()) out.err = "สร้างผนังกระจกไม่สำเร็จ";
+  return out;
+}
+
+// ---------------------------------------------------------------- folded panels
+QVector<Fold> parseFolds(const QString& spec) {
+  QVector<Fold> out;
+  for (QString part : spec.split(QRegularExpression("[,;/]+"), Qt::SkipEmptyParts)) {
+    part = part.trimmed();
+    if (part.isEmpty()) continue;
+    QStringList ab = part.split('@');
+    bool ok;
+    double len = ab[0].trimmed().toDouble(&ok);
+    if (!ok || len <= 0) continue;
+    double ang = 90;
+    if (ab.size() > 1) {
+      bool ok2;
+      double a = ab[1].trimmed().replace("°", "").toDouble(&ok2);
+      if (ok2) ang = a;
+    }
+    out.push_back({len, std::clamp(ang, -179.0, 179.0)});
+  }
+  return out;
+}
+
+namespace {
+struct PanelGeo {
+  double W, H, t, r, K, kf;
+  QVector<Fold> e[4];       // bottom, right, top, left
+  double sb[4] = {0, 0, 0, 0};  // set back of the first bend on each edge
+  double flat[4] = {0, 0, 0, 0};  // flat length of each flange
+  QVector<double> bendAt[4];      // bend centres, measured from the face edge (flat)
+};
+
+PanelGeo panelGeo(const Feature& f) {
+  PanelGeo g;
+  g.W = std::max(1.0, f.p("w", 600));
+  g.H = std::max(1.0, f.p("h", 1200));
+  g.t = std::max(0.1, f.p("t", 4));
+  g.r = std::max(0.0, f.p("r", f.s("kind") == "sheet" ? f.p("t", 1.5) : 0.5));
+  g.K = std::clamp(f.p("k", f.s("kind") == "sheet" ? 0.33 : 0.5), 0.0, 1.0);
+  g.kf = std::clamp(f.p("fold", 1), 0.0, 1.0);
+  static const char* keys[4] = {"e0", "e1", "e2", "e3"};
+  for (int i = 0; i < 4; ++i) {
+    g.e[i] = parseFolds(f.s(keys[i], "25"));
+    const QVector<Fold>& fl = g.e[i];
+    if (fl.isEmpty()) continue;
+    double over = f.p("bd", -1);  // user's own deduction per bend (mm)
+    QVector<double> sb, ba;
+    for (const Fold& k : fl) {
+      double th = std::abs(k.ang) * M_PI / 180;
+      double s = (g.r + g.t) * std::tan(th / 2);
+      double a = th * (g.r + g.K * g.t);
+      if (over >= 0) a = 2 * s - over * (th / (M_PI / 2));  // deduction given for 90°, scaled by angle
+      sb.push_back(s);
+      ba.push_back(std::max(0.0, a));
+    }
+    g.sb[i] = sb[0];
+    double acc = 0;
+    for (int j = 0; j < fl.size(); ++j) {
+      double straight = fl[j].len - sb[j] - (j + 1 < fl.size() ? sb[j + 1] : 0);
+      g.bendAt[i].push_back(acc + ba[j] / 2);
+      acc += ba[j] + std::max(0.0, straight);
+    }
+    g.flat[i] = acc;
+  }
+  return g;
+}
+}  // namespace
+
+Flat flatPattern(const Feature& f) {
+  PanelGeo g = panelGeo(f);
+  Flat out;
+  double x0 = g.sb[3], x1 = g.W - g.sb[1], y0 = g.sb[0], y1 = g.H - g.sb[2];
+  double B = g.flat[0], R = g.flat[1], T = g.flat[2], L = g.flat[3];
+  QVector<QPointF> p{{x0, y0 - B}, {x1, y0 - B}, {x1, y0}, {x1 + R, y0}, {x1 + R, y1}, {x1, y1},
+                     {x1, y1 + T}, {x0, y1 + T}, {x0, y1}, {x0 - L, y1}, {x0 - L, y0}, {x0, y0}};
+  for (const QPointF& q : p)
+    if (out.outline.isEmpty() || QLineF(out.outline.last(), q).length() > 1e-6) out.outline.push_back(q);
+  if (out.outline.size() > 1 && QLineF(out.outline.first(), out.outline.last()).length() < 1e-6) out.outline.pop_back();
+  for (double s : g.bendAt[0]) out.bends.push_back(QLineF(x0, y0 - s, x1, y0 - s));
+  for (double s : g.bendAt[1]) out.bends.push_back(QLineF(x1 + s, y0, x1 + s, y1));
+  for (double s : g.bendAt[2]) out.bends.push_back(QLineF(x0, y1 + s, x1, y1 + s));
+  for (double s : g.bendAt[3]) out.bends.push_back(QLineF(x0 - s, y0, x0 - s, y1));
+  out.box = QRectF(QPointF(x0 - L, y0 - B), QPointF(x1 + R, y1 + T));
+  double th = M_PI / 2;
+  out.bendDeduction = 2 * (g.r + g.t) * std::tan(th / 2) - th * (g.r + g.K * g.t);
+  if (f.p("bd", -1) >= 0) out.bendDeduction = f.p("bd", -1);
+  return out;
+}
+
+// cross-section of one flange, folded by g.kf, in (u: outwards, w: towards the back)
+static TopoDS_Shape flange(const PanelGeo& g, const QVector<Fold>& fl, const gp_Pnt& org, const gp_Dir& U, const gp_Dir& Wd,
+                           const gp_Dir& E, double span, double over) {
+  if (fl.isEmpty() || span <= 1e-6) return TopoDS_Shape();
+  // turtle on the front skin; the sheet lies on the N side
+  struct P2 {
+    double u, w;
+  };
+  auto rot = [](P2 v, double a) { return P2{v.u * std::cos(a) - v.w * std::sin(a), v.u * std::sin(a) + v.w * std::cos(a)}; };
+  P2 P{0, 0}, D{1, 0}, N{0, 1};
+  struct Piece {
+    bool arc;
+    P2 a, m, b;
+  };
+  QVector<Piece> front, back;
+  auto add = [&](P2 a, P2 b) { return P2{a.u + b.u, a.w + b.w}; };
+  auto mul = [&](P2 a, double s) { return P2{a.u * s, a.w * s}; };
+  for (int j = 0; j < fl.size(); ++j) {
+    double th = std::abs(fl[j].ang) * M_PI / 180, sgnA = fl[j].ang >= 0 ? 1 : -1;
+    double s = (g.r + g.t) * std::tan(th / 2);
+    double ba = th * (g.r + g.K * g.t);
+    if (over >= 0) ba = std::max(0.0, 2 * s - over * (th / (M_PI / 2)));
+    double al = th * g.kf;  // folded so far
+    if (al < 1e-4 || ba < 1e-9) {
+      P2 q = add(P, mul(D, ba));
+      if (ba > 1e-9) {
+        front.push_back({false, P, P, q});
+        back.push_back({false, add(P, mul(N, g.t)), P, add(q, mul(N, g.t))});
+      }
+      P = q;
+    } else {
+      double rho = ba / al, ri = std::max(0.0, rho - g.K * g.t);
+      // turning towards the back (N side): centre on the N side
+      double rf = sgnA > 0 ? ri + g.t : ri;  // radius of the front skin
+      P2 C = sgnA > 0 ? add(P, mul(N, rf)) : add(P, mul(N, -rf));
+      double turn = sgnA * al;
+      // rotation that turns D towards N is +a when N is D rotated +90°
+      double dir = (D.u * N.w - D.w * N.u) > 0 ? 1 : -1;
+      double a = turn * dir;
+      P2 vf{P.u - C.u, P.w - C.w};
+      P2 pb = add(P, mul(N, g.t));
+      P2 vb{pb.u - C.u, pb.w - C.w};
+      P2 fm = add(C, rot(vf, a / 2)), fe = add(C, rot(vf, a));
+      P2 bm = add(C, rot(vb, a / 2)), be = add(C, rot(vb, a));
+      if (ri > 1e-6 || sgnA < 0) back.push_back({true, pb, bm, be});
+      else back.push_back({false, pb, pb, be});
+      front.push_back({true, P, fm, fe});
+      if (sgnA < 0 && ri <= 1e-6) front.last() = {false, P, P, fe};
+      P = fe;
+      D = rot(D, a);
+      N = rot(N, a);
+    }
+    double straight = fl[j].len - s - (j + 1 < fl.size() ? (g.r + g.t) * std::tan(std::abs(fl[j + 1].ang) * M_PI / 360) : 0);
+    straight = std::max(0.0, straight);
+    if (straight > 1e-9) {
+      P2 q = add(P, mul(D, straight));
+      front.push_back({false, P, P, q});
+      back.push_back({false, add(P, mul(N, g.t)), P, add(q, mul(N, g.t))});
+      P = q;
+    }
+  }
+  auto to3 = [&](P2 p) { return org.Translated(gp_Vec(U) * p.u + gp_Vec(Wd) * p.w); };
+  BRepBuilderAPI_MakeWire mw;
+  auto edge = [&](const Piece& pc, bool reverse) {
+    gp_Pnt a = to3(reverse ? pc.b : pc.a), b = to3(reverse ? pc.a : pc.b);
+    if (a.Distance(b) < 1e-7) return;
+    if (pc.arc) {
+      try {
+        GC_MakeArcOfCircle mk(a, to3(pc.m), b);
+        if (mk.IsDone()) {
+          mw.Add(BRepBuilderAPI_MakeEdge(mk.Value()).Edge());
+          return;
+        }
+      } catch (...) {
+      }
+    }
+    mw.Add(BRepBuilderAPI_MakeEdge(a, b).Edge());
+  };
+  if (front.isEmpty()) return TopoDS_Shape();
+  for (const Piece& pc : front) edge(pc, false);
+  Piece cap{false, front.last().b, front.last().b, back.last().b};
+  edge(cap, false);
+  for (int i = back.size() - 1; i >= 0; --i) edge(back[i], true);
+  Piece cap0{false, back.first().a, back.first().a, front.first().a};
+  edge(cap0, false);
+  if (!mw.IsDone()) return TopoDS_Shape();
+  BRepBuilderAPI_MakeFace mf(mw.Wire(), Standard_True);
+  if (!mf.IsDone()) return TopoDS_Shape();
+  return BRepPrimAPI_MakePrism(mf.Face(), gp_Vec(E) * span).Shape();
+}
+
+static Parts panel(const Feature& f) {
+  Parts out;
+  PanelGeo g = panelGeo(f);
+  double x0 = g.sb[3], x1 = g.W - g.sb[1], y0 = g.sb[0], y1 = g.H - g.sb[2];
+  if (x1 - x0 < 1 || y1 - y0 < 1) {
+    out.err = "ปีกพับยาวเกินขนาดแผ่น";
+    return out;
+  }
+  const Plane3& pl = f.pl;
+  gp_Dir n = pl.n, X = pl.x, Y = pl.y();
+  gp_Dir back(-gp_Vec(n));
+  // the face: front skin on the plane, sheet behind it
+  TopoDS_Shape face = block(pl.at(x0, y0), X, Y, back, x1 - x0, y1 - y0, g.t);
+  QVector<TopoDS_Shape> parts{face};
+  double over = f.p("bd", -1);
+  parts << flange(g, g.e[0], pl.at(x0, y0), gp_Dir(-gp_Vec(Y)), back, X, x1 - x0, over)
+        << flange(g, g.e[1], pl.at(x1, y0), X, back, Y, y1 - y0, over)
+        << flange(g, g.e[2], pl.at(x0, y1), Y, back, X, x1 - x0, over)
+        << flange(g, g.e[3], pl.at(x0, y0), gp_Dir(-gp_Vec(X)), back, Y, y1 - y0, over);
+  out.a = fuseAll(parts);
+  if (out.a.IsNull()) out.err = "สร้างแผ่นพับไม่สำเร็จ";
+  return out;
+}
+
+bool writeFlatDxf(const QString& path, const QVector<QPair<QString, Flat>>& flats, bool acp, QString* err) {
+  QFile file(path);
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (err) *err = "เขียนไฟล์ไม่ได้: " + file.errorString();
+    return false;
+  }
+  QTextStream o(&file);
+  o.setRealNumberPrecision(6);
+  o.setRealNumberNotation(QTextStream::FixedNotation);
+  QString bendLayer = acp ? "GROOVE" : "BEND";
+  o << "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n";
+  o << "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n3\n";
+  for (auto [name, col] : QVector<QPair<QString, int>>{{"CUT", 7}, {bendLayer, 1}, {"TEXT", 3}})
+    o << "0\nLAYER\n2\n" << name << "\n70\n0\n62\n" << col << "\n6\n" << (name == bendLayer ? "DASHED" : "CONTINUOUS") << "\n";
+  o << "0\nENDTAB\n0\nENDSEC\n";
+  o << "0\nSECTION\n2\nENTITIES\n";
+  auto line = [&](const QString& layer, QPointF a, QPointF b) {
+    o << "0\nLINE\n8\n" << layer << "\n10\n" << a.x() << "\n20\n" << a.y() << "\n30\n0.0\n11\n" << b.x() << "\n21\n" << b.y() << "\n31\n0.0\n";
+  };
+  double xoff = 0;
+  for (const auto& [name, fl] : flats) {
+    QPointF sh(xoff - fl.box.left(), -fl.box.top());
+    for (int i = 0; i < fl.outline.size(); ++i) line("CUT", fl.outline[i] + sh, fl.outline[(i + 1) % fl.outline.size()] + sh);
+    for (const QLineF& b : fl.bends) line(bendLayer, b.p1() + sh, b.p2() + sh);
+    o << "0\nTEXT\n8\nTEXT\n10\n" << xoff << "\n20\n" << (fl.box.height() + 20) << "\n30\n0.0\n40\n" << 15.0 << "\n1\n"
+      << QString("%1  %2 x %3").arg(name).arg(fl.box.width(), 0, 'f', 1).arg(fl.box.height(), 0, 'f', 1) << "\n";
+    xoff += fl.box.width() + 100;
+  }
+  o << "0\nENDSEC\n0\nEOF\n";
+  return true;
+}
+
+TopoDS_Face outlineFaceOf(const Feature& f, const Plane3& pl) { return outlineFace(f, pl); }
+TopoDS_Shape offsetOf(const TopoDS_Face& face, double d, const Plane3& pl) { return offsetFace(face, d, pl); }
+TopoDS_Shape fuseShapes(const QVector<TopoDS_Shape>& v) { return fuseAll(v); }
+
+// ---------------------------------------------------------------- dispatch
+Parts make(const Feature& f, const Model& m) {
+  switch (f.type) {
+    case FT::Member: return member(f, m);
+    case FT::Plate: return plate(f);
+    case FT::Slab: return slab(f);
+    case FT::Curtain: return curtain(f, m);
+    case FT::Panel: return panel(f);
+    default: return Parts();
+  }
+}
+
+}  // namespace Build
+
+// ---------------------------------------------------------------- the steps in the model
+bool Model::applyBuild(Feature& f) {
+  switch (f.type) {
+    case FT::Member:
+    case FT::Plate:
+    case FT::Slab:
+    case FT::Curtain:
+    case FT::Panel: {
+      QByteArray key = genKey(f);
+      Gen g;
+      auto it = genCache.find(key);
+      if (it != genCache.end()) {
+        g = it.value();
+      } else {
+        Build::Parts p = Build::make(f, *this);
+        g.a = p.a;
+        g.b = p.b;
+        g.c = p.c;
+        g.env = p.env;
+        g.err = p.err;
+        genCache.insert(key, g);
+      }
+      f.err = g.err;
+      if (g.a.IsNull()) return true;
+      if (f.body) {
+        shape[f.body] = g.a;
+        bodyOwner[f.body] = f.id;
+        if (!g.env.IsNull()) envelope[f.body] = g.env;
+        else envelope.remove(f.body);
+      }
+      if (f.body2 && !g.b.IsNull()) {
+        shape[f.body2] = g.b;
+        bodyOwner[f.body2] = f.id;
+      }
+      if (f.body3 && !g.c.IsNull()) {
+        shape[f.body3] = g.c;
+        bodyOwner[f.body3] = f.id;
+      }
+      return true;
+    }
+    case FT::Weld: {
+      if (!shape.contains(f.body) || !shape.contains(f.src)) {
+        f.err = "ไม่พบชิ้นที่จะเชื่อม";
+        return true;
+      }
+      TopoDS_Shape cutter = envelope.contains(f.body) ? envelope[f.body] : shape[f.body];
+      BRepAlgoAPI_Cut op(shape[f.src], cutter);
+      if (op.HasErrors()) {
+        f.err = "ตัดชิ้นให้ชนกันไม่สำเร็จ";
+        return true;
+      }
+      // keep the biggest piece (the rest is the part that went into the other member)
+      TopoDS_Shape best;
+      double bv = -1;
+      for (TopExp_Explorer ex(op.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+        GProp_GProps gp;
+        BRepGProp::VolumeProperties(ex.Current(), gp);
+        if (std::abs(gp.Mass()) > bv) {
+          bv = std::abs(gp.Mass());
+          best = ex.Current();
+        }
+      }
+      if (best.IsNull()) {
+        f.err = "ชิ้นที่ตัดแล้วไม่เหลือเนื้อ";
+        return true;
+      }
+      shape[f.src] = best;
+      bodyOwner[f.src] = f.id;
+      if (envelope.contains(f.src)) {
+        BRepAlgoAPI_Cut e2(envelope[f.src], cutter);
+        if (!e2.HasErrors()) envelope[f.src] = e2.Shape();
+      }
+      return true;
+    }
+    case FT::Drop: {
+      if (!shape.contains(f.body)) {
+        f.err = "ไม่พบพื้นที่จะดรอป";
+        return true;
+      }
+      double d = f.p("d", 50), t = std::max(1.0, f.p("t", 100));
+      if (d <= 0) return true;
+      const gp_Dir n = f.pl.n;
+      auto faceAt = [&](double dz) {
+        Plane3 p = f.pl;
+        p.o = f.pl.o.Translated(gp_Vec(n) * dz);
+        return std::make_pair(Build::outlineFaceOf(f, p), p);
+      };
+      auto [fc, pc] = faceAt(-t);
+      if (fc.IsNull()) {
+        f.err = "ขอบเขตดรอปไม่ถูกต้อง";
+        return true;
+      }
+      TopoDS_Shape cutter = BRepPrimAPI_MakePrism(fc, gp_Vec(n) * (t + 1)).Shape();
+      auto [fl, pl2] = faceAt(-d - t);
+      TopoDS_Shape low = BRepPrimAPI_MakePrism(fl, gp_Vec(n) * t).Shape();
+      TopoDS_Shape grown = Build::offsetOf(fl, t, pl2);
+      TopoDS_Shape s = shape[f.body];
+      BRepAlgoAPI_Cut c1(s, cutter);
+      if (!c1.HasErrors()) s = c1.Shape();
+      QVector<TopoDS_Shape> add{s, low};
+      if (!grown.IsNull()) {
+        BRepAlgoAPI_Cut band(grown, fl);
+        if (!band.HasErrors()) add.push_back(BRepPrimAPI_MakePrism(band.Shape(), gp_Vec(n) * (d + t)).Shape());
+      }
+      shape[f.body] = Build::fuseShapes(add);
+      bodyOwner[f.body] = f.id;
+      return true;
+    }
+    case FT::Move: {
+      if (!shape.contains(f.body)) {
+        f.err = "ไม่พบชิ้นงาน";
+        return true;
+      }
+      shape[f.body] = shape[f.body].Moved(TopLoc_Location(f.trsf));
+      if (envelope.contains(f.body)) envelope[f.body] = envelope[f.body].Moved(TopLoc_Location(f.trsf));
+      bodyOwner[f.body] = f.id;
+      return true;
+    }
+    case FT::Copy: {
+      if (!shape.contains(f.src)) {
+        f.err = "ไม่พบชิ้นต้นแบบ";
+        return true;
+      }
+      shape[f.body] = shape[f.src].Moved(TopLoc_Location(f.trsf));
+      if (envelope.contains(f.src)) envelope[f.body] = envelope[f.src].Moved(TopLoc_Location(f.trsf));
+      bodyOwner[f.body] = f.id;
+      return true;
+    }
+    default:
+      return false;
+  }
+}

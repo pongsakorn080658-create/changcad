@@ -1,12 +1,16 @@
 // ChangCAD - parametric model: features, bodies, rebuild.
 #pragma once
 
+#include <QHash>
 #include <QJsonObject>
+#include <QStringList>
 #include <QMap>
 #include <QPointF>
 #include <QSet>
 #include <QString>
 #include <QVector>
+
+#include <memory>
 
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
@@ -15,6 +19,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Wire.hxx>
 
 // A working plane: origin, X direction and normal. Y = N x X.
 struct Plane3 {
@@ -45,7 +50,18 @@ struct SkShape {
 struct EdgeRef { gp_Pnt p; gp_Dir t; double len = 0; };
 struct FaceRef { gp_Pnt c; gp_Dir n; double area = 0; };
 
-enum class FT { Sketch, Extrude, Revolve, Fillet, Chamfer, Shell, Hole, Import, Gear, Brick, Wall };
+enum class FT {
+  Sketch, Extrude, Revolve, Fillet, Chamfer, Shell, Hole, Import, Gear, Brick, Wall,
+  Member,   // section swept along a path: steel, concrete beams and columns, aluminium profiles
+  Plate,    // steel plate with bolt holes, plus its bolts
+  Weld,     // trim one member to another and join them
+  Slab,     // floor slab with an optional edge beam
+  Drop,     // lower part of a slab
+  Curtain,  // curtain wall: mullions, transoms, glass, brackets or hooks
+  Panel,    // folded sheet: aluminium composite (ACP) or aluminium sheet, unfolds to a flat pattern
+  Move,     // move / rotate a part
+  Copy      // copy of a part
+};
 enum Mode { M_AUTO = 0, M_ADD = 1, M_CUT = 2, M_NEW = 3 };
 
 struct Feature {
@@ -81,6 +97,16 @@ struct Feature {
   QVector<QPointF> pts;             // wall path
   double h = 2800;                  // wall height
 
+  // newer tools keep their settings by name, so adding a setting needs no new field
+  QMap<QString, double> P;
+  QMap<QString, QString> S;
+  QVector<gp_Pnt> p3;               // member path (3D points)
+  int src = 0;                      // copy: the part copied · weld: the part trimmed and joined
+  int body2 = 0, body3 = 0;         // more parts made by the same step (bolts, glass, brackets)
+  gp_Trsf trsf;                     // move / copy
+  double p(const QString& k, double d = 0) const { return P.value(k, d); }
+  QString s(const QString& k, const QString& d = QString()) const { return S.value(k, d); }
+
   QString err;                      // set by rebuild
 };
 
@@ -89,6 +115,7 @@ struct Body {
   QString name;
   QString mat;
   bool visible = true;
+  QString layer;                    // object layer, e.g. "เสา", "อลูมิเนียม"
   gp_Trsf place;                    // where the part sits in the assembly (identity = where it was modelled)
 };
 
@@ -108,6 +135,27 @@ struct Joint {
   double ratio = -1;                // value = ratio x the followed joint's value
 };
 
+// A section drawn by the user (from a sketch or a DXF), for members and aluminium profiles.
+struct ProfileDef {
+  QString name;
+  QVector<SkShape> loops;           // outlines in section coordinates (outer outlines and holes)
+};
+
+// A CAD plan placed under the model as lines to work on.
+struct PlanData;
+struct PlanRef {
+  int id = 0;
+  QString name;
+  double unit = 1;                  // mm per drawing unit
+  double z = 0;                     // level (mm)
+  bool visible = true;
+  QStringList hidden;               // DXF layers switched off
+};
+struct PlanBlob {
+  QByteArray dxf;                   // the file as imported (kept so the work file is complete)
+  std::shared_ptr<PlanData> data;   // parsed lines, in mm (drawing coordinates)
+};
+
 class Model {
 public:
   QVector<Feature> feats;
@@ -116,6 +164,12 @@ public:
   int nextId = 1;
   QString ws = "mech";
   int stopAt = -1;                  // rollback marker: rebuild features [0, stopAt)
+  QVector<ProfileDef> profiles;
+  QVector<PlanRef> plans;
+  double planOx = 0, planOy = 0;    // drawing point that sits at the model origin
+  bool planOrigin = false;
+  QMap<int, std::shared_ptr<PlanBlob>> planStore;  // plan files, kept out of the undo history
+  QStringList hiddenLayers;         // object layers switched off
 
   // Results of rebuild()
   QMap<int, TopoDS_Shape> shape;              // body id -> solid
@@ -123,6 +177,7 @@ public:
   QMap<int, TopoDS_Shape> sketchEdges;        // sketch id -> edges
   QSet<int> usedSketch;                       // sketches consumed by a later feature
   QMap<int, int> bodyOwner;                   // body id -> feature id that last changed it
+  QMap<int, TopoDS_Shape> envelope;           // member body -> filled outline (for trimming others to it)
 
   int newId() { return nextId++; }
   Feature* feat(int id);
@@ -130,7 +185,14 @@ public:
   Body* body(int id);
   int indexOf(int fid) const;
   int addBody(const QString& name, const QString& mat);
-  void clear();
+  void clear();                                     // keeps planStore (undo); reset() empties everything
+  void reset() { clear(); planStore.clear(); }
+  PlanRef* plan(int id);
+  PlanData* planData(int id) const;
+  const ProfileDef* profile(const QString& name) const;
+  bool layerVisible(const QString& layer) const { return !hiddenLayers.contains(layer); }
+  bool bodyShown(const Body& b) const { return b.visible && layerVisible(b.layer); }
+  void deleteBody(int id);                          // remove a part and the steps that made it
 
   // assembly
   Joint* joint(int id);
@@ -146,7 +208,7 @@ public:
   TopoDS_Shape placedShape(int bodyId) const;
 
   void rebuild();
-  QJsonObject toJson() const;
+  QJsonObject toJson(bool withPlanFiles = true) const;
   bool fromJson(const QJsonObject& o, QString* err);
 
   // geometry helpers
@@ -161,12 +223,21 @@ public:
   static QVector<QPointF> gearProfile(int z, double m, double pa);
   static QString featureTitle(const Feature& f);
   static QString shapeToText(const TopoDS_Shape& s);
+  static TopoDS_Wire skWire(const Plane3& pl, const SkShape& s);
+  static TopoDS_Face planeFace(const Plane3& pl, const TopoDS_Wire& w);
+  static TopoDS_Shape unified(const TopoDS_Shape& s);
+  QByteArray genKey(const Feature& f) const;       // settings of a step, for the parts cache
   static TopoDS_Shape textToShape(const QString& s);
 
   QString lastError;
 
+  // cache of parts made by steps that do not depend on earlier steps (key: the step's settings)
+  struct Gen { TopoDS_Shape a, b, c, env; QString err; };
+  QHash<QByteArray, Gen> genCache;
+
 private:
   void apply(Feature& f);
+  bool applyBuild(Feature& f);    // Build.cpp: building, aluminium and sheet steps
   TopoDS_Shape tool(Feature& f);
   void combine(Feature& f, int mode, const TopoDS_Shape& t);
 };

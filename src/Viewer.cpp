@@ -2,6 +2,8 @@
 #include "Viewer.h"
 
 #include "Materials.h"
+#include "ViewerPrs.h"
+#include "Plan.h"
 
 #include <QApplication>
 #include <QDir>
@@ -60,141 +62,7 @@
 #include <Xw_Window.hxx>
 #endif
 
-static Quantity_Color rgb(QRgb c) {
-  return Quantity_Color(qRed(c) / 255.0, qGreen(c) / 255.0, qBlue(c) / 255.0, Quantity_TOC_sRGB);
-}
-static const QRgb BLUE = 0x2546f0, BLUE2 = 0x3d74ff, ORANGE = 0xff8c00, ADDC = 0x06a77d, CUTC = 0xe63946;
-
-static QString fmt(double v) {
-  QString s = QString::number(v, 'f', 2);
-  while (s.contains('.') && (s.endsWith('0') || s.endsWith('.'))) s.chop(1);
-  return s == "-0" ? "0" : s;
-}
-
-// ---------------------------------------------------------------- body presentation (materials + textures)
-class BodyPrs : public AIS_Shape {
-  DEFINE_STANDARD_RTTI_INLINE(BodyPrs, AIS_Shape)
-public:
-  explicit BodyPrs(const TopoDS_Shape& s) : AIS_Shape(s) {}
-  int bodyId = 0;
-  Handle(Image_PixMap) tex;
-  double texSize = 200;
-
-  void setMat(const Mat* m) {
-    Mat def;
-    def.color = QColor(0xb9bec4);
-    def.metal = 0.6;
-    def.rough = 0.4;
-    if (!m) m = &def;
-    Quantity_Color c(m->color.redF(), m->color.greenF(), m->color.blueF(), Quantity_TOC_sRGB);
-    Graphic3d_MaterialAspect ma(Graphic3d_NameOfMaterial_UserDefined);
-    ma.SetMaterialType(Graphic3d_MATERIAL_PHYSIC);
-    ma.SetDiffuseColor(c);
-    NCollection_Vec3<float> lin = c.Rgb();
-    ma.SetAmbientColor(Quantity_Color(lin.r() * 0.35, lin.g() * 0.35, lin.b() * 0.35, Quantity_TOC_RGB));
-    if (m->metal > 0.5) {
-      ma.SetSpecularColor(Quantity_Color(std::min(1.f, lin.r() * 0.9f + 0.1f), std::min(1.f, lin.g() * 0.9f + 0.1f),
-                                         std::min(1.f, lin.b() * 0.9f + 0.1f), Quantity_TOC_RGB));
-      ma.SetDiffuseColor(Quantity_Color(lin.r() * 0.6, lin.g() * 0.6, lin.b() * 0.6, Quantity_TOC_RGB));
-    } else {
-      double s = 0.5 * (1 - m->rough);
-      ma.SetSpecularColor(Quantity_Color(s, s, s, Quantity_TOC_RGB));
-    }
-    ma.SetShininess(float(std::clamp(1 - m->rough, 0.05, 0.95)));
-    Graphic3d_PBRMaterial pbr;
-    pbr.SetColor(Quantity_ColorRGBA(c, float(m->alpha)));
-    // viewport only: without a reflection map a pure metal shows almost no shading on flat faces,
-    // so soften it here (exports keep the real values)
-    pbr.SetMetallic(float(m->metal * 0.45));
-    pbr.SetRoughness(float(std::max(m->metal > 0.5 ? 0.32 : 0.04, m->rough)));
-    ma.SetPBRMaterial(pbr);
-    SetMaterial(ma);
-    if (m->alpha < 0.999) SetTransparency(1 - m->alpha);
-    tex.Nullify();
-    if (!m->tex.isEmpty()) {
-      tex = MatLib::get().pixmap(m->tex);
-      texSize = std::max(1.0, m->texSize);
-      if (!tex.IsNull()) {
-        Handle(Graphic3d_Texture2Dmanual) t = new Graphic3d_Texture2Dmanual(tex);
-        t->EnableModulate();
-        t->EnableRepeat();
-        t->GetParams()->SetFilter(Graphic3d_TOTF_TRILINEAR);
-        Handle(Graphic3d_AspectFillArea3d) asp = myDrawer->ShadingAspect()->Aspect();
-        asp->SetTextureSet(new Graphic3d_TextureSet(t));
-        asp->SetTextureMapOn();
-      }
-    }
-  }
-
-protected:
-  void Compute(const Handle(PrsMgr_PresentationManager)& pm, const Handle(Prs3d_Presentation)& prs,
-               const Standard_Integer mode) override {
-    if (mode != AIS_Shaded || tex.IsNull()) {
-      AIS_Shape::Compute(pm, prs, mode);
-      return;
-    }
-    StdPrs_ToolTriangulatedShape::Tessellate(myshape, myDrawer);
-    int nbNodes = 0, nbTris = 0;
-    for (TopExp_Explorer ex(myshape, TopAbs_FACE); ex.More(); ex.Next()) {
-      TopLoc_Location loc;
-      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(TopoDS::Face(ex.Current()), loc);
-      if (tri.IsNull()) continue;
-      nbNodes += tri->NbNodes();
-      nbTris += tri->NbTriangles();
-    }
-    if (nbTris == 0) {
-      AIS_Shape::Compute(pm, prs, mode);
-      return;
-    }
-    // world-space box projection gives textures a real size (e.g. bricks 300 mm per tile) on every face
-    Handle(Graphic3d_ArrayOfTriangles) arr =
-        new Graphic3d_ArrayOfTriangles(nbNodes, nbTris * 3, Graphic3d_ArrayFlags_VertexNormal | Graphic3d_ArrayFlags_VertexTexel);
-    for (TopExp_Explorer ex(myshape, TopAbs_FACE); ex.More(); ex.Next()) {
-      TopoDS_Face face = TopoDS::Face(ex.Current());
-      TopLoc_Location loc;
-      Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, loc);
-      if (tri.IsNull()) continue;
-      gp_Trsf T = loc.Transformation();
-      bool rev = face.Orientation() == TopAbs_REVERSED;
-      BRepGProp_Face gf(face);
-      gp_Dir fn = Model::faceNormal(face);
-      int base = arr->VertexNumber();
-      for (int i = 1; i <= tri->NbNodes(); ++i) {
-        gp_Pnt p = tri->Node(i).Transformed(T);
-        gp_Vec n(fn);
-        if (tri->HasUVNodes()) {
-          gp_Pnt pp;
-          gf.Normal(tri->UVNode(i).X(), tri->UVNode(i).Y(), pp, n);
-          if (n.Magnitude() < 1e-12) n = gp_Vec(fn);
-        }
-        double ax = std::abs(n.X()), ay = std::abs(n.Y()), az = std::abs(n.Z());
-        double u, v;
-        if (az >= ax && az >= ay) { u = p.X(); v = p.Y(); }
-        else if (ax >= ay) { u = p.Y(); v = p.Z(); }
-        else { u = p.X(); v = p.Z(); }
-        arr->AddVertex(p, gp_Dir(n), gp_Pnt2d(u / texSize, v / texSize));
-      }
-      for (int t = 1; t <= tri->NbTriangles(); ++t) {
-        int a, b, c;
-        tri->Triangle(t).Get(a, b, c);
-        if (rev) std::swap(b, c);
-        arr->AddEdges(base + a, base + b, base + c);
-      }
-    }
-    Handle(Graphic3d_Group) g = prs->NewGroup();
-    g->SetClosed(true);
-    g->SetGroupPrimitivesAspect(myDrawer->ShadingAspect()->Aspect());
-    g->AddPrimitiveArray(arr);
-    if (myDrawer->FaceBoundaryDraw()) {
-      Handle(Graphic3d_ArrayOfSegments) segs = StdPrs_ShadedShape::FillFaceBoundaries(myshape);
-      if (!segs.IsNull()) {
-        Handle(Graphic3d_Group) g2 = prs->NewGroup();
-        g2->SetGroupPrimitivesAspect(myDrawer->FaceBoundaryAspect()->Aspect());
-        g2->AddPrimitiveArray(segs);
-      }
-    }
-  }
-};
+void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts);  // ViewerTools.cpp
 
 // ---------------------------------------------------------------- input mapping
 static Aspect_VKeyMouse qtButtons(Qt::MouseButtons b) {
@@ -231,6 +99,7 @@ Viewer::Viewer(QWidget* parent) : QWidget(parent) {
   g.Bind(Aspect_VKeyMouse_RightButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Pan);
   g.Bind(Aspect_VKeyMouse_RightButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
   g.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_RotateOrbit);
+  initToolSettings(tp, ts);
 }
 
 Viewer::~Viewer() {
@@ -323,6 +192,7 @@ void Viewer::initOcc() {
   if (!sf.IsNull()) {
     fm->RegisterFont(sf, Standard_True);
     cube->SetFont(sf->FontName());
+    uiFontName() = sf->FontName().ToCString();
   }
   cube->SetViewAnimation(ViewAnimation());
   cube->SetFixedAnimationLoop(false);
@@ -331,15 +201,53 @@ void Viewer::initOcc() {
                                                             Graphic3d_Vec2i(int(88 * devicePixelRatioF()), int(88 * devicePixelRatioF()))));
   ctx->Display(cube, Standard_False);
 
-  setGrid(gridStep, gridExtent, snapStep);
+  buildGrid();
   view->MustBeResized();
   needFull = true;
 }
 
 void Viewer::setGrid(double step, double extent, double snap) {
-  gridStep = step;
-  gridExtent = extent;
+  wsStep = step;
+  wsExtent = extent;
   snapStep = snap;
+  fitGrid(true);
+}
+
+// The grid follows the work: it grows to cover the plan and the parts, with a coarser step
+// when it has to cover a lot (a 10 mm grid over a whole building would be a grey blur).
+void Viewer::fitGrid(bool force) {
+  double reach = 0;
+  if (model) {
+    for (const PlanRef& r : model->plans) {
+      PlanData* d = r.visible ? model->planData(r.id) : nullptr;
+      if (!d || d->bounds.isEmpty()) continue;
+      reach = std::max({reach, std::abs(d->bounds.left() - model->planOx), std::abs(d->bounds.right() - model->planOx),
+                        std::abs(d->bounds.top() - model->planOy), std::abs(d->bounds.bottom() - model->planOy)});
+    }
+    for (const Body& b : model->bodies) {
+      if (!model->bodyShown(b) || !model->shape.contains(b.id) || model->shape[b.id].IsNull()) continue;
+      Bnd_Box bb;
+      BRepBndLib::Add(model->shape[b.id], bb, Standard_True);
+      if (bb.IsVoid()) continue;
+      double x0, y0, z0, x1, y1, z1;
+      bb.Get(x0, y0, z0, x1, y1, z1);
+      reach = std::max({reach, std::abs(x0), std::abs(x1), std::abs(y0), std::abs(y1)});
+    }
+  }
+  double st = wsStep, ext = wsExtent;
+  if (reach * 1.15 > ext) {
+    ext = reach * 1.15;
+    while (ext / st > 160) st *= 10;
+    ext = std::ceil(ext / (st * 5)) * st * 5;
+  }
+  if (!force && st == gridStep && ext <= gridExtent) return;
+  gridStep = st;
+  gridExtent = ext;
+  buildGrid();
+}
+
+void Viewer::buildGrid() {
+  double step = gridStep, extent = gridExtent;
   if (ctx.IsNull()) return;
   for (auto& o : gridObjs) ctx->Remove(o, false);
   gridObjs.clear();
@@ -429,9 +337,16 @@ void Viewer::refresh() {
   for (auto& a : sketchAis) ctx->Remove(a, false);
   sketchAis.clear();
   regionOf.clear();
+  snapCache.clear();
+  clearSnap();
+  if (!ghost.IsNull()) ctx->Remove(ghost, false);
+  ghost.Nullify();
+  ghostBody = 0;
+  showPlans();
+  fitGrid(false);
 
   for (const Body& b : model->bodies) {
-    if (!b.visible || !model->shape.contains(b.id)) continue;
+    if (!model->bodyShown(b) || !model->shape.contains(b.id)) continue;
     const TopoDS_Shape& s = model->shape[b.id];
     if (s.IsNull()) continue;
     Handle(BodyPrs) p = new BodyPrs(s);
@@ -508,6 +423,20 @@ void Viewer::applyModes() {
     case Tool::Mate:
     case Tool::JRevolve:
     case Tool::JSlide: faces = edges = true; break;
+    case Tool::Copy:
+    case Tool::Column:
+    case Tool::Beam:
+    case Tool::SteelCol:
+    case Tool::SteelBeam:
+    case Tool::Weld:
+    case Tool::Slab:
+    case Tool::Drop:
+    case Tool::Curtain:
+    case Tool::Glass: whole = true; break;
+    case Tool::Plate:
+    case Tool::AluProfile:
+    case Tool::Panel:
+    case Tool::Sheet: faces = true; break;
   }
   for (auto& a : bodyAis) {
     ctx->Deactivate(a);
@@ -536,6 +465,22 @@ void Viewer::setSelectedBody(int id) {
 
 void Viewer::fitAll() {
   if (view.IsNull()) return;
+  if (bodyAis.isEmpty() && sketchAis.isEmpty() && !planAis.isEmpty()) {
+    // only a plan: show the main part of the drawing (stray far-away objects left out)
+    Bnd_Box b;
+    for (const PlanRef& r : model->plans) {
+      PlanData* d = r.visible ? model->planData(r.id) : nullptr;
+      if (!d || d->bounds.isEmpty()) continue;
+      b.Update(d->bounds.left() - model->planOx, d->bounds.top() - model->planOy, r.z, d->bounds.right() - model->planOx,
+               d->bounds.bottom() - model->planOy, r.z + 1);
+    }
+    if (!b.IsVoid()) {
+      view->FitAll(b, 0.05, Standard_False);
+      view->ZFitAll();
+      redraw();
+      return;
+    }
+  }
   if (bodyAis.isEmpty() && sketchAis.isEmpty()) {
     double e = gridStep * 8;
     Bnd_Box b;
@@ -763,6 +708,10 @@ SkShape Viewer::currentShape() const {
 void Viewer::setTool(Tool t) {
   cancel();
   cur = t;
+  if (!asmMode && (t == Tool::Move || t == Tool::Copy)) {
+    dragBody = selBody;
+    mvStage = selBody ? 1 : 0;
+  }
   if (asmMode) {
     if (t == Tool::Move && selBody && bodyAis.contains(selBody)) attachManip(selBody);
     else if (t != Tool::Move) detachManip();
@@ -775,7 +724,9 @@ void Viewer::setTool(Tool t) {
 
 QString Viewer::toolHint() const {
   switch (cur) {
-    case Tool::Select: return "คลิกชิ้นงานเพื่อเลือก · ลากที่ว่างหรือเมาส์ขวาเพื่อหมุนมุมมอง · ปุ่มกลางเลื่อน · ล้อเมาส์ซูม";
+    case Tool::Select:
+      if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · ลากที่ว่างหรือเมาส์ขวาเพื่อหมุนมุมมอง · ปุ่มกลางเลื่อน · ล้อเมาส์ซูม";
+      return "คลิกชิ้นงานเพื่อเลือก · ลากชิ้นงานด้วยเมาส์ซ้าย = ย้าย (กด Ctrl ค้าง = คัดลอก, ลูกศรล็อคแกน) · Delete ลบ · ลากที่ว่างหมุนมุมมอง";
     case Tool::Rect: return "คลิกบนพื้นหรือบนหน้าชิ้นงานเป็นมุมแรก แล้วคลิกมุมตรงข้าม · พิมพ์ 80,60 แล้ว Enter ได้ขนาดเป๊ะ";
     case Tool::Circle: return "คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์เส้นผ่านศูนย์กลาง แล้ว Enter";
     case Tool::Poly: return QString("คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์ 20,6 = รัศมี 20 หกเหลี่ยม (ตอนนี้ %1 เหลี่ยม)").arg(vPolyN);
@@ -791,12 +742,15 @@ QString Viewer::toolHint() const {
     case Tool::Wall: return QString("คลิกจุดต่อกันเป็นแนวผนัง กด Enter หรือดับเบิลคลิกเพื่อจบ · หนา %1 สูง %2 มม.").arg(fmt(vWallTh), fmt(vWallH));
     case Tool::Paint: return "เลือกวัสดุจากแผงขวา แล้วคลิกชิ้นงานที่จะใส่";
     case Tool::Measure: return "คลิก 2 จุดบนชิ้นงานหรือพื้นเพื่อวัดระยะ";
-    case Tool::Move: return "คลิกชิ้นงาน แล้วลากลูกศรเพื่อเลื่อน หรือลากวงแหวนเพื่อหมุน · ชิ้นที่ยึดติดอยู่จะไปด้วย";
+    case Tool::Move:
+      if (!asmMode) return toolHintBuild();
+      return "คลิกชิ้นงาน แล้วลากลูกศรเพื่อเลื่อน หรือลากวงแหวนเพื่อหมุน · ชิ้นที่ยึดติดอยู่จะไปด้วย";
     case Tool::Mate: return "คลิกหน้าของชิ้นที่จะย้าย แล้วคลิกหน้าของชิ้นที่จะไปประกบ · หน้าเรียบคู่หน้าเรียบ = แปะชิด · หน้ากลมคู่หน้ากลม = สวมแกนเดียวกัน";
     case Tool::JRevolve: return "คลิกหน้ากลม ขอบวงกลม หรือหน้าเรียบของชิ้นงาน เพื่อให้ชิ้นนั้นหมุนรอบแกนนั้น · คลิกขอบตรงได้แกนแบบบานพับ";
     case Tool::JSlide: return "คลิกหน้าเรียบ (เลื่อนตั้งฉากกับหน้า) หรือขอบตรง / หน้ากลม (เลื่อนตามแนว) ของชิ้นที่จะเลื่อน";
     case Tool::JFix: return "คลิกชิ้นที่จะยึด แล้วคลิกชิ้นที่ให้มันติดไปด้วย (เช่น เฟืองติดเพลา)";
     case Tool::Couple: return "คลิกชิ้นที่ขับ แล้วคลิกชิ้นที่หมุนตาม (ต้องมีข้อต่อทั้งคู่) · เฟืองคิดอัตราทดจากจำนวนฟันให้ · เฟืองกับเฟืองสะพาน = แร็คแอนด์พิเนียน";
+    default: return toolHintBuild();
   }
   return QString();
 }
@@ -804,11 +758,22 @@ QString Viewer::toolHint() const {
 void Viewer::sayHint() {
   static const char* names[] = {"เลือก", "สี่เหลี่ยม", "วงกลม", "หลายเหลี่ยม", "เส้น", "ดึง / ดัน", "กลึง", "ลบมุมมน",
                                 "ลบเหลี่ยม", "เปลือกบาง", "รูเจาะ", "เฟือง", "ตัวต่อ", "ผนัง", "ใส่วัสดุ", "วัดระยะ",
-                                "ย้าย / หมุน", "ประกบ", "ข้อต่อหมุน", "ข้อต่อเลื่อน", "ยึดติด", "ขบกัน"};
+                                "ย้าย / หมุน", "ประกบ", "ข้อต่อหมุน", "ข้อต่อเลื่อน", "ยึดติด", "ขบกัน",
+                                "คัดลอก", "เสา", "คาน", "เสาเหล็ก", "คานเหล็ก", "แผ่นเหล็ก + น็อต", "ตัดชนเชื่อม", "พื้น",
+                                "ดรอปพื้น", "โปรไฟล์อลูมิเนียม", "ผนังกระจก (Curtain wall)", "กระจก", "แผ่นคอมโพสิต", "แผ่นชีทอลูมิเนียม"};
+  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Sheet) + 1, "a name for every tool");
   emit hint(QString::fromUtf8(names[int(cur)]), toolHint());
 }
 
 void Viewer::cancel() {
+  if (dragOn || mvStage == 2 || !ghost.IsNull()) endMovePreview();
+  dragArmed = dragOn = false;
+  if (mvStage == 2) mvStage = 1;
+  bpath.clear();
+  weldFirst = 0;
+  dropBody = 0;
+  lockAxis = shiftAxis = -1;
+  clearSnap();
   stage = 0;
   asmFirst = 0;
   asmFirstShape.Nullify();
@@ -855,6 +820,15 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     redraw(false);
     return;
   }
+  if (buildTool()) {
+    if (!buildPress(h, pos)) {
+      // empty space: orbit like the right button
+      leftOrbit = true;
+      UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_RightButton, fl, false);
+    }
+    redraw(false);
+    return;
+  }
 
   auto pickPlane = [&](Plane3& pl, int& host, gp_Pnt& p) -> bool {
     host = 0;
@@ -882,7 +856,19 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   switch (cur) {
     case Tool::Select:
       if (h.k == Hit::Body || h.k == Hit::Face || h.k == Hit::Edge) {
-        emit bodyPicked(h.body);
+        const int b = h.body;
+        gp_Pnt hp = h.p;
+        bool hasP = h.hasP;
+        emit bodyPicked(b);
+        // ready to drag the part: grab it by the nearest corner / middle / centre, else where it was clicked
+        dragArmed = true;
+        dragOn = false;
+        dragBody = b;
+        SnapPt s = snapAt(pos, nullptr, nullptr);
+        if (s.k != SnapPt::None && s.k != SnapPt::Grid && s.body == b) dragBase = s.p;
+        else if (hasP) dragBase = hp;
+        else dragBase = bodySnap(b).box.IsVoid() ? gp_Pnt() : gp_Pnt((bodySnap(b).box.CornerMin().XYZ() + bodySnap(b).box.CornerMax().XYZ()) / 2);
+        mvLast = dragBase;
       } else {
         leftOrbit = true;
         UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_RightButton, fl, false);
@@ -1080,6 +1066,8 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       }
       break;
     }
+    default:
+      break;
   }
   redraw(false);
 }
@@ -1108,6 +1096,21 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   }
   if (asmMode) {
     hitTest(pos);
+    redraw(false);
+    return;
+  }
+  if (dragArmed && (e->buttons() & Qt::LeftButton)) {
+    if (!dragOn && (pos - pressPos).manhattanLength() < 6) return;
+    if (!dragOn) {
+      dragOn = true;
+      setCursor(Qt::SizeAllCursor);
+    }
+    buildMove(pos, e->modifiers());
+    redraw(false);
+    return;
+  }
+  if (buildTool()) {
+    buildMove(pos, e->modifiers());
     redraw(false);
     return;
   }
@@ -1206,6 +1209,19 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
     redraw();
     return;
   }
+  if (dragArmed) {
+    bool was = dragOn;
+    dragArmed = dragOn = false;
+    setCursor(cur == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
+    clearSnap();
+    if (was) {
+      gp_Trsf t;
+      t.SetTranslation(gp_Vec(dragBase, mvLast));
+      commitMove(dragBody, t, e->modifiers() & Qt::ControlModifier);
+    }
+    redraw();
+    return;
+  }
   if (cur == Tool::Push && pushActive && pushDragging) {
     pushDragging = false;
     if ((pos - pressPos).manhattanLength() > 3 && std::abs(pushD) > 1e-9) {
@@ -1228,6 +1244,10 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
 
 void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
   if (e->button() != Qt::LeftButton) return;
+  if (pathTool() && !bpath.isEmpty()) {
+    finishBuild(cur == Tool::Slab || cur == Tool::Drop);
+    return;
+  }
   if (stage == 1 && cur == Tool::Wall && path.size() >= 2) finishPath(false);
   else if (stage == 1 && cur == Tool::Line && path.size() >= 3) finishPath(true);
 }
@@ -1307,6 +1327,7 @@ static QVector<double> numbers(const QString& t) {
 bool Viewer::typed(const QString& text) {
   QVector<double> n = numbers(text);
   if (n.isEmpty()) return false;
+  if (buildTool() && typedBuild(n, text)) return true;
   switch (cur) {
     case Tool::Rect:
       if (stage == 1) {
@@ -1413,6 +1434,10 @@ bool Viewer::typed(const QString& text) {
 }
 
 void Viewer::enter() {
+  if (buildTool()) {
+    if (pathTool() && !bpath.isEmpty()) finishBuild(cur == Tool::Slab || cur == Tool::Drop);
+    return;
+  }
   switch (cur) {
     case Tool::Line:
       if (stage == 1 && path.size() >= 3) finishPath(true);

@@ -8,14 +8,19 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
+#include <QElapsedTimer>
 
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <QFileInfo>
+#include <Bnd_Box.hxx>
+#include <BRepBndLib.hxx>
 
+#include "Build.h"
 #include "FileIO.h"
+#include "Plan.h"
 #include "MainWindow.h"
 #include "Materials.h"
 
@@ -72,7 +77,15 @@ QTabBar::tab { padding: 9px 18px; background: transparent; border: 0; font-weigh
 QTabBar::tab:selected { color: #16181d; border-bottom: 2px solid #2546f0; }
 QSplitter::handle { background: #e2e0db; }
 QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { border: 1px solid #d9d6cf; border-radius: 8px; padding: 4px 8px; background: #ffffff; min-height: 26px; }
-QComboBox::drop-down { border: 0; width: 18px; }
+QComboBox::drop-down { border: 0; width: 22px; }
+QComboBox::down-arrow { image: url(:/icons/chev-down.svg); width: 10px; height: 10px; }
+QAbstractSpinBox { padding-right: 22px; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 22px; border: 0; background: transparent; }
+QAbstractSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 8px; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 8px; }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: #edf1ff; }
+QAbstractSpinBox::up-arrow { image: url(:/icons/chev-up.svg); width: 10px; height: 10px; }
+QAbstractSpinBox::down-arrow { image: url(:/icons/chev-down.svg); width: 10px; height: 10px; }
 QPushButton { border: 1px solid #d9d6cf; border-radius: 10px; padding: 7px 12px; background: #ffffff; }
 QPushButton:hover { border-color: #2546f0; }
 QPushButton#primary { background: #2546f0; color: #ffffff; border: 0; font-weight: 600; }
@@ -302,6 +315,237 @@ static int selftest(const QString& outDir) {
   FileIO::DxfResult dr;
   bool dxfOk = FileIO::importDxf(dxf, dr, &err);
   check(dxfOk && dr.loops.size() == 2 && std::abs(dr.w - 100) < 1e-6, QString("dxf loops %1 size %2").arg(dr.loops.size()).arg(dr.w));
+
+  // ---- plans: layers, blocks, text, snapping, closed outlines
+  {
+    QFile pf(":/sample-plan.dxf");
+    pf.open(QIODevice::ReadOnly);
+    QByteArray raw = pf.readAll();
+    PlanData pd;
+    bool ok = Plan::parse(raw, Plan::fileUnit(raw), pd, &err);
+    check(ok, "plan parse " + err);
+    int li = pd.layerIndex("S-COLUMN"), gi = pd.layerIndex("A-GRID");
+    check(li >= 0 && gi >= 0 && pd.layers.size() >= 7, QString("plan layers %1").arg(pd.layers.size()));
+    check(gi >= 0 && pd.layers[gi].ltype == 3 && pd.layers[gi].color == QColor(255, 0, 0), "grid layer red centre line");
+    check(gi >= 0 && pd.layers[gi].texts.size() == 4, QString("grid bubble letters from block attributes %1").arg(gi >= 0 ? pd.layers[gi].texts.size() : -1));
+    bool thai = false;
+    for (const PlanLayer& L : pd.layers)
+      for (const PlanText& t : L.texts) if (t.s.contains("แปลนพื้นชั้น")) thai = true;
+    check(thai, "Thai MTEXT decoded");
+    check(pd.bounds.width() < 30000, QString("paper space ignored, bounds %1").arg(pd.bounds.width()));
+    PlanSnap sn = pd.snap(QPointF(5030, 25), 100, {});
+    check(sn.k == PlanSnap::Int || sn.k == PlanSnap::End, QString("snap near grid crossing kind %1 at %2,%3").arg(sn.k).arg(sn.p.x()).arg(sn.p.y()));
+    PlanSnap s2 = pd.snap(QPointF(5160, 3), 30, {});
+    check(s2.k != PlanSnap::None && std::abs(s2.p.x() - 5150) < 1e-6, QString("snap to column corner/edge %1").arg(s2.p.x()));
+    QVector<Seg> loop;
+    check(pd.loopAt(QPointF(5010, 6020), {}, loop) && std::abs(Plan::loopArea(loop) - 90000) < 1, "click inside a column outline (polyline)");
+    loop.clear();
+    check(pd.loopAt(QPointF(10020, -30), {}, loop) && std::abs(Plan::loopArea(loop) - 90000) < 1,
+          QString("click inside a column drawn with 4 lines (area %1)").arg(loop.isEmpty() ? 0 : Plan::loopArea(loop)));
+  }
+  // ---- building, aluminium and sheet steps
+  {
+    Model b;
+    auto vol = [&](int body) {
+      if (!b.shape.contains(body)) return -1.0;
+      GProp_GProps gp;
+      BRepGProp::VolumeProperties(b.shape[body], gp);
+      return std::abs(gp.Mass());
+    };
+    auto solids = [&](int body) {
+      int n = 0;
+      if (b.shape.contains(body))
+        for (TopExp_Explorer ex(b.shape[body], TopAbs_SOLID); ex.More(); ex.Next()) ++n;
+      return n;
+    };
+    auto add = [&](Feature f) {
+      f.id = b.newId();
+      b.feats.push_back(f);
+      return b.feats.last().id;
+    };
+    Feature beam;
+    beam.type = FT::Member;
+    beam.S["sec"] = "H 200x100x5.5x8";
+    beam.S["kind"] = "steel";
+    beam.p3 = {gp_Pnt(0, 0, 3000), gp_Pnt(1000, 0, 3000)};
+    beam.P["anchor"] = 1;
+    beam.body = b.addBody("beam", "steel");
+    add(beam);
+    Feature frame;
+    frame.type = FT::Member;
+    frame.S["sec"] = "RECT 100x100";
+    frame.p3 = {gp_Pnt(0, 2000, 0), gp_Pnt(1000, 2000, 0), gp_Pnt(1000, 3000, 0)};
+    frame.body = b.addBody("frame", "steel");
+    add(frame);
+    Feature col;
+    col.type = FT::Member;
+    col.S["sec"] = "H 200x200x8x12";
+    col.p3 = {gp_Pnt(1000, 0, 0), gp_Pnt(1000, 0, 3500)};
+    col.body = b.addBody("column", "steel");
+    add(col);
+    Feature pl;
+    pl.type = FT::Plate;
+    pl.pl.o = gp_Pnt(5000, 0, 0);
+    pl.P["w"] = 300;
+    pl.P["h"] = 300;
+    pl.P["t"] = 12;
+    pl.P["bd"] = 16;
+    pl.body = b.addBody("plate", "steel");
+    pl.body2 = b.addBody("bolts", "steel");
+    add(pl);
+    Feature sl;
+    sl.type = FT::Slab;
+    sl.pl.o = gp_Pnt(0, 10000, 3000);
+    sl.th = 150;
+    sl.pts = {{0, 0}, {4000, 0}, {4000, 3000}, {0, 3000}};
+    sl.body = b.addBody("slab", "concrete");
+    add(sl);
+    Feature dr;
+    dr.type = FT::Drop;
+    dr.pl = sl.pl;
+    dr.pts = {{1000, 1000}, {2000, 1000}, {2000, 2000}, {1000, 2000}};
+    dr.P["d"] = 50;
+    dr.P["t"] = 150;
+    dr.body = sl.body;
+    add(dr);
+    Feature sl2 = sl;
+    sl2.pl.o = gp_Pnt(0, 20000, 3000);
+    sl2.P["bw"] = 200;
+    sl2.P["bd"] = 500;
+    sl2.body = b.addBody("slab+beam", "concrete");
+    add(sl2);
+    Feature cw;
+    cw.type = FT::Curtain;
+    cw.pl.o = gp_Pnt(0, -5000, 0);
+    cw.pts = {{0, 0}, {3000, 0}};
+    cw.h = 3500;
+    cw.P["sp"] = 1500;
+    cw.body = b.addBody("cw frame", "alu_white");
+    cw.body2 = b.addBody("cw glass", "glass_clear");
+    cw.body3 = b.addBody("cw brackets", "steel");
+    add(cw);
+    Feature cu = cw;
+    cu.pl.o = gp_Pnt(0, -9000, 0);
+    cu.P["sys"] = 1;
+    cu.h = 7000;
+    cu.body = b.addBody("unit frame", "alu_white");
+    cu.body2 = b.addBody("unit glass", "glass_clear");
+    cu.body3 = b.addBody("unit anchors", "steel");
+    add(cu);
+    Feature pn;
+    pn.type = FT::Panel;
+    pn.pl.o = gp_Pnt(-3000, 0, 0);
+    pn.P["w"] = 600;
+    pn.P["h"] = 1200;
+    pn.P["t"] = 4;
+    pn.S["kind"] = "acp";
+    pn.S["e0"] = pn.S["e1"] = pn.S["e2"] = pn.S["e3"] = "25, 15";
+    pn.body = b.addBody("acp", "acp_silver");
+    add(pn);
+    Feature pf = pn;
+    pf.pl.o = gp_Pnt(-6000, 0, 0);
+    pf.P["fold"] = 0;
+    pf.body = b.addBody("acp flat", "acp_silver");
+    add(pf);
+    Feature mv;
+    mv.type = FT::Move;
+    mv.body = beam.body;
+    mv.trsf.SetTranslation(gp_Vec(0, 500, 0));
+    add(mv);
+    Feature cp;
+    cp.type = FT::Copy;
+    cp.src = col.body;
+    cp.trsf.SetTranslation(gp_Vec(5000, 0, 0));
+    cp.body = b.addBody("column 2", "steel");
+    add(cp);
+    Feature bm2;
+    bm2.type = FT::Member;
+    bm2.S["sec"] = "H 200x100x5.5x8";
+    bm2.p3 = {gp_Pnt(0, 0, 2000), gp_Pnt(1500, 0, 2000)};  // runs into the column
+    bm2.P["anchor"] = 1;
+    bm2.body = b.addBody("beam into column", "steel");
+    add(bm2);
+    double before = 0;
+    {
+      Model tmp = b;
+      tmp.rebuild();
+      if (tmp.shape.contains(bm2.body)) {
+        GProp_GProps gp;
+        BRepGProp::VolumeProperties(tmp.shape[bm2.body], gp);
+        before = std::abs(gp.Mass());
+      }
+    }
+    Feature wd;
+    wd.type = FT::Weld;
+    wd.body = col.body;
+    wd.src = bm2.body;
+    add(wd);
+    b.rebuild();
+    for (const Feature& f : b.feats) check(f.err.isEmpty(), QString("build step %1 %2").arg(Model::featureTitle(f), f.err));
+    double hArea = 2 * 100 * 8 + (200 - 16) * 5.5;
+    check(std::abs(vol(beam.body) - hArea * 1000) < 1, QString("H beam volume %1 ~ %2").arg(vol(beam.body)).arg(hArea * 1000));
+    check(std::abs(vol(frame.body) - 1e4 * 2000) < 10, QString("mitred frame volume %1 ~ 2e7").arg(vol(frame.body)));
+    double plateV = 300 * 300 * 12 - 4 * M_PI * 81 * 12;
+    check(std::abs(vol(pl.body) - plateV) < 5, QString("plate with 4 holes %1 ~ %2").arg(vol(pl.body)).arg(plateV));
+    check(solids(pl.body2) == 12, QString("4 bolts with washers and nuts (%1 solids)").arg(solids(pl.body2)));
+    double slabV = 4000.0 * 3000 * 150 + (1300.0 * 1300 - 1e6) * 50;  // the step walls around the drop
+    check(std::abs(vol(sl.body) - slabV) < slabV * 1e-4, QString("slab with drop %1 ~ %2").arg(vol(sl.body)).arg(slabV));
+    double beamV = 4000.0 * 3000 * 150 + (12e6 - 3600.0 * 2600) * 350;
+    check(std::abs(vol(sl2.body) - beamV) < beamV * 1e-4, QString("slab with edge beam %1 ~ %2").arg(vol(sl2.body)).arg(beamV));
+    check(solids(cw.body) == 3 + 6, QString("stick curtain wall: 3 mullions + 6 transoms (%1)").arg(solids(cw.body)));
+    check(solids(cw.body2) == 4, QString("stick curtain wall: 4 glass panes (%1)").arg(solids(cw.body2)));
+    check(solids(cw.body3) == 15, QString("stick curtain wall: 2 angles + bolt per mullion (%1)").arg(solids(cw.body3)));
+    check(solids(cu.body2) == 6, QString("unitized: 6 glass panes (%1)").arg(solids(cu.body2)));
+    check(solids(cu.body3) == 3 * 2 * 2, QString("unitized: anchors at 2 levels (%1)").arg(solids(cu.body3)));
+    check(solids(cu.body) > 20, QString("unitized: split mullions, transoms and hooks (%1)").arg(solids(cu.body)));
+    Build::Flat fl = Build::flatPattern(pn);
+    double fa = 0;
+    for (int i = 0; i < fl.outline.size(); ++i) {
+      const QPointF& u = fl.outline[i];
+      const QPointF& v = fl.outline[(i + 1) % fl.outline.size()];
+      fa += u.x() * v.y() - v.x() * u.y();
+    }
+    fa = std::abs(fa) / 2;
+    check(fl.bends.size() == 8 && fl.outline.size() == 12, QString("flat pattern: 12 corners, 8 bend lines (%1, %2)").arg(fl.outline.size()).arg(fl.bends.size()));
+    check(std::abs(vol(pn.body) - fa * 4) < fa * 4 * 2e-3, QString("folded panel volume %1 = flat area x t %2").arg(vol(pn.body)).arg(fa * 4));
+    check(std::abs(vol(pf.body) - fa * 4) < fa * 4 * 1e-6, QString("unfolded panel volume %1 = %2").arg(vol(pf.body)).arg(fa * 4));
+    {
+      Bnd_Box bb;
+      BRepBndLib::Add(b.shape[pn.body], bb);
+      double x0, y0, z0, x1, y1, z1;
+      bb.Get(x0, y0, z0, x1, y1, z1);
+      check(std::abs(x1 - x0 - 600) < 0.5 && std::abs(y1 - y0 - 1200) < 0.5 && std::abs(z1 - z0 - 25) < 0.5,
+            QString("folded panel outside size %1 x %2 x %3").arg(x1 - x0).arg(y1 - y0).arg(z1 - z0));
+    }
+    check(Build::writeFlatDxf(outDir + "/selftest-flat.dxf", {{"P1", fl}}, true, &err), "flat pattern DXF " + err);
+    {
+      Bnd_Box bb;
+      BRepBndLib::Add(b.shape[beam.body], bb);
+      double x0, y0, z0, x1, y1, z1;
+      bb.Get(x0, y0, z0, x1, y1, z1);
+      check(std::abs(y0 + y1 - 1000) < 1 && std::abs(z1 - 3000) < 1e-3, QString("moved beam, top of steel at level (y %1, top %2)").arg((y0 + y1) / 2).arg(z1));
+    }
+    check(std::abs(vol(cp.body) - vol(col.body)) < 1e-3 && vol(cp.body) > 0, "copy has the same volume");
+    check(before > 0 && vol(bm2.body) < before - 1000, QString("weld trims the beam to the column (%1 -> %2)").arg(before).arg(vol(bm2.body)));
+    // the parts cache gives the same result the second time, fast
+    QElapsedTimer tm;
+    tm.start();
+    b.rebuild();
+    check(std::abs(vol(beam.body) - hArea * 1000) < 1, QString("rebuild from cache %1 ms").arg(tm.elapsed()));
+    // save and load
+    QByteArray js = QJsonDocument(b.toJson()).toJson();
+    Model b2;
+    check(b2.fromJson(QJsonDocument::fromJson(js).object(), &err), "load building model");
+    b2.rebuild();
+    GProp_GProps g1, g2;
+    BRepGProp::VolumeProperties(b.shape[cu.body], g1);
+    BRepGProp::VolumeProperties(b2.shape[cu.body], g2);
+    check(b2.shape.contains(cu.body) && std::abs(g1.Mass() - g2.Mass()) < 1e-3, "curtain wall round trip");
+    // deleting a part that was copied keeps the copy
+    b2.deleteBody(col.body);
+    b2.rebuild();
+    check(b2.shape.contains(cp.body) && !b2.shape.contains(col.body), "delete original, copy stays");
+  }
   out << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   log << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   return fails ? 1 : 0;

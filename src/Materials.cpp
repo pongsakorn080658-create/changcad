@@ -160,6 +160,8 @@ void MatLib::init() {
   add("brass", "ทองเหลือง", METAL, 0xc9a24a, 1, 0.25);
   add("copper", "ทองแดง", METAL, 0xc77d52, 1, 0.25);
   add("chrome", "โครเมียม", METAL, 0xe6e8ea, 1, 0.06);
+  add("steel_primer", "เหล็กทาสีกันสนิม", METAL, 0x9a3b2e, 0.2, 0.6);
+  add("steel_galv", "เหล็กชุบกัลวาไนซ์", METAL, 0xa9aeb2, 0.9, 0.45);
   const char* ALU = "อลูมิเนียม";
   add("alu_raw", "อลูมิเนียมดิบ", ALU, 0xb9bec4, 1, 0.35);
   add("alu_white", "อลูมิเนียมสีอบขาว", ALU, 0xf1f1ee, 0, 0.35);
@@ -167,6 +169,12 @@ void MatLib::init() {
   add("alu_bronze", "อลูมิเนียมสีชา", ALU, 0x6b5440, 0.6, 0.4);
   add("alu_silver", "อลูมิเนียมอโนไดซ์เงิน", ALU, 0xc7cacd, 0.8, 0.3);
   add("alu_wood", "อลูมิเนียมลายไม้", ALU, 0xffffff, 0.15, 0.5, 1, genTexture("altwood"), 400);
+  const char* ACP = "แผ่นคอมโพสิต";
+  add("acp_silver", "คอมโพสิตสีเงิน", ACP, 0xc3c6c9, 0.7, 0.3);
+  add("acp_white", "คอมโพสิตสีขาว", ACP, 0xf3f3f0, 0.05, 0.3);
+  add("acp_black", "คอมโพสิตสีดำ", ACP, 0x2a2c30, 0.3, 0.35);
+  add("acp_champagne", "คอมโพสิตสีแชมเปญ", ACP, 0xc9b48a, 0.6, 0.32);
+  add("acp_grey", "คอมโพสิตสีเทาเข้ม", ACP, 0x5b5f66, 0.5, 0.35);
   const char* PLASTIC = "พลาสติกและยาง";
   add("abs_white", "พลาสติกขาว", PLASTIC, 0xf4f4f2, 0, 0.45);
   add("abs_black", "พลาสติกดำ", PLASTIC, 0x26282c, 0, 0.45);

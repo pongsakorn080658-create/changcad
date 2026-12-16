@@ -2,6 +2,7 @@
 #include "Model.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLineF>
 #include <QtMath>
 
@@ -171,6 +172,10 @@ static TopoDS_Wire shapeWire(const Plane3& pl, const SkShape& s) {
   }
   return TopoDS_Wire();
 }
+
+TopoDS_Wire Model::skWire(const Plane3& pl, const SkShape& s) { return shapeWire(pl, s); }
+TopoDS_Face Model::planeFace(const Plane3& pl, const TopoDS_Wire& w) { return makeFace(pl, w); }
+TopoDS_Shape Model::unified(const TopoDS_Shape& s) { return unify(s); }
 
 // Spur gear outline with true involute flanks (one smooth B-spline per flank).
 static TopoDS_Face gearFace(const Plane3& pl, int z, double m, double pa) {
@@ -417,6 +422,19 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Gear: return QString("เฟือง %1 ฟัน m%2").arg(f.z).arg(num(f.m));
     case FT::Brick: return QString("ตัวต่อ %1×%2").arg(f.nx).arg(f.ny);
     case FT::Wall: return QString("ผนัง หนา %1 สูง %2").arg(num(f.th), num(f.h));
+    case FT::Member: {
+      QString k = f.s("kind");
+      QString what = k == "column" ? "เสา" : k == "beam" ? "คาน" : k == "steel" ? "เหล็ก" : k == "alu" ? "อลูมิเนียม" : "ท่อน";
+      return QString("%1 %2").arg(what, f.s("sec"));
+    }
+    case FT::Plate: return QString("แผ่นเหล็ก %1×%2×%3").arg(num(f.p("w", 300)), num(f.p("h", 300)), num(f.p("t", 12)));
+    case FT::Weld: return "เชื่อมต่อชิ้น";
+    case FT::Slab: return QString("พื้น หนา %1").arg(num(f.th));
+    case FT::Drop: return QString("ดรอปพื้น %1").arg(num(f.p("d", 50)));
+    case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
+    case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
+    case FT::Move: return "ย้าย";
+    case FT::Copy: return "คัดลอก";
   }
   return f.name;
 }
@@ -446,10 +464,52 @@ int Model::addBody(const QString& name, const QString& mat) {
   bodies.push_back(b);
   return b.id;
 }
+PlanRef* Model::plan(int id) {
+  for (PlanRef& p : plans) if (p.id == id) return &p;
+  return nullptr;
+}
+PlanData* Model::planData(int id) const {
+  auto it = planStore.find(id);
+  return it == planStore.end() || !it.value() ? nullptr : it.value()->data.get();
+}
+const ProfileDef* Model::profile(const QString& name) const {
+  for (const ProfileDef& p : profiles) if (p.name == name) return &p;
+  return nullptr;
+}
+
+void Model::deleteBody(int id) {
+  // copies of this part keep their shape: turn them into plain imported parts first
+  for (Feature& f : feats) {
+    if (f.type == FT::Copy && f.src == id && shape.contains(f.body)) {
+      f.type = FT::Import;
+      f.data = shapeToText(shape[f.body]);
+      f.mode = M_NEW;
+      f.src = 0;
+    }
+    if (f.type == FT::Weld && f.src == id) f.src = 0;
+    if (f.body2 == id) f.body2 = 0;  // e.g. delete the glass of a curtain wall: the frame stays
+    if (f.body3 == id) f.body3 = 0;
+  }
+  for (int i = feats.size() - 1; i >= 0; --i) {
+    const Feature& f = feats[i];
+    bool mine = f.body == id && f.type != FT::Sketch;
+    if (f.type == FT::Weld && f.src == 0) mine = true;
+    if (mine) feats.remove(i);
+  }
+  for (int i = joints.size() - 1; i >= 0; --i)
+    if (joints[i].body == id || joints[i].base == id) joints.remove(i);
+}
+
 void Model::clear() {
   feats.clear();
   bodies.clear();
   joints.clear();
+  profiles.clear();
+  plans.clear();
+  planOx = planOy = 0;
+  planOrigin = false;
+  hiddenLayers.clear();
+  envelope.clear();
   nextId = 1;
   stopAt = -1;
   shape.clear();
@@ -566,6 +626,8 @@ void Model::rebuild() {
   sketchEdges.clear();
   usedSketch.clear();
   bodyOwner.clear();
+  envelope.clear();
+  if (genCache.size() > 4000) genCache.clear();
   int n = stopAt < 0 ? feats.size() : std::min<int>(stopAt, feats.size());
   for (int i = 0; i < feats.size(); ++i) feats[i].err.clear();
   for (int i = 0; i < n; ++i) {
@@ -584,7 +646,8 @@ void Model::rebuild() {
   // drop bodies that no longer exist in the history
   for (int i = bodies.size() - 1; i >= 0; --i) {
     bool used = false;
-    for (const Feature& f : feats) if (f.body == bodies[i].id) used = true;
+    for (const Feature& f : feats)
+      if (f.body == bodies[i].id || (f.body2 && f.body2 == bodies[i].id) || (f.body3 && f.body3 == bodies[i].id)) used = true;
     if (!used) bodies.remove(i);
   }
 }
@@ -752,6 +815,7 @@ void Model::combine(Feature& f, int mode, const TopoDS_Shape& t) {
 }
 
 void Model::apply(Feature& f) {
+  if (applyBuild(f)) return;
   switch (f.type) {
     case FT::Sketch:
       sketchEdges[f.id] = sketchShape(f);
@@ -817,6 +881,8 @@ void Model::apply(Feature& f) {
       bodyOwner[f.body] = f.id;
       return;
     }
+    default:
+      return;
   }
 }
 
@@ -834,6 +900,15 @@ static const char* ftName(FT t) {
     case FT::Gear: return "gear";
     case FT::Brick: return "brick";
     case FT::Wall: return "wall";
+    case FT::Member: return "member";
+    case FT::Plate: return "plate";
+    case FT::Weld: return "weld";
+    case FT::Slab: return "slab";
+    case FT::Drop: return "drop";
+    case FT::Curtain: return "curtain";
+    case FT::Panel: return "panel";
+    case FT::Move: return "move";
+    case FT::Copy: return "copy";
   }
   return "sketch";
 }
@@ -841,7 +916,10 @@ static bool ftFrom(const QString& s, FT& t) {
   static const QMap<QString, FT> m{{"sketch", FT::Sketch}, {"extrude", FT::Extrude}, {"revolve", FT::Revolve},
                                    {"fillet", FT::Fillet}, {"chamfer", FT::Chamfer}, {"shell", FT::Shell},
                                    {"hole", FT::Hole},     {"import", FT::Import},   {"gear", FT::Gear},
-                                   {"brick", FT::Brick},   {"wall", FT::Wall}};
+                                   {"brick", FT::Brick},   {"wall", FT::Wall},      {"member", FT::Member},
+                                   {"plate", FT::Plate},   {"weld", FT::Weld},      {"slab", FT::Slab},
+                                   {"drop", FT::Drop},     {"curtain", FT::Curtain}, {"panel", FT::Panel},
+                                   {"move", FT::Move},     {"copy", FT::Copy}};
   if (!m.contains(s)) return false;
   t = m[s];
   return true;
@@ -862,7 +940,86 @@ static QVector<QPointF> ptsF(const QJsonValue& v) {
   return p;
 }
 
-QJsonObject Model::toJson() const {
+static QJsonArray shapesJ(const QVector<SkShape>& shapes) {
+  QJsonArray sh;
+  for (const SkShape& s : shapes) {
+    QJsonObject k;
+    k["t"] = s.t;
+    k["v"] = arr({s.v[0], s.v[1], s.v[2], s.v[3], s.v[4], s.v[5]});
+    if (!s.segs.isEmpty()) {
+      QJsonArray sg;
+      for (const Seg& g : s.segs) sg.append(QJsonArray{QString(QChar(g.t)), g.a[0], g.a[1], g.a[2], g.a[3], g.a[4]});
+      k["segs"] = sg;
+    }
+    sh.append(k);
+  }
+  return sh;
+}
+static QVector<SkShape> shapesF(const QJsonValue& v) {
+  QVector<SkShape> out;
+  for (const QJsonValue& s : v.toArray()) {
+    QJsonObject k = s.toObject();
+    SkShape sh;
+    sh.t = k["t"].toString();
+    QJsonArray vv = k["v"].toArray();
+    for (int i = 0; i < 6 && i < vv.size(); ++i) sh.v[i] = vv[i].toDouble();
+    for (const QJsonValue& g : k["segs"].toArray()) {
+      QJsonArray a = g.toArray();
+      Seg sg;
+      sg.t = a[0].toString() == "A" ? 'A' : 'L';
+      for (int i = 0; i < 5; ++i) sg.a[i] = a[i + 1].toDouble();
+      sh.segs.push_back(sg);
+    }
+    out.push_back(sh);
+  }
+  return out;
+}
+static QJsonArray trsfJ(const gp_Trsf& t) {
+  QJsonArray m;
+  for (int r = 1; r <= 3; ++r)
+    for (int c = 1; c <= 4; ++c) m.append(t.Value(r, c));
+  return m;
+}
+static gp_Trsf trsfF(const QJsonValue& v) {
+  gp_Trsf t;
+  QJsonArray m = v.toArray();
+  if (m.size() != 12) return t;
+  double a[12];
+  for (int i = 0; i < 12; ++i) a[i] = m[i].toDouble();
+  try {
+    t.SetValues(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+  } catch (...) {
+    t = gp_Trsf();
+  }
+  return t;
+}
+
+QByteArray Model::genKey(const Feature& f) const {
+  QJsonObject j;
+  j["t"] = ftName(f.type);
+  j["pl"] = arr({f.pl.o.X(), f.pl.o.Y(), f.pl.o.Z(), f.pl.x.X(), f.pl.x.Y(), f.pl.x.Z(), f.pl.n.X(), f.pl.n.Y(), f.pl.n.Z()});
+  j["pts"] = ptsJ(f.pts);
+  j["sh"] = shapesJ(f.shapes);
+  QJsonArray a;
+  for (const gp_Pnt& q : f.p3) a.append(arr({q.X(), q.Y(), q.Z()}));
+  j["p3"] = a;
+  QJsonObject pj, sj;
+  for (auto it = f.P.begin(); it != f.P.end(); ++it) pj[it.key()] = it.value();
+  for (auto it = f.S.begin(); it != f.S.end(); ++it) {
+    sj[it.key()] = it.value();
+    // a section drawn by the user: its outline is part of the settings
+    if (it.value().startsWith("USER:"))
+      if (const ProfileDef* pd = profile(it.value().mid(5))) j["prof_" + it.key()] = shapesJ(pd->loops);
+  }
+  j["P"] = pj;
+  j["S"] = sj;
+  j["th"] = f.th;
+  j["h"] = f.h;
+  j["b"] = (f.body ? 1 : 0) + (f.body2 ? 2 : 0) + (f.body3 ? 4 : 0);
+  return QJsonDocument(j).toJson(QJsonDocument::Compact);
+}
+
+QJsonObject Model::toJson(bool withPlanFiles) const {
   QJsonObject o;
   o["app"] = "ChangCAD";
   o["version"] = 1;
@@ -877,15 +1034,30 @@ QJsonObject Model::toJson() const {
     j["name"] = b.name;
     j["mat"] = b.mat;
     j["visible"] = b.visible;
-    if (b.place.Form() != gp_Identity) {
-      QJsonArray m;
-      for (int r = 1; r <= 3; ++r)
-        for (int c = 1; c <= 4; ++c) m.append(b.place.Value(r, c));
-      j["place"] = m;
-    }
+    if (!b.layer.isEmpty()) j["layer"] = b.layer;
+    if (b.place.Form() != gp_Identity) j["place"] = trsfJ(b.place);
     bs.append(j);
   }
   o["bodies"] = bs;
+  if (!hiddenLayers.isEmpty()) o["hiddenLayers"] = QJsonArray::fromStringList(hiddenLayers);
+  if (!profiles.isEmpty()) {
+    QJsonArray ps;
+    for (const ProfileDef& p : profiles) ps.append(QJsonObject{{"name", p.name}, {"loops", shapesJ(p.loops)}});
+    o["profiles"] = ps;
+  }
+  if (!plans.isEmpty()) {
+    QJsonArray ps;
+    for (const PlanRef& p : plans) {
+      QJsonObject j{{"id", p.id}, {"name", p.name}, {"unit", p.unit}, {"z", p.z}, {"visible", p.visible},
+                    {"hidden", QJsonArray::fromStringList(p.hidden)}};
+      auto it = planStore.find(p.id);
+      if (withPlanFiles && it != planStore.end() && it.value())
+        j["dxf"] = QString::fromLatin1(qCompress(it.value()->dxf, 9).toBase64());
+      ps.append(j);
+    }
+    o["plans"] = ps;
+    o["planOrigin"] = arr({planOx, planOy});
+  }
   QJsonArray js;
   for (const Joint& jt : joints) {
     QJsonObject j;
@@ -913,24 +1085,30 @@ QJsonObject Model::toJson() const {
     if (f.off) j["off"] = true;
     j["plane"] = arr({f.pl.o.X(), f.pl.o.Y(), f.pl.o.Z(), f.pl.x.X(), f.pl.x.Y(), f.pl.x.Z(), f.pl.n.X(), f.pl.n.Y(), f.pl.n.Z()});
     j["body"] = f.body;
+    if (!f.P.isEmpty()) {
+      QJsonObject pj;
+      for (auto it = f.P.begin(); it != f.P.end(); ++it) pj[it.key()] = it.value();
+      j["P"] = pj;
+    }
+    if (!f.S.isEmpty()) {
+      QJsonObject sj;
+      for (auto it = f.S.begin(); it != f.S.end(); ++it) sj[it.key()] = it.value();
+      j["S"] = sj;
+    }
+    if (!f.p3.isEmpty()) {
+      QJsonArray a;
+      for (const gp_Pnt& q : f.p3) a.append(arr({q.X(), q.Y(), q.Z()}));
+      j["p3"] = a;
+    }
+    if (f.src) j["src"] = f.src;
+    if (f.body2) j["body2"] = f.body2;
+    if (f.body3) j["body3"] = f.body3;
+    if (f.trsf.Form() != gp_Identity) j["m"] = trsfJ(f.trsf);
     switch (f.type) {
-      case FT::Sketch: {
-        QJsonArray sh;
-        for (const SkShape& s : f.shapes) {
-          QJsonObject k;
-          k["t"] = s.t;
-          k["v"] = arr({s.v[0], s.v[1], s.v[2], s.v[3], s.v[4], s.v[5]});
-          if (!s.segs.isEmpty()) {
-            QJsonArray sg;
-            for (const Seg& g : s.segs) sg.append(QJsonArray{QString(QChar(g.t)), g.a[0], g.a[1], g.a[2], g.a[3], g.a[4]});
-            k["segs"] = sg;
-          }
-          sh.append(k);
-        }
-        j["shapes"] = sh;
+      case FT::Sketch:
+        j["shapes"] = shapesJ(f.shapes);
         j["host"] = f.host;
         break;
-      }
       case FT::Extrude:
       case FT::Revolve:
         j["sketch"] = f.sketch;
@@ -977,9 +1155,17 @@ QJsonObject Model::toJson() const {
         j["ny"] = f.ny;
         break;
       case FT::Wall:
+      case FT::Slab:
+      case FT::Drop:
+      case FT::Curtain:
         j["pts"] = ptsJ(f.pts);
         j["th"] = f.th;
         j["h"] = f.h;
+        break;
+      case FT::Member:
+        if (!f.shapes.isEmpty()) j["shapes"] = shapesJ(f.shapes);
+        break;
+      default:
         break;
     }
     fs.append(j);
@@ -1004,17 +1190,41 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     b.name = j["name"].toString();
     b.mat = j["mat"].toString();
     b.visible = j["visible"].toBool(true);
-    QJsonArray m = j["place"].toArray();
-    if (m.size() == 12) {
-      double v[12];
-      for (int i = 0; i < 12; ++i) v[i] = m[i].toDouble();
-      try {
-        b.place.SetValues(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
-      } catch (...) {
-        b.place = gp_Trsf();
-      }
-    }
+    b.layer = j["layer"].toString();
+    b.place = trsfF(j["place"]);
     bodies.push_back(b);
+  }
+  for (const QJsonValue& v : o["hiddenLayers"].toArray()) hiddenLayers.push_back(v.toString());
+  for (const QJsonValue& v : o["profiles"].toArray()) {
+    ProfileDef p;
+    p.name = v.toObject()["name"].toString();
+    p.loops = shapesF(v.toObject()["loops"]);
+    if (!p.name.isEmpty()) profiles.push_back(p);
+  }
+  QJsonArray po = o["planOrigin"].toArray();
+  if (po.size() == 2) {
+    planOx = po[0].toDouble();
+    planOy = po[1].toDouble();
+    planOrigin = true;
+  }
+  for (const QJsonValue& v : o["plans"].toArray()) {
+    QJsonObject j = v.toObject();
+    PlanRef p;
+    p.id = j["id"].toInt();
+    p.name = j["name"].toString();
+    p.unit = j["unit"].toDouble(1);
+    p.z = j["z"].toDouble(0);
+    p.visible = j["visible"].toBool(true);
+    for (const QJsonValue& h : j["hidden"].toArray()) p.hidden.push_back(h.toString());
+    if (j.contains("dxf")) {
+      auto blob = std::make_shared<PlanBlob>();
+      blob->dxf = qUncompress(QByteArray::fromBase64(j["dxf"].toString().toLatin1()));
+      // same file as before (undo / redo): keep what was already read
+      auto old = planStore.find(p.id);
+      if (old != planStore.end() && old.value() && old.value()->dxf == blob->dxf) blob = old.value();
+      planStore[p.id] = blob;
+    }
+    if (p.id && planStore.contains(p.id)) plans.push_back(p);
   }
   for (const QJsonValue& v : o["joints"].toArray()) {
     QJsonObject j = v.toObject();
@@ -1052,21 +1262,19 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     }
     f.body = j["body"].toInt();
     f.host = j["host"].toInt();
-    for (const QJsonValue& s : j["shapes"].toArray()) {
-      QJsonObject k = s.toObject();
-      SkShape sh;
-      sh.t = k["t"].toString();
-      QJsonArray vv = k["v"].toArray();
-      for (int i = 0; i < 6 && i < vv.size(); ++i) sh.v[i] = vv[i].toDouble();
-      for (const QJsonValue& g : k["segs"].toArray()) {
-        QJsonArray a = g.toArray();
-        Seg sg;
-        sg.t = a[0].toString() == "A" ? 'A' : 'L';
-        for (int i = 0; i < 5; ++i) sg.a[i] = a[i + 1].toDouble();
-        sh.segs.push_back(sg);
-      }
-      f.shapes.push_back(sh);
+    f.shapes = shapesF(j["shapes"]);
+    QJsonObject pj = j["P"].toObject();
+    for (auto it = pj.begin(); it != pj.end(); ++it) f.P[it.key()] = it.value().toDouble();
+    QJsonObject sj = j["S"].toObject();
+    for (auto it = sj.begin(); it != sj.end(); ++it) f.S[it.key()] = it.value().toString();
+    for (const QJsonValue& q : j["p3"].toArray()) {
+      QJsonArray a = q.toArray();
+      if (a.size() == 3) f.p3.push_back(gp_Pnt(a[0].toDouble(), a[1].toDouble(), a[2].toDouble()));
     }
+    f.src = j["src"].toInt();
+    f.body2 = j["body2"].toInt();
+    f.body3 = j["body3"].toInt();
+    f.trsf = trsfF(j["m"]);
     f.sketch = j["sketch"].toInt();
     f.picks = ptsF(j["picks"]);
     f.fromFace = j["fromFace"].toBool(false);

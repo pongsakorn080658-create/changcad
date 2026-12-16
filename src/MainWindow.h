@@ -26,6 +26,7 @@ class QTimer;
 class QTabWidget;
 class QToolButton;
 class QTreeWidget;
+class QTreeWidgetItem;
 class QVBoxLayout;
 
 class MainWindow : public QMainWindow {
@@ -54,6 +55,7 @@ private:
   QWidget* buildTimeline();
   void rebuildWorkspaceGroup();
   QToolButton* toolButton(const QString& icon, const QString& label, Tool t, const QString& key = QString());
+  static QString toolTipFor(Tool t, const QString& label, const QString& key);
 
   // document
   void pushUndo();
@@ -98,6 +100,22 @@ private:
   void setPlaying(bool on);
   void resetMotion();
   QString jointText(const Joint& j) const;
+
+  // building, aluminium and sheet work (MainWindowBuild.cpp)
+  void importPlan(const QString& path);
+  void deleteBody(int id);
+  void deleteSelection();
+  void onCommitMany(QVector<Feature> fs, QString what);
+  bool assignParts(Feature& f);                 // bodies, materials and layers of a new step
+  void fillToolSettings();                       // side panel while a building tool is on
+  void fillBuildProps(const Feature& f, QFormLayout*& form);
+  void fillLayerTree();
+  void exportFlat(int featureId);                // 0 = every folded panel
+  QString nextName(const QString& base) const;
+  void importDxf(const QString& path);
+  void planMenu(QTreeWidgetItem* it, const QPoint& globalPos);
+  bool treeItemChanged(QTreeWidgetItem* it);     // layer / plan check boxes
+  void addProfileFrom(bool fromDxf);              // a custom aluminium section
 
   Model model;
   Viewer* view = nullptr;
