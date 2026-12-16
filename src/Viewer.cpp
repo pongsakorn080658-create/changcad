@@ -56,6 +56,8 @@
 #include <TColStd_ListOfInteger.hxx>
 #include <Bnd_Box.hxx>
 
+#include <algorithm>
+
 #ifdef _WIN32
 #include <WNT_Window.hxx>
 #else

@@ -32,6 +32,7 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 
+#include <algorithm>
 #include <cmath>
 
 // ---------------------------------------------------------------- plan presentation
