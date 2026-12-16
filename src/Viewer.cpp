@@ -97,11 +97,12 @@ Viewer::Viewer(QWidget* parent) : QWidget(parent) {
   ChangeMouseSelectionSchemes().Clear();
   AIS_MouseGestureMap& g = ChangeMouseGestureMap();
   g.Clear();
-  g.Bind(Aspect_VKeyMouse_RightButton, AIS_MouseGesture_RotateOrbit);
+  // like AutoCAD: wheel button drag = pan, Shift + wheel button drag = orbit, wheel = zoom.
+  // The right button only opens the menu.
   g.Bind(Aspect_VKeyMouse_MiddleButton, AIS_MouseGesture_Pan);
-  g.Bind(Aspect_VKeyMouse_RightButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_Pan);
-  g.Bind(Aspect_VKeyMouse_RightButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
+  g.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_Pan);
   g.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_SHIFT, AIS_MouseGesture_RotateOrbit);
+  g.Bind(Aspect_VKeyMouse_MiddleButton | Aspect_VKeyFlags_SHIFT | Aspect_VKeyFlags_CTRL, AIS_MouseGesture_RotateOrbit);
   initToolSettings(tp, ts);
 }
 
@@ -442,6 +443,7 @@ void Viewer::applyModes() {
     case Tool::Brick:
     case Tool::Wall: faces = true; break;
     case Tool::Measure: faces = edges = true; break;
+    case Tool::Cut: faces = true; break;
     case Tool::Move:
     case Tool::JFix:
     case Tool::Couple: whole = true; break;
@@ -726,13 +728,14 @@ void Viewer::clearPicks() {
 
 SkShape Viewer::currentShape() const {
   SkShape s;
-  if (cur == Tool::Rect) {
+  const Tool t = cur == Tool::Cut ? (cutRound() ? Tool::Circle : Tool::Rect) : cur;
+  if (t == Tool::Rect) {
     s.t = "rect";
     s.v[0] = a0.x();
     s.v[1] = a0.y();
     s.v[2] = a1.x() - a0.x();
     s.v[3] = a1.y() - a0.y();
-  } else if (cur == Tool::Circle) {
+  } else if (t == Tool::Circle) {
     s.t = "circle";
     s.v[0] = a0.x();
     s.v[1] = a0.y();
@@ -776,9 +779,9 @@ void Viewer::setTool(Tool t) {
 QString Viewer::toolHint() const {
   switch (cur) {
     case Tool::Select:
-      if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · ลากที่ว่างหรือเมาส์ขวาเพื่อหมุนมุมมอง · ปุ่มกลางเลื่อน · ล้อเมาส์ซูม";
+      if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง · กดล้อลาก = เลื่อน · หมุนล้อ = ซูม";
       return "คลิกชิ้นงานเพื่อเลือก · Ctrl+คลิก เพิ่ม · Shift+คลิก เพิ่ม/เอาออก · ลากกรอบ ซ้าย→ขวา = เลือกที่อยู่ในกรอบ, ขวา→ซ้าย = เลือกที่โดน · "
-             "ลากชิ้นงาน = ย้าย (Ctrl ค้าง = คัดลอก) · คลิกขวา = เมนูลบทั้งเลเยอร์/แบบเดียวกัน · เมาส์ขวาลาก = หมุนมุมมอง";
+             "ลากชิ้นงาน = ย้าย (Ctrl ค้าง = คัดลอก) · คลิกขวา = เมนูลบทั้งเลเยอร์/แบบเดียวกัน · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง · กดล้อลาก = เลื่อน";
     case Tool::Rect: return "คลิกบนพื้นหรือบนหน้าชิ้นงานเป็นมุมแรก แล้วคลิกมุมตรงข้าม · พิมพ์ 80,60 แล้ว Enter ได้ขนาดเป๊ะ";
     case Tool::Circle: return "คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์เส้นผ่านศูนย์กลาง แล้ว Enter";
     case Tool::Poly: return QString("คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์ 20,6 = รัศมี 20 หกเหลี่ยม (ตอนนี้ %1 เหลี่ยม)").arg(vPolyN);
@@ -788,6 +791,11 @@ QString Viewer::toolHint() const {
     case Tool::Fillet: return QString("คลิกขอบทีละเส้น หรือคลิกหน้าเพื่อเลือกขอบรอบหน้านั้น แล้วพิมพ์รัศมี กด Enter (ตอนนี้ R%1)").arg(fmt(vFillet));
     case Tool::Chamfer: return QString("คลิกขอบที่จะลบเหลี่ยม แล้วพิมพ์ระยะ กด Enter (ตอนนี้ %1 มม.)").arg(fmt(vChamfer));
     case Tool::Shell: return QString("คลิกหน้าที่จะเปิดออก แล้วพิมพ์ความหนาผนัง กด Enter (ตอนนี้ %1 มม.)").arg(fmt(vShell));
+    case Tool::Cut:
+      return stage == 1 ? (cutRound() ? "คลิกขอบรู หรือพิมพ์เส้นผ่านศูนย์กลาง Enter · Esc ยกเลิก"
+                                      : "คลิกมุมตรงข้าม หรือพิมพ์ กว้าง,สูง เช่น 1200,1500 Enter · Esc ยกเลิก")
+                        : (cutRound() ? "คลิกหน้าเรียบของผนัง / อลูมิเนียม / แผ่น ACP ตรงจุดศูนย์กลางรู (จับจุดได้)"
+                                      : "คลิกหน้าเรียบของผนัง / อลูมิเนียม / แผ่น ACP ที่มุมแรกของช่อง (จับจุดได้) · ช่องทะลุชิ้นที่ซ้อนกันให้ด้วย");
     case Tool::Hole: return QString("คลิกบนหน้าชิ้นงานตรงจุดที่จะเจาะ ได้รูทะลุ Ø%1 · พิมพ์ขนาดใหม่ก่อนคลิกได้").arg(fmt(vHole));
     case Tool::Gear: return "คลิกบนพื้นหรือหน้าชิ้นงานเพื่อวางเฟือง แล้วแก้จำนวนฟัน โมดูล ความหนาในแผงค่า";
     case Tool::Brick: return "คลิกเพื่อวางตัวต่อ 2×4 แล้วปรับจำนวนปุ่มได้ในแผงค่า";
@@ -813,8 +821,8 @@ void Viewer::sayHint() {
                                 "ย้าย / หมุน", "ประกบ", "ข้อต่อหมุน", "ข้อต่อเลื่อน", "ยึดติด", "ขบกัน",
                                 "คัดลอก", "เสา", "คาน", "เสาเหล็ก", "คานเหล็ก", "แผ่นเหล็ก + น็อต", "ตัดชนเชื่อม", "พื้น",
                                 "ดรอปพื้น", "โปรไฟล์อลูมิเนียม", "ผนังกระจก (Curtain wall)", "กระจก", "แผ่นคอมโพสิต", "แผ่นชีทอลูมิเนียม",
-                                "หมุน", "สะท้อน (Mirror)", "เสาเอ็น"};
-  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::TieCol) + 1, "a name for every tool");
+                                "หมุน", "สะท้อน (Mirror)", "เสาเอ็น", "ตัดเจาะ"};
+  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Cut) + 1, "a name for every tool");
   emit hint(QString::fromUtf8(names[int(cur)]), toolHint());
 }
 
@@ -883,18 +891,16 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   }
   if (asmMode) {
     if (!asmPress(h, d)) {
-      // empty space: orbit like the right button
+      // empty space: a click there clears the selection (turn the view with Shift + wheel button)
       leftOrbit = true;
-      UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_RightButton, fl, false);
     }
     redraw(false);
     return;
   }
   if (buildTool()) {
     if (!buildPress(h, pos)) {
-      // empty space: orbit like the right button
+      // empty space: a click there clears the selection (turn the view with Shift + wheel button)
       leftOrbit = true;
-      UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_RightButton, fl, false);
     }
     redraw(false);
     return;
@@ -951,7 +957,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
         else dragBase = bodySnap(b).box.IsVoid() ? gp_Pnt() : gp_Pnt((bodySnap(b).box.CornerMin().XYZ() + bodySnap(b).box.CornerMax().XYZ()) / 2);
         mvLast = dragBase;
       } else {
-        // empty space: a selection box like in CAD (orbit with the right or middle button)
+        // empty space: a selection box like in CAD (Shift + wheel button turns the view)
         boxOn = true;
         boxFrom = pos;
       }
@@ -1099,6 +1105,33 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       else setStatus(QString("เลือกแล้ว %1 ขอบ · พิมพ์ค่าแล้ว Enter").arg(pickEdges.size()));
       break;
     }
+    case Tool::Cut: {
+      if (stage == 0) {
+        Plane3 pl;
+        if (h.k != Hit::Face || !Model::facePlane(h.face, pl)) {
+          setStatus("คลิกบนหน้าเรียบของชิ้นงานที่จะตัด (ผนัง อลูมิเนียม แผ่น ACP)");
+          break;
+        }
+        dPlane = pl;
+        dHost = cutBody = h.body;
+        gp_Pnt p = h.hasP ? h.p : Model::faceRef(h.face).c;
+        QPointF q;
+        a0 = a1 = snapUV(pos, dPlane, q) ? q : dPlane.uv(p);
+        stage = 1;
+        sayHint();
+      } else {
+        QPointF q;
+        if (snapUV(pos, dPlane, q, cutRound() ? &a0 : nullptr)) a1 = q;
+        clearSnap();
+        SkShape s = currentShape();
+        bool ok = s.t == "rect" ? (std::abs(s.v[2]) > 1e-6 && std::abs(s.v[3]) > 1e-6) : s.v[2] > 1e-6;
+        stage = 0;
+        clearPreview();
+        if (ok) cutCommit(s);
+        sayHint();
+      }
+      break;
+    }
     case Tool::Hole: {
       Plane3 pl;
       if (h.k != Hit::Face || !Model::facePlane(h.face, pl)) {
@@ -1155,11 +1188,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   QPoint pos = e->position().toPoint();
   QPoint d = dev(pos);
   Aspect_VKeyFlags fl = qtMods(e->modifiers());
-  if (leftOrbit) {
-    UpdateMousePosition(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_RightButton, fl, false);
-    update();
-    return;
-  }
+  if (leftOrbit) return;
   if (e->buttons() & (Qt::RightButton | Qt::MiddleButton)) {
     UpdateMousePosition(Graphic3d_Vec2i(d.x(), d.y()), qtButtons(e->buttons()), fl, false);
     update();
@@ -1258,6 +1287,7 @@ bool Viewer::sketchTool() const {
     case Tool::Gear:
     case Tool::Brick:
     case Tool::Hole:
+    case Tool::Cut:
       return true;
     default:
       return false;
@@ -1273,8 +1303,9 @@ void Viewer::sketchMove(const QPoint& pos) {
   }
   if (stage == 1) {
     QPointF q;
-    const bool rectLike = cur == Tool::Rect || cur == Tool::Circle || cur == Tool::Poly;
-    const QPointF* base = cur == Tool::Rect ? nullptr : rectLike ? &a0 : path.isEmpty() ? nullptr : &path.last();
+    const bool rectLike = cur == Tool::Rect || cur == Tool::Circle || cur == Tool::Poly || cur == Tool::Cut;
+    const bool cutRect = cur == Tool::Cut && !cutRound();
+    const QPointF* base = cur == Tool::Rect || cutRect ? nullptr : rectLike ? &a0 : path.isEmpty() ? nullptr : &path.last();
     if (snapUV(pos, dPlane, q, base)) {
       if (rectLike) {
         a1 = q;
@@ -1282,8 +1313,8 @@ void Viewer::sketchMove(const QPoint& pos) {
         f.pl = dPlane;
         f.shapes = {currentShape()};
         showPreview(Model::sketchShape(f), false, rgb(BLUE));
-        if (cur == Tool::Rect) setStatus(QString("%1 × %2 มม.").arg(fmt(std::abs(a1.x() - a0.x())), fmt(std::abs(a1.y() - a0.y()))));
-        else if (cur == Tool::Circle) setStatus(QString("Ø %1 มม.").arg(fmt(2 * QLineF(a0, a1).length())));
+        if (cur == Tool::Rect || cutRect) setStatus(QString("%1%2 × %3 มม.").arg(cutRect ? "ช่อง " : "", fmt(std::abs(a1.x() - a0.x())), fmt(std::abs(a1.y() - a0.y()))));
+        else if (cur == Tool::Circle || cur == Tool::Cut) setStatus(QString("Ø %1 มม.").arg(fmt(2 * QLineF(a0, a1).length())));
         else setStatus(QString("รัศมี %1 มม. · %2 เหลี่ยม").arg(fmt(QLineF(a0, a1).length())).arg(vPolyN));
       } else if (cur == Tool::Line || cur == Tool::Wall) {
         BRepBuilderAPI_MakePolygon mp;
@@ -1303,7 +1334,6 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   Aspect_VKeyFlags fl = qtMods(e->modifiers());
   if (leftOrbit && e->button() == Qt::LeftButton) {
     leftOrbit = false;
-    UpdateMouseButtons(Graphic3d_Vec2i(d.x(), d.y()), Aspect_VKeyMouse_NONE, fl, false);
     if ((pos - pressPos).manhattanLength() < 4) emit bodyPicked(0);
     update();
     return;
@@ -1313,8 +1343,8 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
     update();
     if (e->button() == Qt::RightButton && rightDown) {
       rightDown = false;
-      // a right click that did not turn the view: the menu for the part under the mouse
-      if ((pos - rightFrom).manhattanLength() < 5 && !asmMode && !busy() && model && !ctx.IsNull()) {
+      // right click: the menu for the part under the mouse
+      if (!asmMode && !busy() && model && !ctx.IsNull()) {
         Hit h = hitTest(pos);
         int b = (h.k == Hit::Body || h.k == Hit::Face || h.k == Hit::Edge) ? h.body : 0;
         emit contextAt(b, mapToGlobal(pos));
@@ -1581,6 +1611,26 @@ bool Viewer::typed(const QString& text) {
       vHole = std::abs(n[0]);
       sayHint();
       return true;
+    case Tool::Cut:
+      if (stage == 1) {
+        if (cutRound()) {
+          double ang = QLineF(a0, a1).length() < 1e-9 ? 0 : std::atan2(a1.y() - a0.y(), a1.x() - a0.x());
+          double r = std::abs(n[0]) / 2;
+          a1 = a0 + QPointF(r * std::cos(ang), r * std::sin(ang));
+        } else {
+          double w = std::abs(n[0]), hh = n.size() > 1 ? std::abs(n[1]) : w;
+          double sx = a1.x() >= a0.x() ? 1 : -1, sy = a1.y() >= a0.y() ? 1 : -1;
+          a1 = a0 + QPointF(sx * w, sy * hh);
+        }
+        SkShape s = currentShape();
+        stage = 0;
+        clearPreview();
+        clearSnap();
+        cutCommit(s);
+        sayHint();
+        return true;
+      }
+      return false;
     default:
       break;
   }

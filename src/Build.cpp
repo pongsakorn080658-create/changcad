@@ -5,7 +5,11 @@
 #include <QRegularExpression>
 #include <QTextStream>
 
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRep_Tool.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
@@ -858,7 +862,8 @@ PanelGeo panelGeo(const Feature& f) {
 }
 }  // namespace
 
-Flat flatPattern(const Feature& f) {
+static void addCuts(Flat& out, const Feature& pf, const Model& m);
+Flat flatPattern(const Feature& f, const Model* m) {
   PanelGeo g = panelGeo(f);
   Flat out;
   double x0 = g.sb[3], x1 = g.W - g.sb[1], y0 = g.sb[0], y1 = g.H - g.sb[2];
@@ -876,6 +881,7 @@ Flat flatPattern(const Feature& f) {
   double th = M_PI / 2;
   out.bendDeduction = 2 * (g.r + g.t) * std::tan(th / 2) - th * (g.r + g.K * g.t);
   if (f.p("bd", -1) >= 0) out.bendDeduction = f.p("bd", -1);
+  if (m && f.body) addCuts(out, f, *m);
   return out;
 }
 
@@ -1018,6 +1024,10 @@ bool writeFlatDxf(const QString& path, const QVector<QPair<QString, Flat>>& flat
     QPointF sh(xoff - fl.box.left(), -fl.box.top());
     for (int i = 0; i < fl.outline.size(); ++i) line("CUT", fl.outline[i] + sh, fl.outline[(i + 1) % fl.outline.size()] + sh);
     for (const QLineF& b : fl.bends) line(bendLayer, b.p1() + sh, b.p2() + sh);
+    for (const QVector<QPointF>& h : fl.holes)
+      for (int i = 0; i < h.size(); ++i) line("CUT", h[i] + sh, h[(i + 1) % h.size()] + sh);
+    for (const auto& [c, r] : fl.circles)
+      o << "0\nCIRCLE\n8\nCUT\n10\n" << (c + sh).x() << "\n20\n" << (c + sh).y() << "\n30\n0.0\n40\n" << r << "\n";
     o << "0\nTEXT\n8\nTEXT\n10\n" << xoff << "\n20\n" << (fl.box.height() + 20) << "\n30\n0.0\n40\n" << 15.0 << "\n1\n"
       << QString("%1  %2 x %3").arg(name).arg(fl.box.width(), 0, 'f', 1).arg(fl.box.height(), 0, 'f', 1) << "\n";
     xoff += fl.box.width() + 100;
@@ -1029,6 +1039,151 @@ bool writeFlatDxf(const QString& path, const QVector<QPair<QString, Flat>>& flat
 TopoDS_Face outlineFaceOf(const Feature& f, const Plane3& pl) { return outlineFace(f, pl); }
 TopoDS_Shape offsetOf(const TopoDS_Face& face, double d, const Plane3& pl) { return offsetFace(face, d, pl); }
 TopoDS_Shape fuseShapes(const QVector<TopoDS_Shape>& v) { return fuseAll(v); }
+
+// ---------------------------------------------------------------- openings (ตัดเจาะ)
+TopoDS_Shape cutTool(const Feature& f, double front, double back) {
+  if (f.shapes.isEmpty() || front + back <= 1e-6) return TopoDS_Shape();
+  Plane3 pl = f.pl;
+  pl.o = pl.o.Translated(gp_Vec(pl.n) * front);
+  TopoDS_Shape face = sectionFace(f.shapes, pl);
+  if (face.IsNull()) return TopoDS_Shape();
+  return BRepPrimAPI_MakePrism(face, gp_Vec(pl.n) * -(front + back)).Shape();
+}
+
+// One Cut step per part the opening goes through. "Through" (depth 0) goes through the clicked part and the parts
+// stacked on it (wall + frame + ACP) with gaps up to `gap`, but not on to a part further away (the far wall of the
+// same room, even when it is the same part).
+QVector<Feature> cutPlan(const Model& m, const Feature& base, int clicked, QVector<int> cand, double gap, QString* err) {
+  QVector<Feature> out;
+  auto fail = [&](const QString& e) {
+    if (err) *err = e;
+    return QVector<Feature>();
+  };
+  if (!m.shape.contains(clicked) || m.shape[clicked].IsNull()) return fail("ไม่พบชิ้นงานที่คลิก");
+  if (!cand.contains(clicked)) cand.push_back(clicked);
+  const double dep = std::max(0.0, base.p("depth"));
+  Bnd_Box all;
+  for (int id : cand)
+    if (m.shape.contains(id) && !m.shape[id].IsNull()) BRepBndLib::Add(m.shape[id], all);
+  const double L = all.IsVoid() ? 1e4 : std::sqrt(all.SquareExtent()) + 10;
+  TopoDS_Shape cutter = cutTool(base, dep > 0 ? 0.5 : L, dep > 0 ? dep : L);
+  if (cutter.IsNull()) return fail("รูปช่องที่จะตัดไม่ถูกต้อง");
+  Bnd_Box cb;
+  BRepBndLib::Add(cutter, cb);
+  struct Piece {
+    int body;
+    double lo, hi;
+  };
+  QVector<Piece> pcs;
+  for (int id : cand) {
+    if (!m.shape.contains(id) || m.shape[id].IsNull()) continue;
+    const TopoDS_Shape& sh = m.shape[id];
+    Bnd_Box bb;
+    BRepBndLib::Add(sh, bb);
+    if (bb.IsVoid() || bb.IsOut(cb)) continue;
+    try {
+      BRepAlgoAPI_Common op(sh, cutter);
+      if (op.HasErrors()) continue;
+      for (TopExp_Explorer ex(op.Shape(), TopAbs_SOLID); ex.More(); ex.Next()) {
+        GProp_GProps g;
+        BRepGProp::VolumeProperties(ex.Current(), g);
+        if (std::abs(g.Mass()) < 1) continue;  // only touching
+        double lo = 0, hi = 0;
+        bool first = true;
+        for (TopExp_Explorer v(ex.Current(), TopAbs_VERTEX); v.More(); v.Next()) {
+          double d = gp_Vec(base.pl.o, BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))).Dot(gp_Vec(base.pl.n));
+          if (first || d < lo) lo = d;
+          if (first || d > hi) hi = d;
+          first = false;
+        }
+        if (!first) pcs.push_back({id, lo, hi});
+      }
+    } catch (...) {
+    }
+  }
+  // start from the clicked part at its face, then take in what is stacked on it
+  double lo = 1e18, hi = -1e18;
+  QVector<bool> used(pcs.size(), false);
+  for (int i = 0; i < pcs.size(); ++i)
+    if (pcs[i].body == clicked && pcs[i].lo <= 1 && pcs[i].hi >= -1 - dep) {
+      used[i] = true;
+      lo = std::min(lo, pcs[i].lo);
+      hi = std::max(hi, pcs[i].hi);
+    }
+  if (lo > hi) {
+    // drawn on another part's face (the cladding in front): start from this part's piece nearest to the face
+    int best = -1;
+    double bd = 1e18;
+    for (int i = 0; i < pcs.size(); ++i) {
+      if (pcs[i].body != clicked) continue;
+      double d = pcs[i].lo > 0 ? pcs[i].lo : pcs[i].hi < 0 ? -pcs[i].hi : 0;
+      if (d < bd) bd = d, best = i;
+    }
+    if (best < 0) return fail("ช่องที่วาดไม่โดนเนื้อชิ้นงาน");
+    used[best] = true;
+    lo = pcs[best].lo, hi = pcs[best].hi;
+  }
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (int i = 0; i < pcs.size(); ++i)
+      if (!used[i] && pcs[i].lo <= hi + gap && pcs[i].hi >= lo - gap) {
+        used[i] = true;
+        lo = std::min(lo, pcs[i].lo);
+        hi = std::max(hi, pcs[i].hi);
+        grew = true;
+      }
+  }
+  QVector<int> done;
+  for (int i = 0; i < pcs.size(); ++i) {
+    if (!used[i] || done.contains(pcs[i].body)) continue;
+    done.push_back(pcs[i].body);
+    Feature f = base;
+    f.body = pcs[i].body;
+    f.P.remove("tf");
+    f.P.remove("tb");
+    if (dep <= 0) {
+      f.P["tf"] = std::max(0.5, hi + 1);  // through: how far in front of the face and behind it
+      f.P["tb"] = std::max(0.5, -lo + 1);
+    }
+    out.push_back(f);
+  }
+  return out;
+}
+
+// cut-outs on the panel's face, in flat pattern coordinates (the face keeps the panel plane's x, y)
+static void addCuts(Flat& out, const Feature& pf, const Model& m) {
+  gp_Trsf T;  // panel as built -> where it is when the cut is made
+  bool after = false;
+  const double t = std::max(0.1, pf.p("t", 4));
+  for (const Feature& g : m.feats) {
+    if (g.id == pf.id) {
+      after = true;
+      continue;
+    }
+    if (!after || g.off || g.body != pf.body) continue;
+    if (g.type == FT::Move) {
+      T = g.trsf * T;
+      continue;
+    }
+    if (g.type != FT::Cut) continue;
+    const double dep = g.p("depth");
+    const gp_Trsf inv = T.Inverted();
+    gp_Dir n = g.pl.n.Transformed(inv);
+    if (std::abs(n.Dot(pf.pl.n)) < 1 - 1e-6 || (dep > 0 && dep < t - 1e-6)) {
+      ++out.skipped;  // on a flange, or only a groove: not a hole in the flat sheet
+      continue;
+    }
+    for (const SkShape& sh : g.shapes) {
+      if (sh.t == "circle") {
+        out.circles.push_back({pf.pl.uv(g.pl.at(sh.v[0], sh.v[1]).Transformed(inv)), std::abs(sh.v[2])});
+        continue;
+      }
+      QVector<QPointF> q;
+      for (const QPointF& k : skPoints(sh)) q.push_back(pf.pl.uv(g.pl.at(k.x(), k.y()).Transformed(inv)));
+      if (q.size() >= 3) out.holes.push_back(q);
+    }
+  }
+}
 
 // ---------------------------------------------------------------- dispatch
 Parts make(const Feature& f, const Model& m) {
@@ -1160,6 +1315,41 @@ bool Model::applyBuild(Feature& f) {
       shape[f.body] = Build::placedBy(shape[f.body], f.trsf);
       if (envelope.contains(f.body)) envelope[f.body] = Build::placedBy(envelope[f.body], f.trsf);
       bodyOwner[f.body] = f.id;
+      return true;
+    }
+    case FT::Cut: {
+      if (!shape.contains(f.body) || shape[f.body].IsNull()) {
+        f.err = "ไม่พบชิ้นงานที่จะตัด";
+        return true;
+      }
+      if (f.shapes.isEmpty()) {
+        f.err = "ยังไม่ได้วาดช่องที่จะตัด";
+        return true;
+      }
+      const double dep = f.p("depth");
+      double front = 0.5, back = dep;
+      if (dep <= 0) {
+        // through: as far as it went when it was made (the stack of parts), else through this part where it was drawn
+        front = f.p("tf"), back = f.p("tb");
+        if (back <= 0) {
+          QVector<Feature> pl = Build::cutPlan(*this, f, f.body, {f.body}, 0.5);
+          if (pl.isEmpty()) {
+            f.err = "ช่องที่วาดไม่โดนเนื้อชิ้นงาน";
+            return true;
+          }
+          front = pl[0].p("tf"), back = pl[0].p("tb");
+        }
+      }
+      TopoDS_Shape t = Build::cutTool(f, front, back);
+      if (t.IsNull()) {
+        f.err = "รูปช่องที่จะตัดไม่ถูกต้อง";
+        return true;
+      }
+      combine(f, M_CUT, t);
+      if (envelope.contains(f.body)) {
+        BRepAlgoAPI_Cut op(envelope[f.body], t);
+        if (!op.HasErrors()) envelope[f.body] = op.Shape();
+      }
       return true;
     }
     case FT::Copy: {

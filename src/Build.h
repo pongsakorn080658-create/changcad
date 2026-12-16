@@ -37,8 +37,18 @@ struct Flat {
   QVector<QLineF> bends;             // bend / groove lines
   QRectF box;
   double bendDeduction = 0;          // per 90° bend, for the record
+  QVector<QVector<QPointF>> holes;   // cut-outs made later on the face (closed)
+  QVector<QPair<QPointF, double>> circles;  // round holes: centre, radius
+  int skipped = 0;                   // cuts on a flange or only part way through: not in the flat sheet
 };
-Flat flatPattern(const Feature& f);
+Flat flatPattern(const Feature& f, const Model* m = nullptr);  // m: also the openings cut into the panel later
+
+// ---- openings (ตัดเจาะ)
+// the cutting solid of a Cut step: its drawing pushed from `front` mm in front of the face to `back` mm behind it
+TopoDS_Shape cutTool(const Feature& f, double front, double back);
+// the Cut steps for an opening drawn on a face of `clicked`: one per part it goes through, among `cand`
+// (through: the clicked part and the parts stacked on it with gaps up to `gap`)
+QVector<Feature> cutPlan(const Model& m, const Feature& base, int clicked, QVector<int> cand, double gap, QString* err = nullptr);
 bool writeFlatDxf(const QString& path, const QVector<QPair<QString, Flat>>& flats, bool acp, QString* err);
 
 // ---- generated parts of a step (no dependence on earlier steps)

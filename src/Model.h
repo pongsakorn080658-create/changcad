@@ -60,7 +60,8 @@ enum class FT {
   Curtain,  // curtain wall: mullions, transoms, glass, brackets or hooks
   Panel,    // folded sheet: aluminium composite (ACP) or aluminium sheet, unfolds to a flat pattern
   Move,     // move / rotate a part
-  Copy      // copy of a part
+  Copy,     // copy of a part
+  Cut       // opening cut into a part from one of its faces: wall, aluminium, ACP (P depth; through: reach tf/tb)
 };
 enum Mode { M_AUTO = 0, M_ADD = 1, M_CUT = 2, M_NEW = 3 };
 

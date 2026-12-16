@@ -1618,7 +1618,8 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"drop.d", 50}, {"drop.auto", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
-        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}};
+        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5},
+        {"cut.depth", 0}, {"cut.stack", 1}, {"cut.gap", 200}, {"cut.round", 0}};
   ts = {{"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
         {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
         {"cw.ms", "MUL 65x150x2.5"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"}};
@@ -2134,4 +2135,33 @@ void Viewer::boxFinish(const QPoint& pos, Qt::KeyboardModifiers mods) {
   const int mode = mods & Qt::ShiftModifier ? 2 : mods & Qt::ControlModifier ? 1 : 0;
   emit pickMany(ids, mode);
   redraw(false);
+}
+
+// ---------------------------------------------------------------- openings (ตัดเจาะ)
+void Viewer::cutCommit(const SkShape& s) {
+  if (!model || !model->shape.contains(cutBody)) return;
+  const bool stack = tp.value("cut.stack", 1) > 0.5;
+  const bool picked = selMany.size() > 1 && selMany.contains(cutBody);
+  Feature base;
+  base.type = FT::Cut;
+  base.pl = dPlane;
+  base.shapes = {s};
+  base.P["depth"] = std::max(0.0, tp.value("cut.depth", 0));
+  QVector<int> cand;
+  if (picked) {
+    cand = selMany;  // the parts picked beforehand
+  } else if (stack) {
+    for (const Body& b : model->bodies)
+      if (model->bodyShown(b)) cand.push_back(b.id);
+  }
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  QString err;
+  QVector<Feature> fs = Build::cutPlan(*model, base, cutBody, cand, stack || picked ? std::max(0.0, tp.value("cut.gap", 200)) : 0.5, &err);
+  QApplication::restoreOverrideCursor();
+  if (fs.isEmpty()) {
+    setStatus(err);
+    return;
+  }
+  if (fs.size() == 1) emit commit(fs[0]);
+  else emit commitMany(fs, QString("%1 ผ่าน %2 ชิ้น").arg(Model::featureTitle(base)).arg(fs.size()));
 }

@@ -532,6 +532,100 @@ static int selftest(const QString& outDir) {
     }
     check(std::abs(vol(cp.body) - vol(col.body)) < 1e-3 && vol(cp.body) > 0, "copy has the same volume");
     check(before > 0 && vol(bm2.body) < before - 1000, QString("weld trims the beam to the column (%1 -> %2)").arg(before).arg(vol(bm2.body)));
+    {
+      // ตัดเจาะ: a room's walls, ACP cladding (moved into place) 25 mm off the front wall; an opening and a round
+      // hole drawn on the ACP go through the ACP and the front wall but not the back wall of the same room
+      Model c;
+      auto addC = [&](Feature f) {
+        f.id = c.newId();
+        c.feats.push_back(f);
+        return f.id;
+      };
+      Feature w;
+      w.type = FT::Wall;
+      w.pts = {{0, 0}, {4000, 0}, {4000, 3000}, {0, 3000}, {0, 0}};
+      w.th = 200;
+      w.h = 2800;
+      w.body = c.addBody("walls", "plaster");
+      addC(w);
+      Feature ac;
+      ac.type = FT::Panel;
+      ac.pl.o = gp_Pnt(400, -154, 300);
+      ac.pl.n = gp_Dir(0, -1, 0);
+      ac.pl.x = gp_Dir(1, 0, 0);
+      ac.P["w"] = 2000;
+      ac.P["h"] = 2000;
+      ac.P["t"] = 4;
+      ac.S["kind"] = "acp";
+      ac.S["e0"] = ac.S["e1"] = ac.S["e2"] = ac.S["e3"] = "25";
+      ac.body = c.addBody("acp", "acp_silver");
+      ac.id = addC(ac);
+      Feature mvA;
+      mvA.type = FT::Move;
+      mvA.body = ac.body;
+      mvA.trsf.SetTranslation(gp_Vec(100, 0, 0));
+      addC(mvA);
+      c.rebuild();
+      auto cvol = [&](int body) {
+        GProp_GProps g;
+        if (c.shape.contains(body)) BRepGProp::VolumeProperties(c.shape[body], g);
+        return std::abs(g.Mass());
+      };
+      const double w0 = cvol(w.body), a0 = cvol(ac.body);
+      Feature cut;
+      cut.type = FT::Cut;
+      cut.pl.o = gp_Pnt(0, -154, 0);
+      cut.pl.n = gp_Dir(0, -1, 0);
+      cut.pl.x = gp_Dir(1, 0, 0);  // u = world x, v = world z
+      SkShape r;
+      r.t = "rect";
+      r.v[0] = 1000, r.v[1] = 800, r.v[2] = 600, r.v[3] = 900;
+      cut.shapes = {r};
+      QString cerr;
+      QVector<Feature> plan = Build::cutPlan(c, cut, ac.body, {w.body, ac.body}, 200, &cerr);
+      check(plan.size() == 2, QString("opening goes through ACP + front wall only (%1 parts) %2").arg(plan.size()).arg(cerr));
+      for (const Feature& f : plan) addC(f);
+      SkShape ci;
+      ci.t = "circle";
+      ci.v[0] = 2000, ci.v[1] = 2000, ci.v[2] = 50;
+      cut.shapes = {ci};
+      QVector<Feature> plan2 = Build::cutPlan(c, cut, ac.body, {ac.body}, 0.5, &cerr);
+      check(plan2.size() == 1, QString("round hole in the ACP only (%1)").arg(plan2.size()));
+      for (const Feature& f : plan2) addC(f);
+      c.rebuild();
+      for (const Feature& f : c.feats) check(f.err.isEmpty(), QString("cut step %1 %2").arg(Model::featureTitle(f), f.err));
+      double wCut = 600.0 * 900 * 200, aCut = 600.0 * 900 * 4 + M_PI * 2500 * 4;
+      check(std::abs(w0 - cvol(w.body) - wCut) < 1, QString("wall opening %1 ~ %2 (back wall not cut)").arg(w0 - cvol(w.body)).arg(wCut));
+      check(std::abs(a0 - cvol(ac.body) - aCut) < 1, QString("ACP opening + hole %1 ~ %2").arg(a0 - cvol(ac.body)).arg(aCut));
+      Build::Flat fc = Build::flatPattern(*c.feat(ac.id), &c);
+      bool holeOk = fc.holes.size() == 1 && fc.circles.size() == 1 && fc.skipped == 0;
+      if (holeOk) {
+        QRectF hb = QPolygonF(fc.holes[0]).boundingRect();
+        holeOk = std::abs(hb.left() - 500) < 1e-6 && std::abs(hb.top() - 500) < 1e-6 && std::abs(hb.width() - 600) < 1e-6 &&
+                 std::abs(hb.height() - 900) < 1e-6 && QLineF(fc.circles[0].first, QPointF(1500, 1700)).length() < 1e-6 &&
+                 std::abs(fc.circles[0].second - 50) < 1e-9;
+      }
+      check(holeOk, QString("ACP flat pattern has the opening and the hole in place (%1 holes, %2 circles)").arg(fc.holes.size()).arg(fc.circles.size()));
+      check(Build::writeFlatDxf(outDir + "/selftest-flat-cut.dxf", {{"ACP", fc}}, true, &err), "flat pattern with holes DXF " + err);
+      QFile fd(outDir + "/selftest-flat-cut.dxf");
+      check(fd.open(QIODevice::ReadOnly) && fd.readAll().contains("CIRCLE"), "DXF has the round hole as a CIRCLE");
+      {
+        // a through cut with no recorded reach (made with a depth, then set to through) still stops at the front wall
+        Model c3 = c;
+        for (Feature& f : c3.feats)
+          if (f.type == FT::Cut && f.body == w.body) f.P.remove("tf"), f.P.remove("tb");
+        c3.rebuild();
+        GProp_GProps g3;
+        BRepGProp::VolumeProperties(c3.shape[w.body], g3);
+        check(std::abs(std::abs(g3.Mass()) - cvol(w.body)) < 1, QString("through cut without reach: same opening (%1)").arg(std::abs(g3.Mass()) - cvol(w.body)));
+      }
+      Model c2;
+      check(c2.fromJson(QJsonDocument::fromJson(QJsonDocument(c.toJson()).toJson()).object(), &err), "load model with cuts");
+      c2.rebuild();
+      GProp_GProps g2;
+      BRepGProp::VolumeProperties(c2.shape[w.body], g2);
+      check(std::abs(std::abs(g2.Mass()) - cvol(w.body)) < 1e-3, "cuts saved and loaded");
+    }
     // the parts cache gives the same result the second time, fast
     QElapsedTimer tm;
     tm.start();

@@ -436,6 +436,14 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Drop: return QString("ดรอปพื้น %1").arg(num(f.p("d", 50)));
     case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
     case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
+    case FT::Cut: {
+      const double dep = f.p("depth");
+      const QString how = dep > 0 ? QString(" ลึก %1").arg(num(dep)) : QString(" ทะลุ");
+      if (f.shapes.size() == 1 && f.shapes[0].t == "circle") return QString("เจาะรู Ø%1").arg(num(f.shapes[0].v[2] * 2)) + how;
+      if (f.shapes.size() == 1 && f.shapes[0].t == "rect")
+        return QString("ตัดช่อง %1×%2").arg(num(std::abs(f.shapes[0].v[2])), num(std::abs(f.shapes[0].v[3]))) + how;
+      return "ตัดเจาะ" + how;
+    }
     case FT::Move:
     case FT::Copy: {
       const bool mirror = f.trsf.IsNegative();
@@ -919,6 +927,7 @@ static const char* ftName(FT t) {
     case FT::Panel: return "panel";
     case FT::Move: return "move";
     case FT::Copy: return "copy";
+    case FT::Cut: return "cut";
   }
   return "sketch";
 }
@@ -929,7 +938,7 @@ static bool ftFrom(const QString& s, FT& t) {
                                    {"brick", FT::Brick},   {"wall", FT::Wall},      {"member", FT::Member},
                                    {"plate", FT::Plate},   {"weld", FT::Weld},      {"slab", FT::Slab},
                                    {"drop", FT::Drop},     {"curtain", FT::Curtain}, {"panel", FT::Panel},
-                                   {"move", FT::Move},     {"copy", FT::Copy}};
+                                   {"move", FT::Move},     {"copy", FT::Copy},       {"cut", FT::Cut}};
   if (!m.contains(s)) return false;
   t = m[s];
   return true;
@@ -1181,6 +1190,7 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
         j["h"] = f.h;
         break;
       case FT::Member:
+      case FT::Cut:
         if (!f.shapes.isEmpty()) j["shapes"] = shapesJ(f.shapes);
         break;
       default:

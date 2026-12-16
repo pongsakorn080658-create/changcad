@@ -29,7 +29,9 @@ enum class Tool {
   // design page: turning and mirroring parts
   Rotate, Mirror,
   // architecture: small concrete column inside a brick wall
-  TieCol
+  TieCol,
+  // every page: cut an opening or a hole into walls, aluminium, panels (ตัดเจาะ)
+  Cut
 };
 
 class BodyPrs;
@@ -223,6 +225,9 @@ private:
 
   Tool cur = Tool::Select;
   int stage = 0;
+  int cutBody = 0;                  // cut tool: the part whose face was clicked
+  bool cutRound() const { return tp.value("cut.round") > 0.5; }
+  void cutCommit(const SkShape& s);
   Plane3 dPlane;
   int dHost = 0;
   QPointF a0, a1;

@@ -50,7 +50,7 @@ static QString num(double v) {
 // ---------------------------------------------------------------- tooltips
 QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key) {
   static const QMap<Tool, const char*> D{
-      {Tool::Select, "คลิกชิ้นงานเพื่อเลือก · ลากกรอบเลือกหลายชิ้นแบบแคด · ลากชิ้นงาน = ย้าย · คลิกขวา = เมนู · เมาส์ขวาลาก = หมุนมุมมอง"},
+      {Tool::Select, "คลิกชิ้นงานเพื่อเลือก · ลากกรอบเลือกหลายชิ้นแบบแคด · ลากชิ้นงาน = ย้าย · คลิกขวา = เมนู · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง"},
       {Tool::Rect, "วาดสี่เหลี่ยมบนพื้นหรือบนหน้าชิ้นงาน: คลิกมุมแรก แล้วคลิกมุมตรงข้าม · พิมพ์ 80,60 ได้ขนาดเป๊ะ"},
       {Tool::Circle, "คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์เส้นผ่านศูนย์กลางแล้ว Enter"},
       {Tool::Poly, "รูปหลายเหลี่ยมด้านเท่า เช่น หกเหลี่ยมหัวน็อต · พิมพ์ 20,6 = รัศมี 20 หกเหลี่ยม"},
@@ -61,6 +61,7 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Chamfer, "ลบเหลี่ยม: คลิกขอบแล้วพิมพ์ระยะ"},
       {Tool::Shell, "ทำเปลือกบาง: คลิกหน้าที่จะเปิด แล้วพิมพ์ความหนาผนัง"},
       {Tool::Hole, "คลิกบนหน้าชิ้นงานเพื่อเจาะรูทะลุ · พิมพ์ขนาดก่อนคลิกได้"},
+      {Tool::Cut, "ตัดช่องเปิดหรือเจาะรู ผนัง อลูมิเนียม แผ่น ACP: คลิกหน้าชิ้นงาน วาดสี่เหลี่ยมหรือวงกลม ทะลุชั้นที่ซ้อนกันให้ · รูบน ACP ขึ้นในแผ่นคลี่"},
       {Tool::Gear, "วางเฟืองฟันอินโวลูต แก้จำนวนฟันและโมดูลในแผงค่า"},
       {Tool::Brick, "วางตัวต่อ ปรับจำนวนปุ่มในแผงค่า"},
       {Tool::Wall, "คลิกจุดต่อกันเป็นแนวผนัง Enter จบ · ตั้งความหนาและความสูงได้"},
@@ -690,6 +691,12 @@ protected:
     path.moveTo(fl.outline[0]);
     for (int i = 1; i < fl.outline.size(); ++i) path.lineTo(fl.outline[i]);
     path.closeSubpath();
+    for (const QVector<QPointF>& hl : fl.holes) {
+      path.moveTo(hl[0]);
+      for (int i = 1; i < hl.size(); ++i) path.lineTo(hl[i]);
+      path.closeSubpath();
+    }
+    for (const auto& [c, r] : fl.circles) path.addEllipse(c, r, r);
     // draws the part of the flat pattern inside `win` (drawing mm) into `r` (pixels)
     auto draw = [&](const QRectF& win, const QRectF& r) {
       double s = std::min(r.width() / win.width(), r.height() / win.height());
@@ -736,7 +743,7 @@ void MainWindow::exportFlat(int featureId) {
     if (f.type != FT::Panel || f.off || (featureId && f.id != featureId)) continue;
     const Body* b = model.body(f.body);
     if (b && !model.bodyShown(*b) && !featureId) continue;
-    Build::Flat fl = Build::flatPattern(f);
+    Build::Flat fl = Build::flatPattern(f, &model);
     if (fl.outline.size() < 3) continue;
     if (first) acp = f.s("kind") != "sheet", first = false;
     flats.push_back({b ? b->name : Model::featureTitle(f), fl});
@@ -804,7 +811,7 @@ void MainWindow::addProfileFrom(bool fromDxf) {
 // ---------------------------------------------------------------- tool settings (no undo: they apply to the next part)
 void MainWindow::fillToolSettings() {
   Tool t = view->tool();
-  static const QMap<Tool, const char*> names{{Tool::Move, "ย้าย"}, {Tool::Copy, "คัดลอก"}, {Tool::Rotate, "หมุน"}, {Tool::Mirror, "สะท้อน (Mirror)"}, {Tool::Measure, "วัดระยะ / บอกขนาด"}, {Tool::Column, "เสา"}, {Tool::TieCol, "เสาเอ็น"}, {Tool::Beam, "คาน"},
+  static const QMap<Tool, const char*> names{{Tool::Move, "ย้าย"}, {Tool::Copy, "คัดลอก"}, {Tool::Rotate, "หมุน"}, {Tool::Mirror, "สะท้อน (Mirror)"}, {Tool::Measure, "วัดระยะ / บอกขนาด"}, {Tool::Cut, "ตัดเจาะ"}, {Tool::Column, "เสา"}, {Tool::TieCol, "เสาเอ็น"}, {Tool::Beam, "คาน"},
                                              {Tool::SteelCol, "เสาเหล็ก"}, {Tool::SteelBeam, "คานเหล็ก"}, {Tool::Plate, "แผ่นเหล็ก + น็อต"},
                                              {Tool::Weld, "ตัดชนเชื่อม"}, {Tool::Slab, "พื้น"}, {Tool::Drop, "ดรอปพื้น"},
                                              {Tool::AluProfile, "โปรไฟล์อลูมิเนียม"}, {Tool::Curtain, "ผนังกระจก (Curtain wall)"},
@@ -1085,6 +1092,24 @@ void MainWindow::fillToolSettings() {
       tnum("ความสูง", "glass.h", 10, 1e5, 0, mm);
       tnum("ขอบล่างที่ระดับ +", "glass.z", -1e6, 1e6, 0, mm);
       break;
+    case Tool::Cut: {
+      sub->setText("ตัดช่องเปิด / เจาะรู ผนัง อลูมิเนียม แผ่น ACP แผ่นชีท และชิ้นงานทุกแบบ");
+      tchoice("รูปช่อง", "cut.round", {"สี่เหลี่ยม (ช่องเปิด)", "วงกลม (รูเจาะ)"}, {0, 1});
+      tnum("ความลึก (0 = ทะลุ)", "cut.depth", 0, 1e6, 1, mm);
+      tcheck("ทะลุชิ้นที่ซ้อนกันด้วย (ผนัง + โครง + ACP)", "cut.stack");
+      tnum("ชั้นห่างกันไม่เกิน", "cut.gap", 0, 5000, 0, mm);
+      propsLay->addLayout(form);
+      form = nullptr;
+      QLabel* i = new QLabel(
+          "<b>วิธีใช้</b><br>1. คลิกหน้าเรียบของชิ้นงานที่มุมแรกของช่อง (จับจุดมุม กึ่งกลาง เส้นแปลนได้)<br>"
+          "2. คลิกมุมตรงข้าม หรือพิมพ์ <b>กว้าง,สูง</b> เช่น 1200,1500 แล้ว Enter · วงกลมพิมพ์เส้นผ่านศูนย์กลาง<br><br>"
+          "ทะลุ = ทะลุชิ้นที่คลิก และชั้นที่ติดกัน แต่ไม่ไปโดนผนังฝั่งตรงข้าม · เลือกหลายชิ้นไว้ก่อน = ตัดเฉพาะชิ้นที่เลือก<br>"
+          "แผ่น ACP / ชีท: รูขึ้นในแผ่นคลี่และไฟล์ DXF (เลเยอร์ CUT) ให้ด้วย");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
+    }
     case Tool::Panel:
     case Tool::Sheet: {
       QString pre = t == Tool::Panel ? "acp." : "sheet.";
@@ -1324,12 +1349,15 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       pnum("หักค่าพับ (−1 อัตโนมัติ)", "bd", -1, -1, 100, 2, mm);
       propsLay->addLayout(form);
       FlatView* fv = new FlatView;
-      fv->fl = Build::flatPattern(f);
+      fv->fl = Build::flatPattern(f, &model);
       fv->acp = !sheet;
       propsLay->addWidget(fv);
-      QLabel* fi = new QLabel(QString("ค่าหักต่อการพับ 90° = %1 มม. · %2")
+      QString cuts;
+      if (int nh = fv->fl.holes.size() + fv->fl.circles.size()) cuts += QString(" · ช่องตัด/รูเจาะ %1 จุด อยู่ในแผ่นคลี่แล้ว").arg(nh);
+      if (fv->fl.skipped) cuts += QString(" · มี %1 ช่องอยู่บนปีกหรือไม่ทะลุ จึงไม่ได้ใส่ในแผ่นคลี่").arg(fv->fl.skipped);
+      QLabel* fi = new QLabel(QString("ค่าหักต่อการพับ 90° = %1 มม. · %2%3")
                                   .arg(num(fv->fl.bendDeduction))
-                                  .arg(sheet ? "คิดจากรัศมีพับและ K-factor" : "แผ่นคอมโพสิต: เซาะร่องด้านหลังแล้วพับ"));
+                                  .arg(sheet ? "คิดจากรัศมีพับและ K-factor" : "แผ่นคอมโพสิต: เซาะร่องด้านหลังแล้วพับ", cuts));
       fi->setObjectName("muted");
       fi->setWordWrap(true);
       propsLay->addWidget(fi);
