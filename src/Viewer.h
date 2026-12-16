@@ -226,8 +226,12 @@ private:
   Tool cur = Tool::Select;
   int stage = 0;
   int cutBody = 0;                  // cut tool: the part whose face was clicked
-  bool cutRound() const { return tp.value("cut.round") > 0.5; }
+  bool cutRound() const { return std::lround(tp.value("cut.kind")) == 1; }
+  bool cutLine() const { return std::lround(tp.value("cut.kind")) == 2; }  // a line at any angle: cut one side off
+  int cutSide = 0;                  // line cut: the side shown as cut off (+1 / -1), 0 = none yet
   void cutCommit(const SkShape& s);
+  void cutLineMove(const QPoint& pos);
+  void cutLineCommit(const QPointF& side);
   Plane3 dPlane;
   int dHost = 0;
   QPointF a0, a1;

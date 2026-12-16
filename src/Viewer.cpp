@@ -792,6 +792,10 @@ QString Viewer::toolHint() const {
     case Tool::Chamfer: return QString("คลิกขอบที่จะลบเหลี่ยม แล้วพิมพ์ระยะ กด Enter (ตอนนี้ %1 มม.)").arg(fmt(vChamfer));
     case Tool::Shell: return QString("คลิกหน้าที่จะเปิดออก แล้วพิมพ์ความหนาผนัง กด Enter (ตอนนี้ %1 มม.)").arg(fmt(vShell));
     case Tool::Cut:
+      if (cutLine())
+        return stage == 0 ? "ตัดแนวเส้น: คลิกจุดแรกบนหน้าชิ้นงาน (จับจุดได้)"
+               : stage == 1 ? "คลิกจุดที่สองของเส้นตัด หรือพิมพ์มุม เช่น 30 แล้ว Enter (ได้ทุกองศา) · Esc ยกเลิก"
+                            : "คลิกด้านที่จะตัดทิ้ง (ส่วนสีแดง) · Esc ยกเลิก";
       return stage == 1 ? (cutRound() ? "คลิกขอบรู หรือพิมพ์เส้นผ่านศูนย์กลาง Enter · Esc ยกเลิก"
                                       : "คลิกมุมตรงข้าม หรือพิมพ์ กว้าง,สูง เช่น 1200,1500 Enter · Esc ยกเลิก")
                         : (cutRound() ? "คลิกหน้าเรียบของผนัง / อลูมิเนียม / แผ่น ACP ตรงจุดศูนย์กลางรู (จับจุดได้)"
@@ -1112,12 +1116,35 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
           setStatus("คลิกบนหน้าเรียบของชิ้นงานที่จะตัด (ผนัง อลูมิเนียม แผ่น ACP)");
           break;
         }
+        // an opening can be turned to any angle on the face
+        const double ang = cutLine() ? 0 : tp.value("cut.ang", 0);
+        if (std::abs(ang) > 1e-9) pl.x.Rotate(gp_Ax1(pl.o, pl.n), ang * M_PI / 180);
         dPlane = pl;
         dHost = cutBody = h.body;
         gp_Pnt p = h.hasP ? h.p : Model::faceRef(h.face).c;
         QPointF q;
         a0 = a1 = snapUV(pos, dPlane, q) ? q : dPlane.uv(p);
         stage = 1;
+        cutSide = 0;
+        sayHint();
+      } else if (cutLine() && stage == 1) {
+        QPointF q;
+        if (snapUV(pos, dPlane, q, &a0)) a1 = q;
+        clearSnap();
+        if (QLineF(a0, a1).length() > 1e-6) {
+          stage = 2;
+          cutSide = 0;
+          cutLineMove(pos);
+          sayHint();
+        }
+      } else if (cutLine()) {
+        gp_Pnt p;
+        if (rayPlane(pos, dPlane, p)) {
+          stage = 0;
+          clearPreview();
+          clearSnap();
+          cutLineCommit(dPlane.uv(p));
+        }
         sayHint();
       } else {
         QPointF q;
@@ -1265,7 +1292,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
     redraw(false);
     return;
   }
-  if (stage == 1) {
+  if (stage >= 1) {
     // while drawing, the hover highlight would hide the rubber band
     if (ctx->HasDetected()) ctx->ClearDetected(Standard_False);
     sketchMove(pos);
@@ -1300,6 +1327,11 @@ void Viewer::sketchMove(const QPoint& pos) {
     if (shiftAxis < 0 && lastAxis >= 0) shiftAxis = lastAxis;
   } else {
     shiftAxis = -1;
+  }
+  if (cur == Tool::Cut && cutLine()) {
+    cutLineMove(pos);
+    redraw(false);
+    return;
   }
   if (stage == 1) {
     QPointF q;
@@ -1612,6 +1644,21 @@ bool Viewer::typed(const QString& text) {
       sayHint();
       return true;
     case Tool::Cut:
+      if (cutLine()) {
+        if (stage == 1) {
+          // the angle of the cut line on the face, any angle
+          double a = n[0] * M_PI / 180;
+          a1 = a0 + QPointF(1000 * std::cos(a), 1000 * std::sin(a));
+          stage = 2;
+          cutSide = 0;
+          clearSnap();
+          cutLineMove(mapFromGlobal(QCursor::pos()));
+          sayHint();
+          redraw(false);
+          return true;
+        }
+        return stage == 2;
+      }
       if (stage == 1) {
         if (cutRound()) {
           double ang = QLineF(a0, a1).length() < 1e-9 ? 0 : std::atan2(a1.y() - a0.y(), a1.x() - a0.x());

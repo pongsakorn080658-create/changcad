@@ -10,6 +10,7 @@
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QAbstractSpinBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -266,8 +267,45 @@ const Ws& wsById(const QString& id) {
 }
 }  // namespace
 
+// The mouse wheel over a number box or a list in the side panel scrolls the panel; it changes the value only
+// after the box was clicked (no more sizes changing by themselves while scrolling)
+namespace {
+class WheelGuard : public QObject {
+public:
+  using QObject::QObject;
+  // the number box or list a widget belongs to (a number box's text field is its child)
+  static QWidget* box(QObject* o) {
+    QWidget* w = qobject_cast<QWidget*>(o);
+    for (int i = 0; w && i < 2; ++i, w = w->parentWidget())
+      if (qobject_cast<QAbstractSpinBox*>(w) || qobject_cast<QComboBox*>(w)) return w;
+    return nullptr;
+  }
+  bool eventFilter(QObject* o, QEvent* e) override {
+    switch (e->type()) {
+      case QEvent::MouseButtonPress:
+        if (QWidget* b = box(o)) b->setProperty("wheelOk", true);
+        break;
+      case QEvent::FocusOut:
+        if (QWidget* b = box(o)) b->setProperty("wheelOk", false);
+        break;
+      case QEvent::Wheel:
+        if (QWidget* b = box(o)) {
+          if (b->property("wheelOk").toBool() && b->hasFocus()) break;
+          if (QWidget* p = b->parentWidget()) QCoreApplication::sendEvent(p, e);
+          return true;
+        }
+        break;
+      default:
+        break;
+    }
+    return false;
+  }
+};
+}  // namespace
+
 // ---------------------------------------------------------------- construction
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+  qApp->installEventFilter(new WheelGuard(this));
   setWindowIcon(logoIcon(32));
   QWidget* root = new QWidget;
   root->setObjectName("root");
@@ -1978,6 +2016,31 @@ void MainWindow::fillProps() {
       case FT::Chamfer: num("ระยะลบเหลี่ยม", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
       case FT::Shell: num("ความหนาผนัง", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
       case FT::Cut: {
+        if (f->s("kind") == "line" && f->p3.size() >= 3) {
+          QPointF a = f->pl.uv(f->p3[0]), b = f->pl.uv(f->p3[1]);
+          double ang = std::atan2(b.y() - a.y(), b.x() - a.x()) * 180 / M_PI;
+          // turning the line keeps the side that is cut off
+          num("มุมเส้นตัด", ang, -360, 360, 2, "°", [](Feature& g, double v) {
+            if (g.p3.size() < 3) return;
+            QPointF a = g.pl.uv(g.p3[0]), b = g.pl.uv(g.p3[1]), sp = g.pl.uv(g.p3[2]);
+            QPointF d = b - a;
+            double side = d.x() * (sp.y() - a.y()) - d.y() * (sp.x() - a.x()) >= 0 ? 1 : -1;
+            double len = std::max(1.0, std::hypot(d.x(), d.y())), r = v * M_PI / 180;
+            QPointF nd(std::cos(r), std::sin(r));
+            QPointF nb = a + nd * len, ns = a + QPointF(-nd.y(), nd.x()) * (100 * side);
+            g.p3[1] = g.pl.at(nb.x(), nb.y());
+            g.p3[2] = g.pl.at(ns.x(), ns.y());
+          });
+          num("เอียงใบตัด", f->p("bevel"), -89, 89, 1, "°", [](Feature& g, double v) { g.P["bevel"] = v; });
+          const Body* tb = model.body(f->body);
+          QLabel* info = new QLabel(QString("ตัดชิ้น: %1 · มุมนับจากแนวนอนของหน้าที่คลิก · เอียงใบตัด 45° = ตัดเฉียงชนมุม").arg(tb ? tb->name : QString("-")));
+          info->setObjectName("muted");
+          info->setWordWrap(true);
+          propsLay->addLayout(form);
+          form = new QFormLayout;
+          propsLay->addWidget(info);
+          break;
+        }
         if (f->shapes.size() == 1 && f->shapes[0].t == "rect") {
           const SkShape& s = f->shapes[0];
           num("กว้าง", std::abs(s.v[2]), 0.1, 1e6, 1, mm, [](Feature& g, double v) { g.shapes[0].v[2] = g.shapes[0].v[2] < 0 ? -v : v; });

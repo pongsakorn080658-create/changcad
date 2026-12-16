@@ -437,6 +437,13 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
     case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
     case FT::Cut: {
+      if (f.s("kind") == "line" && f.p3.size() >= 2) {
+        QPointF a = f.pl.uv(f.p3[0]), b = f.pl.uv(f.p3[1]);
+        double ang = std::fmod(std::atan2(b.y() - a.y(), b.x() - a.x()) * 180 / M_PI + 360, 180);
+        QString t = QString("ตัดแนวเส้น %1°").arg(num(ang));
+        if (std::abs(f.p("bevel")) > 1e-9) t += QString(" เอียง %1°").arg(num(f.p("bevel")));
+        return t;
+      }
       const double dep = f.p("depth");
       const QString how = dep > 0 ? QString(" ลึก %1").arg(num(dep)) : QString(" ทะลุ");
       if (f.shapes.size() == 1 && f.shapes[0].t == "circle") return QString("เจาะรู Ø%1").arg(num(f.shapes[0].v[2] * 2)) + how;

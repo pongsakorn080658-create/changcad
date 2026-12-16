@@ -46,6 +46,8 @@ Flat flatPattern(const Feature& f, const Model* m = nullptr);  // m: also the op
 // ---- openings (ตัดเจาะ)
 // the cutting solid of a Cut step: its drawing pushed from `front` mm in front of the face to `back` mm behind it
 TopoDS_Shape cutTool(const Feature& f, double front, double back);
+// a line cut: the solid that takes off one side of the plane through the line (see FT::Cut, S kind "line")
+TopoDS_Shape lineCutTool(const Feature& f, const TopoDS_Shape& target);
 // the Cut steps for an opening drawn on a face of `clicked`: one per part it goes through, among `cand`
 // (through: the clicked part and the parts stacked on it with gaps up to `gap`)
 QVector<Feature> cutPlan(const Model& m, const Feature& base, int clicked, QVector<int> cand, double gap, QString* err = nullptr);

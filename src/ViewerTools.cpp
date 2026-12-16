@@ -16,6 +16,7 @@
 #include <AIS_Point.hxx>
 #include <AIS_TextLabel.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -778,7 +779,7 @@ void Viewer::keepCopying(const QPoint& pos) {
 }
 
 bool Viewer::busy() const {
-  return stage == 1 || !bpath.isEmpty() || mvStage == 2 || dragOn || pushActive || weldFirst || dropBody || rtStage >= 2 ||
+  return stage >= 1 || !bpath.isEmpty() || mvStage == 2 || dragOn || pushActive || weldFirst || dropBody || rtStage >= 2 ||
          !measure.isEmpty();
 }
 
@@ -1306,6 +1307,16 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
       f.P["w"] = W;
       f.P["h"] = Hh;
       f.P["t"] = t;
+      // the fold angle applies to every fold that does not give its own (25 -> 25@45)
+      const double fa = tp.value(pre + "fa", 90);
+      if (std::abs(fa - 90) > 1e-9) {
+        QStringList parts;
+        for (QString part : e.split(QRegularExpression("[,;/]+"), Qt::SkipEmptyParts)) {
+          part = part.trimmed();
+          parts << (part.contains('@') || part == "0" ? part : part + "@" + fmt(fa));
+        }
+        e = parts.join(", ");
+      }
       for (int i = 0; i < 4; ++i) f.S[QString("e%1").arg(i)] = e;
       emit commit(f);
       setStatus(acp ? "วางแผ่นคอมโพสิตแล้ว · แก้ปีกแต่ละด้าน ดูแผ่นคลี่ และส่งออก DXF ได้ในแผงค่า" : "วางแผ่นชีทแล้ว · แก้การพับและดูแผ่นคลี่ในแผงค่า");
@@ -1619,7 +1630,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5},
-        {"cut.depth", 0}, {"cut.stack", 1}, {"cut.gap", 200}, {"cut.round", 0}};
+        {"cut.depth", 0}, {"cut.stack", 1}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90}};
   ts = {{"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
         {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
         {"cw.ms", "MUL 65x150x2.5"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"}};
@@ -2164,4 +2175,68 @@ void Viewer::cutCommit(const SkShape& s) {
   }
   if (fs.size() == 1) emit commit(fs[0]);
   else emit commitMany(fs, QString("%1 ผ่าน %2 ชิ้น").arg(Model::featureTitle(base)).arg(fs.size()));
+}
+
+// line cut: the line follows the mouse (any angle, snapping), then the side to cut off shows in red
+void Viewer::cutLineMove(const QPoint& pos) {
+  if (!model || !model->shape.contains(cutBody)) return;
+  const TopoDS_Shape& body = model->shape[cutBody];
+  Bnd_Box bb;
+  BRepBndLib::Add(body, bb);
+  const double L = bb.IsVoid() ? 1e4 : std::sqrt(bb.SquareExtent()) + 10;
+  if (stage == 1) {
+    QPointF q;
+    if (snapUV(pos, dPlane, q, &a0)) a1 = q;
+    QLineF l(a0, a1);
+    if (l.length() < 1e-6) return;
+    QPointF d = (a1 - a0) / l.length();
+    showPreview(BRepBuilderAPI_MakeEdge(dPlane.at(a0.x() - d.x() * L, a0.y() - d.y() * L), dPlane.at(a0.x() + d.x() * L, a0.y() + d.y() * L)).Edge(),
+                false, rgb(CUTC));
+    double ang = std::fmod(std::atan2(d.y(), d.x()) * 180 / M_PI + 360, 180);
+    setStatus(QString("เส้นตัด มุม %1° ยาว %2 มม. · พิมพ์มุมแล้ว Enter ได้").arg(fmt(ang), fmt(l.length())));
+    return;
+  }
+  gp_Pnt p;
+  if (!rayPlane(pos, dPlane, p)) return;
+  QPointF sp = dPlane.uv(p), d = a1 - a0;
+  int side = (d.x() * (sp.y() - a0.y()) - d.y() * (sp.x() - a0.x())) >= 0 ? 1 : -1;
+  if (side == cutSide) return;
+  cutSide = side;
+  Feature f;
+  f.type = FT::Cut;
+  f.pl = dPlane;
+  f.S["kind"] = "line";
+  f.P["bevel"] = tp.value("cut.bevel", 0);
+  f.p3 = {dPlane.at(a0.x(), a0.y()), dPlane.at(a1.x(), a1.y()), p};
+  TopoDS_Shape t = Build::lineCutTool(f, body);
+  TopoDS_Shape off;
+  if (!t.IsNull()) {
+    try {
+      BRepAlgoAPI_Common op(body, t);
+      if (!op.HasErrors()) off = op.Shape();
+    } catch (...) {
+    }
+  }
+  if (!off.IsNull()) showPreview(off, true, rgb(CUTC));
+  setStatus("ส่วนสีแดงจะถูกตัดทิ้ง · คลิกเพื่อตัด · เลื่อนเมาส์ไปอีกฝั่งเพื่อตัดอีกด้าน");
+}
+
+void Viewer::cutLineCommit(const QPointF& side) {
+  if (!model || !model->shape.contains(cutBody)) return;
+  Feature f;
+  f.type = FT::Cut;
+  f.pl = dPlane;
+  f.S["kind"] = "line";
+  f.P["bevel"] = tp.value("cut.bevel", 0);
+  f.p3 = {dPlane.at(a0.x(), a0.y()), dPlane.at(a1.x(), a1.y()), dPlane.at(side.x(), side.y())};
+  QVector<int> ids = selMany.size() > 1 && selMany.contains(cutBody) ? selMany : QVector<int>{cutBody};
+  QVector<Feature> fs;
+  for (int id : ids) {
+    if (!model->shape.contains(id)) continue;
+    f.body = id;
+    fs.push_back(f);
+  }
+  cutSide = 0;
+  if (fs.size() == 1) emit commit(fs[0]);
+  else if (!fs.isEmpty()) emit commitMany(fs, QString("%1 %2 ชิ้น").arg(Model::featureTitle(f)).arg(fs.size()));
 }

@@ -2,6 +2,8 @@
 #include "Build.h"
 
 #include <QFile>
+#include <QPainterPath>
+#include <QPolygonF>
 #include <QRegularExpression>
 #include <QTextStream>
 
@@ -1050,6 +1052,45 @@ TopoDS_Shape cutTool(const Feature& f, double front, double back) {
   return BRepPrimAPI_MakePrism(face, gp_Vec(pl.n) * -(front + back)).Shape();
 }
 
+// the cutting plane of a line cut through A-B: its normal, pointing to the side that goes (where S is)
+static bool linePlane(const gp_Pnt& A, const gp_Pnt& B, const gp_Pnt& S, const gp_Dir& n, double bevelDeg, gp_Vec& mm) {
+  gp_Vec ab(A, B);
+  if (ab.Magnitude() < 1e-6) return false;
+  gp_Dir u(ab);
+  gp_Vec w(n);
+  const double bev = bevelDeg * M_PI / 180;
+  if (std::abs(bev) > 1e-12) w.Rotate(gp_Ax1(A, u), bev);
+  mm = gp_Vec(u).Crossed(w);
+  if (mm.Magnitude() < 1e-9) return false;
+  mm.Normalize();
+  gp_Vec side = gp_Vec(n).Crossed(gp_Vec(u));
+  if (side.Dot(gp_Vec(A, S)) < 0) side.Reverse();
+  if (mm.Dot(side) < 0) mm.Reverse();
+  return true;
+}
+
+// A line cut: everything on one side of a plane through the line A-B (p3[0], p3[1]) is cut off, the side where
+// p3[2] is. The plane goes straight into the face, or tilted about the line by P bevel (degrees).
+TopoDS_Shape lineCutTool(const Feature& f, const TopoDS_Shape& target) {
+  if (f.p3.size() < 3) return TopoDS_Shape();
+  const gp_Pnt A = f.p3[0], B = f.p3[1];
+  gp_Vec mm;
+  if (!linePlane(A, B, f.p3[2], f.pl.n, f.p("bevel"), mm)) return TopoDS_Shape();
+  gp_Dir u(gp_Vec(A, B));
+  double D = 1e5;
+  Bnd_Box bb;
+  if (!target.IsNull()) BRepBndLib::Add(target, bb);
+  if (!bb.IsVoid()) {
+    double x0, y0, z0, x1, y1, z1;
+    bb.Get(x0, y0, z0, x1, y1, z1);
+    D = std::sqrt(bb.SquareExtent()) + A.Distance(gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2)) + 10;
+  }
+  gp_Dir N(mm), X(u);
+  gp_Vec Y = gp_Vec(N).Crossed(gp_Vec(X));
+  gp_Pnt o = A.Translated(gp_Vec(X) * -D + Y * -D);
+  return BRepPrimAPI_MakeBox(gp_Ax2(o, N, X), 2 * D, 2 * D, D).Shape();
+}
+
 // One Cut step per part the opening goes through. "Through" (depth 0) goes through the clicked part and the parts
 // stacked on it (wall + frame + ACP) with gaps up to `gap`, but not on to a part further away (the far wall of the
 // same room, even when it is the same part).
@@ -1151,7 +1192,9 @@ QVector<Feature> cutPlan(const Model& m, const Feature& base, int clicked, QVect
 }
 
 // cut-outs on the panel's face, in flat pattern coordinates (the face keeps the panel plane's x, y)
+static void clipFlat(Flat& out, const Feature& pf, const QVector<QPair<gp_Pnt, gp_Vec>>& halves);
 static void addCuts(Flat& out, const Feature& pf, const Model& m) {
+  QVector<QPair<gp_Pnt, gp_Vec>> halves;  // line cuts: a point on the plane, normal towards the part cut off
   gp_Trsf T;  // panel as built -> where it is when the cut is made
   bool after = false;
   const double t = std::max(0.1, pf.p("t", 4));
@@ -1168,6 +1211,13 @@ static void addCuts(Flat& out, const Feature& pf, const Model& m) {
     if (g.type != FT::Cut) continue;
     const double dep = g.p("depth");
     const gp_Trsf inv = T.Inverted();
+    if (g.s("kind") == "line") {
+      gp_Vec mm;
+      if (g.p3.size() >= 3 &&
+          linePlane(g.p3[0].Transformed(inv), g.p3[1].Transformed(inv), g.p3[2].Transformed(inv), g.pl.n.Transformed(inv), g.p("bevel"), mm))
+        halves.push_back({g.p3[0].Transformed(inv), mm});
+      continue;
+    }
     gp_Dir n = g.pl.n.Transformed(inv);
     if (std::abs(n.Dot(pf.pl.n)) < 1 - 1e-6 || (dep > 0 && dep < t - 1e-6)) {
       ++out.skipped;  // on a flange, or only a groove: not a hole in the flat sheet
@@ -1183,6 +1233,191 @@ static void addCuts(Flat& out, const Feature& pf, const Model& m) {
       if (q.size() >= 3) out.holes.push_back(q);
     }
   }
+  if (!halves.isEmpty()) clipFlat(out, pf, halves);
+}
+
+// the front skin of a flange, unrolled: pieces along the flat length s, each a straight run in (u outwards, w back)
+struct Run {
+  double s0, s1, u0, w0, u1, w1;
+};
+static QVector<Run> flangeRuns(const PanelGeo& g, const QVector<Fold>& fl, double over) {
+  QVector<Run> out;
+  double Pu = 0, Pw = 0, Du = 1, Dw = 0, Nu = 0, Nw = 1, s = 0;
+  auto rot = [](double& a, double& b, double t) {
+    double c = std::cos(t), sn = std::sin(t), x = a * c - b * sn, y = a * sn + b * c;
+    a = x, b = y;
+  };
+  for (int j = 0; j < fl.size(); ++j) {
+    double th = std::abs(fl[j].ang) * M_PI / 180, sgnA = fl[j].ang >= 0 ? 1 : -1;
+    double sb = (g.r + g.t) * std::tan(th / 2);
+    double ba = th * (g.r + g.K * g.t);
+    if (over >= 0) ba = std::max(0.0, 2 * sb - over * (th / (M_PI / 2)));
+    double al = th * g.kf;
+    double qu = Pu + Du * ba, qw = Pw + Dw * ba;
+    if (al >= 1e-4 && ba >= 1e-9) {
+      double rho = ba / al, ri = std::max(0.0, rho - g.K * g.t), rf = sgnA > 0 ? ri + g.t : ri;
+      double Cu = Pu + Nu * rf * sgnA, Cw = Pw + Nw * rf * sgnA;
+      double dir = (Du * Nw - Dw * Nu) > 0 ? 1 : -1, a = sgnA * al * dir;
+      double vu = Pu - Cu, vw = Pw - Cw;
+      rot(vu, vw, a);
+      qu = Cu + vu, qw = Cw + vw;
+      rot(Du, Dw, a);
+      rot(Nu, Nw, a);
+    }
+    if (ba > 1e-9) out.push_back({s, s + ba, Pu, Pw, qu, qw});
+    s += ba, Pu = qu, Pw = qw;
+    double straight = fl[j].len - sb - (j + 1 < fl.size() ? (g.r + g.t) * std::tan(std::abs(fl[j + 1].ang) * M_PI / 360) : 0);
+    straight = std::max(0.0, straight);
+    if (straight > 1e-9) out.push_back({s, s + straight, Pu, Pw, Pu + Du * straight, Pw + Dw * straight});
+    s += straight, Pu += Du * straight, Pw += Dw * straight;
+  }
+  return out;
+}
+
+// line cuts on a folded panel: each flat piece (the face, every straight run and bend of every flange) maps to
+// the 3D panel by an affine map, so its part on the kept side of each cutting plane is a straight clip in the flat
+static void clipFlat(Flat& out, const Feature& pf, const QVector<QPair<gp_Pnt, gp_Vec>>& halves) {
+  PanelGeo g = panelGeo(pf);
+  const double x0 = g.sb[3], x1 = g.W - g.sb[1], y0 = g.sb[0], y1 = g.H - g.sb[2];
+  const Plane3& pl = pf.pl;
+  const gp_Vec X(pl.x), Y(pl.y()), back(-gp_Vec(pl.n));
+  const double over = pf.p("bd", -1);
+  struct Piece {
+    QPointF c[4];   // flat corners: c0, c1 = c0 + a, c3 = c0 + b
+    gp_Pnt p[4];    // the same corners on the panel
+  };
+  QVector<Piece> pcs;
+  pcs.push_back({{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, {pl.at(x0, y0), pl.at(x1, y0), pl.at(x1, y1), pl.at(x0, y1)}});
+  // per edge: where it starts and runs along (flat and 3D), and which way is out (flat and 3D)
+  struct Edge {
+    QPointF a, b, out2;
+    gp_Pnt A, B;
+    gp_Vec U;
+  };
+  const Edge E[4] = {{{x0, y0}, {x1, y0}, {0, -1}, pl.at(x0, y0), pl.at(x1, y0), -Y},
+                     {{x1, y0}, {x1, y1}, {1, 0}, pl.at(x1, y0), pl.at(x1, y1), X},
+                     {{x0, y1}, {x1, y1}, {0, 1}, pl.at(x0, y1), pl.at(x1, y1), Y},
+                     {{x0, y0}, {x0, y1}, {-1, 0}, pl.at(x0, y0), pl.at(x0, y1), -X}};
+  QVector<QVector<Run>> runs(4);
+  for (int i = 0; i < 4; ++i) {
+    runs[i] = flangeRuns(g, g.e[i], over);
+    for (const Run& r : runs[i]) {
+      const Edge& e = E[i];
+      gp_Vec o0 = e.U * r.u0 + back * r.w0, o1 = e.U * r.u1 + back * r.w1;
+      pcs.push_back({{e.a + e.out2 * r.s0, e.b + e.out2 * r.s0, e.b + e.out2 * r.s1, e.a + e.out2 * r.s1},
+                     {e.A.Translated(o0), e.B.Translated(o0), e.B.Translated(o1), e.A.Translated(o1)}});
+    }
+  }
+  // the signed distance to a cutting plane is affine over a piece: from three corners
+  auto distFn = [&](const Piece& pc, const QPair<gp_Pnt, gp_Vec>& h) {
+    double d0 = gp_Vec(h.first, pc.p[0]).Dot(h.second), d1 = gp_Vec(h.first, pc.p[1]).Dot(h.second),
+           d3 = gp_Vec(h.first, pc.p[3]).Dot(h.second);
+    QPointF a = pc.c[1] - pc.c[0], b = pc.c[3] - pc.c[0];
+    double det = a.x() * b.y() - a.y() * b.x();
+    QPointF c0 = pc.c[0];
+    return [=](const QPointF& q) {
+      if (std::abs(det) < 1e-12) return d0;
+      QPointF v = q - c0;
+      double al = (v.x() * b.y() - v.y() * b.x()) / det, be = (a.x() * v.y() - a.y() * v.x()) / det;
+      return d0 + (d1 - d0) * al + (d3 - d0) * be;
+    };
+  };
+  QPainterPath kept;
+  kept.setFillRule(Qt::WindingFill);
+  bool any = false;
+  for (const Piece& pc : pcs) {
+    QVector<QPointF> poly{pc.c[0], pc.c[1], pc.c[2], pc.c[3]};
+    for (const auto& h : halves) {
+      auto d = distFn(pc, h);
+      QVector<QPointF> nx;
+      for (int k = 0; k < poly.size(); ++k) {
+        QPointF P = poly[k], Q = poly[(k + 1) % poly.size()];
+        double dp = d(P), dq = d(Q);
+        if (dp <= 1e-9) nx.push_back(P);
+        if ((dp < -1e-9 && dq > 1e-9) || (dp > 1e-9 && dq < -1e-9)) nx.push_back(P + (Q - P) * (dp / (dp - dq)));
+      }
+      poly = nx;
+      if (poly.size() < 3) break;
+    }
+    if (poly.size() < 3) continue;
+    QPainterPath pp;
+    pp.addPolygon(QPolygonF(poly));
+    pp.closeSubpath();
+    kept = any ? kept.united(pp) : pp;
+    any = true;
+  }
+  QPolygonF best;
+  double bestA = 0;
+  if (any)
+    for (const QPolygonF& q : kept.simplified().toFillPolygons()) {
+      double a = 0;
+      for (int k = 0; k + 1 < q.size(); ++k) a += q[k].x() * q[k + 1].y() - q[k + 1].x() * q[k].y();
+      if (std::abs(a) / 2 > bestA) bestA = std::abs(a) / 2, best = q;
+    }
+  if (best.size() < 4) {
+    ++out.skipped;  // nothing left, or something went wrong: keep the uncut pattern
+    return;
+  }
+  // clean: no closing point, no repeated or straight-through points
+  QVector<QPointF> o;
+  for (const QPointF& q : best)
+    if (o.isEmpty() || QLineF(o.last(), q).length() > 1e-6) o.push_back(q);
+  if (o.size() > 1 && QLineF(o.first(), o.last()).length() < 1e-6) o.pop_back();
+  for (bool again = true; again && o.size() > 3;) {
+    again = false;
+    for (int k = 0; k < o.size(); ++k) {
+      QPointF a = o[(k + o.size() - 1) % o.size()], b = o[k], c = o[(k + 1) % o.size()];
+      double cr = (b.x() - a.x()) * (c.y() - b.y()) - (b.y() - a.y()) * (c.x() - b.x());
+      if (std::abs(cr) < 1e-6 * std::max(1.0, QLineF(a, c).length())) {
+        o.remove(k);
+        again = true;
+        break;
+      }
+    }
+  }
+  out.outline = o;
+  out.box = QPolygonF(o).boundingRect();
+  // bend lines: the part on the kept side
+  out.bends.clear();
+  for (int i = 0; i < 4; ++i)
+    for (double s : g.bendAt[i]) {
+      const Edge& e = E[i];
+      for (const Run& r : runs[i]) {
+        if (s < r.s0 - 1e-9 || s > r.s1 + 1e-9) continue;
+        double f = r.s1 - r.s0 > 1e-12 ? (s - r.s0) / (r.s1 - r.s0) : 0;
+        gp_Vec off = e.U * (r.u0 + (r.u1 - r.u0) * f) + back * (r.w0 + (r.w1 - r.w0) * f);
+        gp_Pnt P = e.A.Translated(off), Q = e.B.Translated(off);
+        double t0 = 0, t1 = 1;
+        for (const auto& h : halves) {
+          double dp = gp_Vec(h.first, P).Dot(h.second), dq = gp_Vec(h.first, Q).Dot(h.second);
+          if (dp > 0 && dq > 0) t0 = 1, t1 = 0;
+          else if (dp > 0) t0 = std::max(t0, dp / (dp - dq));
+          else if (dq > 0) t1 = std::min(t1, dp / (dp - dq));
+        }
+        if (t1 - t0 > 1e-9) {
+          QPointF fa = e.a + e.out2 * s, fb = e.b + e.out2 * s;
+          out.bends.push_back(QLineF(fa + (fb - fa) * t0, fa + (fb - fa) * t1));
+        }
+        break;
+      }
+    }
+  // openings now in the part that was cut off go with it
+  auto keptOnFace = [&](const QPointF& q) {
+    for (const auto& h : halves)
+      if (gp_Vec(h.first, pl.at(q.x(), q.y())).Dot(h.second) > 1e-6) return false;
+    return true;
+  };
+  QVector<QVector<QPointF>> holes;
+  for (const auto& hl : out.holes) {
+    bool k = false;
+    for (const QPointF& q : hl) k = k || keptOnFace(q);
+    if (k) holes.push_back(hl);
+  }
+  out.holes = holes;
+  QVector<QPair<QPointF, double>> circles;
+  for (const auto& c : out.circles)
+    if (keptOnFace(c.first)) circles.push_back(c);
+  out.circles = circles;
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -1320,6 +1555,19 @@ bool Model::applyBuild(Feature& f) {
     case FT::Cut: {
       if (!shape.contains(f.body) || shape[f.body].IsNull()) {
         f.err = "ไม่พบชิ้นงานที่จะตัด";
+        return true;
+      }
+      if (f.s("kind") == "line") {
+        TopoDS_Shape t = Build::lineCutTool(f, shape[f.body]);
+        if (t.IsNull()) {
+          f.err = "เส้นตัดไม่ถูกต้อง";
+          return true;
+        }
+        combine(f, M_CUT, t);
+        if (envelope.contains(f.body)) {
+          BRepAlgoAPI_Cut op(envelope[f.body], t);
+          if (!op.HasErrors()) envelope[f.body] = op.Shape();
+        }
         return true;
       }
       if (f.shapes.isEmpty()) {

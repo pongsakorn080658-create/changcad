@@ -1094,17 +1094,27 @@ void MainWindow::fillToolSettings() {
       break;
     case Tool::Cut: {
       sub->setText("ตัดช่องเปิด / เจาะรู ผนัง อลูมิเนียม แผ่น ACP แผ่นชีท และชิ้นงานทุกแบบ");
-      tchoice("รูปช่อง", "cut.round", {"สี่เหลี่ยม (ช่องเปิด)", "วงกลม (รูเจาะ)"}, {0, 1});
-      tnum("ความลึก (0 = ทะลุ)", "cut.depth", 0, 1e6, 1, mm);
-      tcheck("ทะลุชิ้นที่ซ้อนกันด้วย (ผนัง + โครง + ACP)", "cut.stack");
-      tnum("ชั้นห่างกันไม่เกิน", "cut.gap", 0, 5000, 0, mm);
+      const bool line = std::lround(view->tp.value("cut.kind")) == 2;
+      tchoice("แบบตัด", "cut.kind", {"ช่องสี่เหลี่ยม", "รูกลม", "ตัดแนวเส้น ทุกองศา (ตัดทิ้งด้านหนึ่ง)"}, {0, 1, 2}, true);
+      if (line) {
+        tnum("เอียงใบตัด (0 = ตั้งฉากกับหน้า, 45 = ตัดเฉียงชนมุม)", "cut.bevel", -89, 89, 1, "°");
+      } else {
+        tnum("หมุนช่อง", "cut.ang", -360, 360, 1, "°");
+        tnum("ความลึก (0 = ทะลุ)", "cut.depth", 0, 1e6, 1, mm);
+        tcheck("ทะลุชิ้นที่ซ้อนกันด้วย (ผนัง + โครง + ACP)", "cut.stack");
+        tnum("ชั้นห่างกันไม่เกิน", "cut.gap", 0, 5000, 0, mm);
+      }
       propsLay->addLayout(form);
       form = nullptr;
       QLabel* i = new QLabel(
-          "<b>วิธีใช้</b><br>1. คลิกหน้าเรียบของชิ้นงานที่มุมแรกของช่อง (จับจุดมุม กึ่งกลาง เส้นแปลนได้)<br>"
-          "2. คลิกมุมตรงข้าม หรือพิมพ์ <b>กว้าง,สูง</b> เช่น 1200,1500 แล้ว Enter · วงกลมพิมพ์เส้นผ่านศูนย์กลาง<br><br>"
-          "ทะลุ = ทะลุชิ้นที่คลิก และชั้นที่ติดกัน แต่ไม่ไปโดนผนังฝั่งตรงข้าม · เลือกหลายชิ้นไว้ก่อน = ตัดเฉพาะชิ้นที่เลือก<br>"
-          "แผ่น ACP / ชีท: รูขึ้นในแผ่นคลี่และไฟล์ DXF (เลเยอร์ CUT) ให้ด้วย");
+          line ? "<b>วิธีใช้</b><br>1. คลิกจุดแรกบนหน้าชิ้นงาน (จับจุดได้)<br>2. คลิกจุดที่สอง หรือพิมพ์ <b>มุม</b> เช่น 30 แล้ว Enter (ได้ทุกองศา)<br>"
+                 "3. เลื่อนเมาส์ไปฝั่งที่จะทิ้ง (เห็นเป็นสีแดง) แล้วคลิก<br><br>"
+                 "ใช้ตัดปลายโปรไฟล์อลูมิเนียม/เหล็กเฉียง ตัดมุมผนัง ตัดแผ่น ACP เป็นรูปคางหมู · เลือกหลายชิ้นไว้ก่อน = ตัดทุกชิ้นที่เลือก<br>"
+                 "แผ่น ACP / ชีท: แนวตัดขึ้นในแผ่นคลี่และ DXF ให้ด้วย"
+               : "<b>วิธีใช้</b><br>1. คลิกหน้าเรียบของชิ้นงานที่มุมแรกของช่อง (จับจุดมุม กึ่งกลาง เส้นแปลนได้)<br>"
+                 "2. คลิกมุมตรงข้าม หรือพิมพ์ <b>กว้าง,สูง</b> เช่น 1200,1500 แล้ว Enter · วงกลมพิมพ์เส้นผ่านศูนย์กลาง<br><br>"
+                 "หมุนช่อง = ช่องเอียงได้ทุกองศา · ทะลุ = ทะลุชิ้นที่คลิก และชั้นที่ติดกัน แต่ไม่ไปโดนผนังฝั่งตรงข้าม · "
+                 "เลือกหลายชิ้นไว้ก่อน = ตัดเฉพาะชิ้นที่เลือก<br>แผ่น ACP / ชีท: รูขึ้นในแผ่นคลี่และไฟล์ DXF (เลเยอร์ CUT) ให้ด้วย");
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);
@@ -1116,6 +1126,7 @@ void MainWindow::fillToolSettings() {
       tnum("กว้าง (ด้านหน้า)", pre + "w", 10, 1e5, 1, mm);
       tnum("สูง (ด้านหน้า)", pre + "h", 10, 1e5, 1, mm);
       tnum("ความหนา", pre + "t", 0.3, 50, 2, mm);
+      tnum("มุมพับ", pre + "fa", 1, 179, 1, "°");
       ttext("ปีกพับทุกด้าน", pre + "e",
             "ความยาวปีกนอก เช่น 25 · พับหลายทบ: 25, 15 · กำหนดมุม: 25@90, 15@-90 · ไม่พับ: 0 · แก้แต่ละด้านได้หลังวาง");
       QLabel* i = new QLabel("ปีกเขียนแบบ <b>25</b> = พับ 90° ยาว 25 · <b>25, 15</b> = พับสองทบ · <b>25@90, 15@-90</b> = กำหนดมุมเอง · "
@@ -1329,6 +1340,31 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         QString key = QString("e%1").arg(i);
         text(QString::fromUtf8(side[i]), f.s(key, "25"), "เช่น 25 · 25, 15 · 25@90, 15@-90 · 0 = ไม่พับ",
              [key](Feature& g, const QString& v) { g.S[key] = v; });
+      }
+      // one angle for every fold of every edge (90 square, 45 ...)
+      {
+        QComboBox* ac = new QComboBox;
+        ac->addItems({"เลือก…", "90°", "45°", "135°", "30°", "60°"});
+        ac->setToolTip("ตั้งมุมพับให้ทุกปีกทีเดียว · แก้ทีละปีกได้ด้วย 25@45");
+        connect(ac, &QComboBox::activated, this, [this, id, ac, later](int i) {
+          static const double angs[] = {0, 90, 45, 135, 30, 60};
+          if (i <= 0 || i > 5) return;
+          double a = angs[i];
+          later([this, id, a] {
+            Feature* g = model.feat(id);
+            if (!g) return;
+            for (int k = 0; k < 4; ++k) {
+              QString key = QString("e%1").arg(k);
+              QStringList parts;
+              for (QString part : g->s(key, "25").split(QRegularExpression("[,;/]+"), Qt::SkipEmptyParts)) {
+                part = part.trimmed().section('@', 0, 0).trimmed();
+                parts << (part == "0" ? part : (std::abs(a - 90) < 1e-9 ? part : part + "@" + num(a)));
+              }
+              g->S[key] = parts.join(", ");
+            }
+          });
+        });
+        form->addRow("มุมพับทุกปีก", ac);
       }
       // fold: 0 = flat, 100 = fully folded
       {

@@ -626,6 +626,88 @@ static int selftest(const QString& outDir) {
       BRepGProp::VolumeProperties(c2.shape[w.body], g2);
       check(std::abs(std::abs(g2.Mass()) - cvol(w.body)) < 1e-3, "cuts saved and loaded");
     }
+    {
+      // ตัดแนวเส้นทุกองศา: a wall cut along a 60° line; ACP with 45° folds; ACP with a corner cut off (flat pattern)
+      Model d;
+      auto addD = [&](Feature f) {
+        f.id = d.newId();
+        d.feats.push_back(f);
+        return f.id;
+      };
+      auto dvol = [&](int body) {
+        GProp_GProps g;
+        if (d.shape.contains(body)) BRepGProp::VolumeProperties(d.shape[body], g);
+        return std::abs(g.Mass());
+      };
+      auto flatArea = [](const Build::Flat& fl) {
+        double a = 0;
+        for (int i = 0; i < fl.outline.size(); ++i) {
+          const QPointF &u = fl.outline[i], &v = fl.outline[(i + 1) % fl.outline.size()];
+          a += u.x() * v.y() - v.x() * u.y();
+        }
+        double h = 0;
+        for (const auto& c : fl.circles) h += M_PI * c.second * c.second;
+        for (const auto& q : fl.holes) {
+          double k = 0;
+          for (int i = 0; i < q.size(); ++i) k += q[i].x() * q[(i + 1) % q.size()].y() - q[(i + 1) % q.size()].x() * q[i].y();
+          h += std::abs(k) / 2;
+        }
+        return std::abs(a) / 2 - h;
+      };
+      Feature w;
+      w.type = FT::Wall;
+      w.pl.o = gp_Pnt(0, 50000, 0);
+      w.pts = {{0, 0}, {4000, 0}};
+      w.th = 200;
+      w.h = 2800;
+      w.body = d.addBody("wall", "plaster");
+      addD(w);
+      Feature lc;
+      lc.type = FT::Cut;
+      lc.S["kind"] = "line";
+      lc.pl.o = gp_Pnt(0, 49900, 0);
+      lc.pl.n = gp_Dir(0, -1, 0);
+      lc.pl.x = gp_Dir(1, 0, 0);
+      const double a60 = M_PI / 3;
+      lc.p3 = {lc.pl.at(1000, 0), lc.pl.at(1000 + 1000 * std::cos(a60), 1000 * std::sin(a60)), lc.pl.at(3000, 0)};
+      lc.body = w.body;
+      addD(lc);
+      Feature p45;
+      p45.type = FT::Panel;
+      p45.pl.o = gp_Pnt(0, 60000, 0);
+      p45.pl.n = gp_Dir(0, -1, 0);
+      p45.pl.x = gp_Dir(1, 0, 0);
+      p45.P["w"] = 600, p45.P["h"] = 1200, p45.P["t"] = 4;
+      p45.S["kind"] = "acp";
+      p45.S["e0"] = p45.S["e1"] = p45.S["e2"] = p45.S["e3"] = "25@45";
+      p45.body = d.addBody("acp 45", "acp_silver");
+      p45.id = addD(p45);
+      Feature pc = p45;
+      pc.pl.o = gp_Pnt(0, 70000, 0);
+      pc.S["e0"] = pc.S["e1"] = pc.S["e2"] = pc.S["e3"] = "25";
+      pc.body = d.addBody("acp corner", "acp_silver");
+      pc.id = addD(pc);
+      Feature cc;
+      cc.type = FT::Cut;
+      cc.S["kind"] = "line";
+      cc.pl = pc.pl;
+      cc.p3 = {pc.pl.at(300, 1300), pc.pl.at(700, 900), pc.pl.at(700, 1300)};  // the top right corner goes
+      cc.body = pc.body;
+      addD(cc);
+      d.rebuild();
+      for (const Feature& f : d.feats) check(f.err.isEmpty(), QString("line cut step %1 %2").arg(Model::featureTitle(f), f.err));
+      double keep = 1100.0 * 2800 + 2800.0 * 2800 / 2 / std::tan(a60);
+      check(std::abs(dvol(w.body) - keep * 200) < 10, QString("wall cut along a 60° line %1 ~ %2").arg(dvol(w.body)).arg(keep * 200));
+      check(Model::featureTitle(d.feats[1]).contains("60"), "line cut title shows the angle " + Model::featureTitle(d.feats[1]));
+      Build::Flat f45 = Build::flatPattern(*d.feat(p45.id), &d);
+      check(std::abs(dvol(p45.body) - flatArea(f45) * 4) < flatArea(f45) * 4 * 3e-3,
+            QString("45° folded ACP volume %1 = flat area x t %2").arg(dvol(p45.body)).arg(flatArea(f45) * 4));
+      Build::Flat fcut = Build::flatPattern(*d.feat(pc.id), &d);
+      check(fcut.outline.size() > 12 && fcut.skipped == 0, QString("flat pattern follows the corner cut (%1 corners)").arg(fcut.outline.size()));
+      check(std::abs(dvol(pc.body) - flatArea(fcut) * 4) < flatArea(fcut) * 4 * 5e-3,
+            QString("corner-cut ACP volume %1 = cut flat area x t %2").arg(dvol(pc.body)).arg(flatArea(fcut) * 4));
+      check(Build::writeFlatDxf(outDir + "/selftest-flat-line.dxf", {{"ACP45", f45}, {"CORNER", fcut}}, true, &err), "flat patterns with angles DXF " + err);
+    }
     // the parts cache gives the same result the second time, fast
     QElapsedTimer tm;
     tm.start();
