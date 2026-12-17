@@ -158,7 +158,14 @@ bool MainWindow::assignParts(Feature& f) {
     }
     case FT::Weld:
     case FT::Drop:
-    case FT::Move: return true;
+    case FT::Move:
+    case FT::Boolean:
+    case FT::Pattern: return true;
+    case FT::Part: {
+      if (f.body) return true;
+      f.body = mk(Model::featureTitle(f), defaultMat(), "ชิ้นส่วน");
+      return true;
+    }
     default: return false;
   }
 }
@@ -345,6 +352,43 @@ void MainWindow::viewMenu(int body, const QPoint& global) {
     m.addAction("คัดลอก\tCtrl+C", this, [this] { setTool(Tool::Copy); });
     m.addAction("หมุน\tQ", this, [this] { setTool(Tool::Rotate); });
     m.addAction("สะท้อน\tShift+M", this, [this] { setTool(Tool::Mirror); });
+    if (sel.size() == 2) {
+      QMenu* bm = m.addMenu("รวม / ตัดชิ้นงาน (Boolean)");
+      auto addBool = [&](const QString& label, const QString& op) {
+        bm->addAction(label, this, [this, sel, op, label] {
+          Feature f;
+          f.type = FT::Boolean;
+          f.body = sel[0];
+          f.src = sel[1];
+          f.S["op"] = op;
+          f.P["keep"] = 0;
+          onCommitMany({f}, label);
+        });
+      };
+      addBool("รวมเนื้อชิ้นงาน (Union)", "union");
+      addBool("ตัดเนื้อชิ้นงาน (Subtract: ชิ้นแรก − ชิ้นสอง)", "subtract");
+      addBool("เก็บเฉพาะส่วนซ้อนทับ (Intersect)", "intersect");
+    }
+    if (sel.size() == 1) {
+      QMenu* pm = m.addMenu("ทำซ้ำ (Pattern)");
+      auto addPat = [&](const QString& label, const QString& kind, int axis) {
+        pm->addAction(label, this, [this, sel, kind, axis, label] {
+          Feature f;
+          f.type = FT::Pattern;
+          f.body = sel[0];
+          f.S["kind"] = kind;
+          f.P["n"] = 4;
+          f.P["axis"] = axis;
+          f.P["step"] = 100;
+          f.P["ang"] = kind == "circular" ? 90 : 30;
+          f.P["pitch"] = 20;
+          onCommitMany({f}, label + " · ปรับจำนวน/ระยะได้ที่แผงขวา");
+        });
+      };
+      addPat("ทำซ้ำตามแนวแกน (Linear Pattern)", "linear", 0);
+      addPat("ทำซ้ำรอบวง (Circular Pattern)", "circular", 2);
+      addPat("ทำซ้ำแบบเกลียว (Helical Pattern)", "helical", 2);
+    }
     m.addAction(sel.size() > 1 ? QString("ซ่อนที่เลือก (%1 ชิ้น)").arg(sel.size()) : QString("ซ่อนชิ้นนี้"), this, [this, sel] {
       pushUndo();
       for (int id : sel)
@@ -1429,7 +1473,116 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       if (std::abs(ang) > 1e-6) info(QString("หมุน %1°").arg(num(ang)));
       break;
     }
+    case FT::Boolean: {
+      QString op = f.s("op", "union");
+      int cur = op == "subtract" ? 1 : op == "intersect" ? 2 : 0;
+      choice("โหมด", {"รวมเนื้อ (Union)", "ตัดเนื้อ (Subtract)", "เก็บส่วนซ้อนทับ (Intersect)"}, cur,
+             [](Feature& g, int v) { g.S["op"] = v == 1 ? "subtract" : v == 2 ? "intersect" : "union"; });
+      choice("ชิ้นที่นำมาตัด/รวม", {"ซ่อนไว้", "เก็บชิ้นเดิมไว้ด้วย"}, f.p("keep", 0) > 0.5 ? 1 : 0,
+             [](Feature& g, int v) { g.P["keep"] = v; });
+      break;
+    }
+    case FT::Pattern: {
+      QString kind = f.s("kind", "linear");
+      int cur = kind == "circular" ? 1 : kind == "helical" ? 2 : 0;
+      choice("รูปแบบ", {"ตามแนวแกน (Linear)", "รอบวง (Circular)", "แบบเกลียว (Helical)"}, cur,
+             [](Feature& g, int v) { g.S["kind"] = v == 1 ? "circular" : v == 2 ? "helical" : "linear"; });
+      choice("แกน", {"แกน X", "แกน Y", "แกน Z"}, std::clamp(int(std::lround(f.p("axis", 0))), 0, 2),
+             [](Feature& g, int v) { g.P["axis"] = v; });
+      pnum("จำนวนชิ้น", "n", 4, 1, 200, 0, " ชิ้น");
+      if (kind == "linear") {
+        pnum("ระยะห่างต่อชิ้น", "step", 100, -1e6, 1e6, 1, mm);
+      } else if (kind == "circular") {
+        pnum("มุมห่างต่อชิ้น", "ang", 90, -360, 360, 1, "°");
+      } else {
+        pnum("มุมหมุนต่อชั้น", "ang", 30, -360, 360, 1, "°");
+        pnum("ระยะยกต่อชั้น", "pitch", 20, -1e5, 1e5, 1, mm);
+      }
+      break;
+    }
+    case FT::Part: {
+      QString k = f.s("kind", "shaft");
+      if (k == "shaft") {
+        pnum("Ø ช่วง 1", "d1", 20, 2, 1000, 1, mm); pnum("ยาว ช่วง 1", "l1", 40, 2, 5000, 1, mm);
+        pnum("Ø ช่วง 2 (กลาง)", "d2", 30, 2, 1000, 1, mm); pnum("ยาว ช่วง 2", "l2", 60, 2, 5000, 1, mm);
+        pnum("Ø ช่วง 3", "d3", 20, 2, 1000, 1, mm); pnum("ยาว ช่วง 3", "l3", 40, 2, 5000, 1, mm);
+      } else if (k == "bolt") {
+        pnum("ขนาดเกลียว (M)", "d", 10, 2, 100, 1, mm); pnum("ความยาวก้าน", "len", 40, 5, 1000, 1, mm);
+      } else if (k == "bearing") {
+        pnum("รูใน (ID)", "id", 20, 4, 500, 1, mm); pnum("ขอบนอก (OD)", "od", 47, 10, 1000, 1, mm);
+        pnum("ความหนา", "w", 14, 4, 200, 1, mm);
+      } else if (k == "spring") {
+        pnum("รัศมีขด", "r", 15, 3, 500, 1, mm); pnum("ขนาดลวด", "wire", 2.5, 0.5, 50, 2, mm);
+        pnum("ระยะพิตช์", "pitch", 8, 2, 200, 1, mm); pnum("จำนวนรอบ", "turns", 6, 1, 30, 0, " รอบ");
+      } else if (k == "handle") {
+        pnum("ระยะห่างขา", "span", 100, 20, 1000, 1, mm); pnum("ความสูง", "h", 35, 10, 300, 1, mm);
+        pnum("ความหนาจับ", "d", 12, 4, 80, 1, mm);
+      } else if (k == "lid") {
+        pnum("เส้นผ่านศูนย์กลาง", "d", 80, 10, 1000, 1, mm); pnum("ความหนาฝา", "t", 4, 1, 50, 1, mm);
+        pnum("ความลึกบ่าสวม", "lip", 8, 2, 100, 1, mm);
+      } else if (k == "text") {
+        pnum("กว้างป้าย", "w", 80, 10, 2000, 1, mm); pnum("สูงป้าย", "h", 28, 10, 1000, 1, mm);
+        pnum("ความหนา", "t", 4, 1, 50, 1, mm);
+      } else if (k == "loft") {
+        pnum("รัศมีฐาน (กลม)", "r1", 30, 2, 1000, 1, mm); pnum("ครึ่งกว้างยอด (เหลี่ยม)", "r2", 18, 2, 1000, 1, mm);
+        pnum("ความสูง", "h", 60, 5, 2000, 1, mm);
+      } else if (k == "divider") {
+        pnum("กว้าง", "w", 120, 20, 2000, 1, mm); pnum("ลึก", "d", 80, 20, 2000, 1, mm);
+        pnum("สูง", "h", 40, 10, 1000, 1, mm); pnum("หนาผนัง", "t", 3, 1, 30, 1, mm);
+        pnum("ช่องแนวกว้าง", "nx", 3, 1, 10, 0, " ช่อง"); pnum("ช่องแนวลึก", "ny", 2, 1, 10, 0, " ช่อง");
+      } else if (k == "wheel") {
+        pnum("เส้นผ่านศูนย์กลางล้อ", "d", 40, 10, 500, 1, mm); pnum("ความกว้างหน้าล้อ", "w", 14, 4, 200, 1, mm);
+        pnum("ขนาดเพลา", "axle", 6, 2, 100, 1, mm);
+      } else if (k == "joint") {
+        pnum("ความกว้างปีก", "w", 30, 10, 300, 1, mm); pnum("ความยาวบานพับ", "d", 10, 6, 300, 1, mm);
+      } else if (k == "snap") {
+        pnum("ความยาวขา", "l", 20, 8, 200, 1, mm); pnum("ความกว้าง", "w", 8, 3, 100, 1, mm);
+        pnum("ความหนา", "t", 2.5, 1, 20, 1, mm);
+      } else if (k == "pip") {
+        pnum("เส้นผ่านศูนย์กลางห่วง", "d", 30, 12, 300, 1, mm); pnum("ระยะเผื่อขยับ", "gap", 0.5, 0.3, 5, 2, mm);
+      }
+      break;
+    }
     default:
       break;
   }
+}
+
+
+// ---------------------------------------------------------------- 1-click yellow toolbar parts & safety check
+void MainWindow::quickPart(const QString& kind) {
+  Feature f;
+  f.type = FT::Part;
+  f.S["kind"] = kind;
+  onCommitMany({f}, QString("วาง %1 แล้ว · ปรับขนาดได้ที่แผงขวา").arg(Model::featureTitle(f)));
+  if (!model.bodies.isEmpty()) selectBody(model.bodies.last().id);
+}
+
+void MainWindow::checkToySafety() {
+  QStringList warns;
+  int checked = 0;
+  for (const Body& b : model.bodies) {
+    if (!model.bodyShown(b) || !model.shape.contains(b.id) || model.shape[b.id].IsNull()) continue;
+    ++checked;
+    Bnd_Box bb;
+    BRepBndLib::Add(model.placedShape(b.id), bb);
+    if (bb.IsVoid()) continue;
+    double x0, y0, z0, x1, y1, z1;
+    bb.Get(x0, y0, z0, x1, y1, z1);
+    double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+    double maxDim = std::max({dx, dy, dz}), minDim = std::min({dx, dy, dz});
+    if (maxDim < 31.7)
+      warns << QString("• %1: ขนาดเล็กกว่า 31.7 มม. (%2×%3×%4 มม.) เสี่ยงติดคอเด็กเล็ก")
+                   .arg(b.name, num(dx), num(dy), num(dz));
+    else if (minDim < 1.5)
+      warns << QString("• %1: มีด้านบางมาก (%2 มม.) อาจแตกหักหรือคม").arg(b.name, num(minDim));
+  }
+  if (checked == 0) {
+    toast("ยังไม่มีชิ้นงานให้ตรวจความปลอดภัย", true);
+    return;
+  }
+  QString msg = warns.isEmpty()
+                    ? QString("ตรวจแล้วทั้งหมด %1 ชิ้น — ผ่านเกณฑ์ขนาดปลอดภัยเบื้องต้นทั้งหมดครับ").arg(checked)
+                    : QString("ตรวจแล้ว %1 ชิ้น พบจุดที่ควรระวัง:\n\n%2").arg(checked).arg(warns.join("\n"));
+  QMessageBox::information(this, "ตรวจความปลอดภัยของเล่น", msg);
 }

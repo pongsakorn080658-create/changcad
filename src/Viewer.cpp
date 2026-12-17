@@ -558,6 +558,63 @@ void Viewer::setProjection(bool persp) {
   fitAll();
 }
 
+void Viewer::setSectionCut(int axis, double ratio) {
+  clipAxis = axis;
+  clipRatio = std::clamp(ratio, 0.0, 1.0);
+  if (view.IsNull()) return;
+  if (clipAxis == 0) {
+    if (!clipPlane.IsNull()) {
+      view->RemoveClipPlane(clipPlane);
+      clipPlane.Nullify();
+    }
+    redraw();
+    return;
+  }
+  Bnd_Box bb;
+  if (model) {
+    for (const Body& b : model->bodies) {
+      if (model->bodyShown(b) && model->shape.contains(b.id) && !model->shape[b.id].IsNull())
+        BRepBndLib::Add(model->placedShape(b.id), bb);
+    }
+  }
+  double x0 = -100, y0 = -100, z0 = 0, x1 = 100, y1 = 100, z1 = 100;
+  if (!bb.IsVoid()) bb.Get(x0, y0, z0, x1, y1, z1);
+  gp_Pln pln;
+  if (clipAxis == 1) {
+    double z = z0 + (z1 - z0) * clipRatio;
+    pln = gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, -1));
+  } else if (clipAxis == 2) {
+    double x = x0 + (x1 - x0) * clipRatio;
+    pln = gp_Pln(gp_Pnt(x, 0, 0), gp_Dir(-1, 0, 0));
+  } else {
+    double y = y0 + (y1 - y0) * clipRatio;
+    pln = gp_Pln(gp_Pnt(0, y, 0), gp_Dir(0, -1, 0));
+  }
+  if (clipPlane.IsNull()) {
+    clipPlane = new Graphic3d_ClipPlane(pln);
+    clipPlane->SetCapping(Standard_True);
+    clipPlane->SetOn(Standard_True);
+    view->AddClipPlane(clipPlane);
+  } else {
+    clipPlane->SetEquation(pln);
+    clipPlane->SetOn(Standard_True);
+  }
+  redraw();
+}
+
+void Viewer::set2DMode(bool on) {
+  mode2D = on;
+  if (view.IsNull()) return;
+  if (on) {
+    view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
+    view->SetProj(V3d_Zpos);
+    fitAll();
+  } else {
+    view->SetProj(V3d_XposYnegZpos);
+    fitAll();
+  }
+}
+
 bool Viewer::grab(QImage& out, int w, int h) {
   if (view.IsNull()) return false;
   Image_PixMap pm;
@@ -876,6 +933,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
   pressPos = pos;
   QPoint d = dev(pos);
   Aspect_VKeyFlags fl = qtMods(e->modifiers());
+  if (mode2D) fl &= ~Aspect_VKeyFlags_SHIFT;
   if (e->button() != Qt::LeftButton) {
     if (e->button() == Qt::RightButton) {
       rightDown = true;
@@ -1215,6 +1273,7 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   QPoint pos = e->position().toPoint();
   QPoint d = dev(pos);
   Aspect_VKeyFlags fl = qtMods(e->modifiers());
+  if (mode2D) fl &= ~Aspect_VKeyFlags_SHIFT;
   if (leftOrbit) return;
   if (e->buttons() & (Qt::RightButton | Qt::MiddleButton)) {
     UpdateMousePosition(Graphic3d_Vec2i(d.x(), d.y()), qtButtons(e->buttons()), fl, false);

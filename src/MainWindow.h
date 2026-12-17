@@ -132,6 +132,8 @@ private:
   void planMenu(QTreeWidgetItem* it, const QPoint& globalPos);
   bool treeItemChanged(QTreeWidgetItem* it);     // layer / plan check boxes
   void addProfileFrom(bool fromDxf);              // a custom aluminium section
+  void quickPart(const QString& kind);            // 1-click parametric parts from yellow toolbar
+  void checkToySafety();                          // toy safety check (choking hazard / thin walls)
 
   Model model;
   Viewer* view = nullptr;

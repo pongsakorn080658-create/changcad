@@ -15,6 +15,7 @@
 #include <Bnd_Box.hxx>
 #include <V3d_View.hxx>
 #include <V3d_Viewer.hxx>
+#include <Graphic3d_ClipPlane.hxx>
 
 #include "Model.h"
 
@@ -68,6 +69,9 @@ public:
   void setViewDir(int which);             // 0 iso, 1 top, 2 front, 3 right, 4 left, 5 back
   void setStyle(int s);                   // 0 shaded + edges, 1 shaded, 2 wireframe
   void setProjection(bool perspective);
+  void setSectionCut(int axis, double ratio);  // 0=off, 1=Z(ตัดนอน), 2=X(ตัดตั้ง X), 3=Y(ตัดตั้ง Y)
+  void set2DMode(bool on);
+  bool is2DMode() const { return mode2D; }
   void setPaintMaterial(const QString& id) { paintMat = id; }
   void setSelectedBody(int id);
   void setSelectedBodies(const QVector<int>& ids);   // several parts picked (box, Ctrl / Shift click)
@@ -212,6 +216,10 @@ private:
   Handle(V3d_Viewer) viewer;
   Handle(V3d_View) view;
   Handle(AIS_InteractiveContext) ctx;
+  Handle(Graphic3d_ClipPlane) clipPlane;
+  int clipAxis = 0;
+  double clipRatio = 0.5;
+  bool mode2D = false;
   Handle(AIS_ViewCube) cube;
   QVector<Handle(AIS_InteractiveObject)> gridObjs;
   QMap<int, Handle(BodyPrs)> bodyAis;

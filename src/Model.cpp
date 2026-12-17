@@ -459,6 +459,23 @@ QString Model::featureTitle(const Feature& f) {
       if (f.type == FT::Copy) w = mirror || turn ? w + " (ชิ้นใหม่)" : "คัดลอก";
       return w;
     }
+    case FT::Boolean: {
+      QString op = f.s("op", "union");
+      return op == "subtract" ? "ตัดเนื้อ (Subtract)" : op == "intersect" ? "ส่วนซ้อนทับ (Intersect)" : "รวมเนื้อ (Union)";
+    }
+    case FT::Pattern: {
+      QString k = f.s("kind", "linear");
+      QString what = k == "circular" ? "ทำซ้ำรอบวง" : k == "helical" ? "ทำซ้ำเกลียว" : "ทำซ้ำแนวแกน";
+      return QString("%1 ×%2").arg(what).arg(qRound(f.p("n", 4)));
+    }
+    case FT::Part: {
+      static const QMap<QString, const char*> pn{
+          {"shaft", "เพลา"}, {"bolt", "น็อต"}, {"bearing", "ลูกปืน"}, {"spring", "สปริง"},
+          {"handle", "หูจับ"}, {"lid", "ฝา"}, {"text", "ป้ายอักษร"}, {"loft", "ผิวโค้ง (Loft)"},
+          {"divider", "กล่องแบ่งช่อง"}, {"wheel", "ล้อ+เพลา"}, {"joint", "ข้อต่อบานพับ"},
+          {"snap", "สแนปล็อก"}, {"pip", "ข้อต่อขยับในชิ้นเดียว"}};
+      return QString::fromUtf8(pn.value(f.s("kind"), "ชิ้นส่วนสำเร็จรูป"));
+    }
   }
   return f.name;
 }
@@ -510,7 +527,7 @@ void Model::deleteBody(int id) {
       f.mode = M_NEW;
       f.src = 0;
     }
-    if (f.type == FT::Weld && f.src == id) f.src = 0;
+    if ((f.type == FT::Weld || f.type == FT::Boolean) && f.src == id) f.src = 0;
     if (f.body2 == id) f.body2 = 0;  // e.g. delete the glass of a curtain wall: the frame stays
     if (f.body3 == id) f.body3 = 0;
   }
@@ -935,6 +952,9 @@ static const char* ftName(FT t) {
     case FT::Move: return "move";
     case FT::Copy: return "copy";
     case FT::Cut: return "cut";
+    case FT::Boolean: return "boolean";
+    case FT::Pattern: return "pattern";
+    case FT::Part: return "part";
   }
   return "sketch";
 }
@@ -945,7 +965,8 @@ static bool ftFrom(const QString& s, FT& t) {
                                    {"brick", FT::Brick},   {"wall", FT::Wall},      {"member", FT::Member},
                                    {"plate", FT::Plate},   {"weld", FT::Weld},      {"slab", FT::Slab},
                                    {"drop", FT::Drop},     {"curtain", FT::Curtain}, {"panel", FT::Panel},
-                                   {"move", FT::Move},     {"copy", FT::Copy},       {"cut", FT::Cut}};
+                                   {"move", FT::Move},     {"copy", FT::Copy},       {"cut", FT::Cut},
+                                   {"boolean", FT::Boolean}, {"pattern", FT::Pattern}, {"part", FT::Part}};
   if (!m.contains(s)) return false;
   t = m[s];
   return true;

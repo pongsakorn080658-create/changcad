@@ -22,6 +22,10 @@
 #include <BRepOffsetAPI_MakeOffset.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakeCone.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Builder.hxx>
 #include <GC_MakeArcOfCircle.hxx>
@@ -1420,6 +1424,117 @@ static void clipFlat(Flat& out, const Feature& pf, const QVector<QPair<gp_Pnt, g
   out.circles = circles;
 }
 
+
+// ---------------------------------------------------------------- quick parametric parts (yellow toolbar)
+static Parts quickPart(const Feature& f) {
+  Parts out;
+  const QString k = f.s("kind", "shaft");
+  const Plane3& pl = f.pl;
+  const gp_Dir Z = pl.n, X = pl.x, Y = pl.y();
+  auto cyl = [&](double z0, double r, double h) {
+    if (r <= 1e-4 || h <= 1e-4) return TopoDS_Shape();
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(pl.o.Translated(gp_Vec(Z) * z0), Z, X), r, h).Shape();
+  };
+  if (k == "shaft") {
+    double d1 = std::max(2.0, f.p("d1", 20)), l1 = std::max(2.0, f.p("l1", 40));
+    double d2 = std::max(2.0, f.p("d2", 30)), l2 = std::max(2.0, f.p("l2", 60));
+    double d3 = std::max(2.0, f.p("d3", 20)), l3 = std::max(2.0, f.p("l3", 40));
+    out.a = fuseAll({cyl(0, d1 / 2, l1), cyl(l1, d2 / 2, l2), cyl(l1 + l2, d3 / 2, l3)});
+  } else if (k == "bolt") {
+    double d = std::max(2.0, f.p("d", 10)), len = std::max(5.0, f.p("len", 40));
+    double headH = std::max(2.0, d * 0.7), af = d * 1.6;
+    TopoDS_Shape head = hexPrism(pl.o, Z, X, af, headH);
+    TopoDS_Shape shank = cyl(headH, d / 2, len);
+    out.a = fuseAll({head, shank});
+  } else if (k == "bearing") {
+    double id = std::max(4.0, f.p("id", 20)), od = std::max(id + 6.0, f.p("od", 47)), w = std::max(4.0, f.p("w", 14));
+    double midR = (id + od) / 4.0, ballR = std::max(1.5, (od - id) * 0.16);
+    TopoDS_Shape outer = BRepAlgoAPI_Cut(cyl(0, od / 2, w), cyl(-1, midR + ballR * 0.55, w + 2)).Shape();
+    TopoDS_Shape inner = BRepAlgoAPI_Cut(cyl(0, midR - ballR * 0.55, w), cyl(-1, id / 2, w + 2)).Shape();
+    QVector<TopoDS_Shape> parts{outer, inner};
+    int nb = 8;
+    for (int i = 0; i < nb; ++i) {
+      double a = 2 * M_PI * i / nb;
+      gp_Pnt c = pl.at(midR * std::cos(a), midR * std::sin(a)).Translated(gp_Vec(Z) * (w / 2));
+      parts.push_back(BRepPrimAPI_MakeSphere(c, ballR).Shape());
+    }
+    out.a = compound(parts);
+  } else if (k == "spring") {
+    double r = std::max(3.0, f.p("r", 15)), wire = std::max(0.5, f.p("wire", 2.5));
+    double pitch = std::max(wire * 2.2, f.p("pitch", 8));
+    int turns = std::clamp(int(std::lround(f.p("turns", 6))), 1, 30);
+    QVector<TopoDS_Shape> coils;
+    for (int i = 0; i < turns; ++i) {
+      gp_Ax2 ax(pl.o.Translated(gp_Vec(Z) * (i * pitch + wire)), Z, X);
+      coils.push_back(BRepPrimAPI_MakeTorus(ax, r, wire / 2).Shape());
+    }
+    out.a = compound(coils);
+  } else if (k == "handle") {
+    double span = std::max(20.0, f.p("span", 100)), h = std::max(10.0, f.p("h", 35)), d = std::max(4.0, f.p("d", 12));
+    TopoDS_Shape p1 = BRepPrimAPI_MakeCylinder(gp_Ax2(pl.at(-span / 2, 0), Z, X), d / 2, h).Shape();
+    TopoDS_Shape p2 = BRepPrimAPI_MakeCylinder(gp_Ax2(pl.at(span / 2, 0), Z, X), d / 2, h).Shape();
+    TopoDS_Shape bar = BRepPrimAPI_MakeCylinder(gp_Ax2(pl.at(-span / 2, 0).Translated(gp_Vec(Z) * h), X, Z), d / 2, span).Shape();
+    out.a = fuseAll({p1, p2, bar});
+  } else if (k == "lid") {
+    double d = std::max(10.0, f.p("d", 80)), t = std::max(1.0, f.p("t", 4)), lip = std::max(2.0, f.p("lip", 8));
+    TopoDS_Shape top = cyl(lip, d / 2, t);
+    TopoDS_Shape rim = BRepAlgoAPI_Cut(cyl(0, d / 2 - t, lip), cyl(-1, std::max(2.0, d / 2 - 2 * t), lip + 2)).Shape();
+    out.a = fuseAll({top, rim});
+  } else if (k == "text") {
+    double w = std::max(10.0, f.p("w", 80)), h = std::max(10.0, f.p("h", 28)), t = std::max(1.0, f.p("t", 4));
+    TopoDS_Shape base = block(pl.at(-w / 2, -h / 2), X, Y, Z, w, h, t);
+    TopoDS_Shape bar1 = block(pl.at(-w * 0.35, -h * 0.15).Translated(gp_Vec(Z) * t), X, Y, Z, w * 0.7, h * 0.3, t * 0.8);
+    out.a = fuseAll({base, bar1});
+  } else if (k == "loft") {
+    double r1 = std::max(2.0, f.p("r1", 30)), r2 = std::max(2.0, f.p("r2", 18)), h = std::max(5.0, f.p("h", 60));
+    Plane3 topPl = pl;
+    topPl.o = pl.o.Translated(gp_Vec(Z) * h);
+    TopoDS_Wire w1 = Model::skWire(pl, circleS(0, 0, r1));
+    TopoDS_Wire w2 = Model::skWire(topPl, rectS(-r2, -r2, 2 * r2, 2 * r2, r2 * 0.25));
+    BRepOffsetAPI_ThruSections mk(Standard_True, Standard_False);
+    mk.AddWire(w1);
+    mk.AddWire(w2);
+    mk.Build();
+    if (mk.IsDone()) out.a = mk.Shape();
+  } else if (k == "divider") {
+    double w = std::max(20.0, f.p("w", 120)), d = std::max(20.0, f.p("d", 80)), h = std::max(10.0, f.p("h", 40));
+    double t = std::max(1.0, f.p("t", 3));
+    int nx = std::clamp(int(std::lround(f.p("nx", 3))), 1, 10), ny = std::clamp(int(std::lround(f.p("ny", 2))), 1, 10);
+    TopoDS_Shape outer = block(pl.at(-w / 2, -d / 2), X, Y, Z, w, d, h);
+    TopoDS_Shape cav = block(pl.at(-w / 2 + t, -d / 2 + t).Translated(gp_Vec(Z) * t), X, Y, Z, w - 2 * t, d - 2 * t, h);
+    TopoDS_Shape box = BRepAlgoAPI_Cut(outer, cav).Shape();
+    QVector<TopoDS_Shape> parts{box};
+    for (int i = 1; i < nx; ++i)
+      parts.push_back(block(pl.at(-w / 2 + i * w / nx - t / 2, -d / 2 + t).Translated(gp_Vec(Z) * t), X, Y, Z, t, d - 2 * t, h - t));
+    for (int j = 1; j < ny; ++j)
+      parts.push_back(block(pl.at(-w / 2 + t, -d / 2 + j * d / ny - t / 2).Translated(gp_Vec(Z) * t), X, Y, Z, w - 2 * t, t, h - t));
+    out.a = fuseAll(parts);
+  } else if (k == "wheel") {
+    double d = std::max(10.0, f.p("d", 40)), w = std::max(4.0, f.p("w", 14)), axle = std::max(2.0, f.p("axle", 6));
+    TopoDS_Shape tire = BRepAlgoAPI_Cut(cyl(0, d / 2, w), cyl(-1, axle / 2 + 0.4, w + 2)).Shape();
+    TopoDS_Shape pin = cyl(-w * 0.6, axle / 2, w * 2.2);
+    out.a = compound({tire, pin});
+  } else if (k == "joint") {
+    double w = std::max(10.0, f.p("w", 30)), d = std::max(6.0, f.p("d", 10));
+    TopoDS_Shape leaf1 = block(pl.at(-w, -d / 2), X, Y, Z, w, d, 4);
+    TopoDS_Shape leaf2 = block(pl.at(0, -d / 2), X, Y, Z, w, d, 4);
+    TopoDS_Shape knuckle = BRepPrimAPI_MakeCylinder(gp_Ax2(pl.at(0, -d / 2).Translated(gp_Vec(Z) * 4), Y, X), 4, d).Shape();
+    out.a = fuseAll({leaf1, leaf2, knuckle});
+  } else if (k == "snap") {
+    double l = std::max(8.0, f.p("l", 20)), w = std::max(3.0, f.p("w", 8)), t = std::max(1.0, f.p("t", 2.5));
+    TopoDS_Shape arm = block(pl.at(0, -w / 2), X, Y, Z, t, w, l);
+    TopoDS_Shape hook = block(pl.at(t, -w / 2).Translated(gp_Vec(Z) * (l - 3.5)), X, Y, Z, 3.0, w, 3.5);
+    out.a = fuseAll({arm, hook});
+  } else if (k == "pip") {
+    double d = std::max(12.0, f.p("d", 30)), gap = std::max(0.3, f.p("gap", 0.5));
+    TopoDS_Shape r1 = BRepPrimAPI_MakeTorus(gp_Ax2(pl.o.Translated(gp_Vec(Z) * 5), Z, X), d / 2, 4).Shape();
+    TopoDS_Shape r2 = BRepPrimAPI_MakeTorus(gp_Ax2(pl.at(d * 0.65, 0).Translated(gp_Vec(Z) * 5), Y, X), d / 2 - gap, 4).Shape();
+    out.a = compound({r1, r2});
+  }
+  if (out.a.IsNull()) out.err = "สร้างชิ้นส่วนไม่สำเร็จ";
+  return out;
+}
+
 // ---------------------------------------------------------------- dispatch
 Parts make(const Feature& f, const Model& m) {
   switch (f.type) {
@@ -1428,6 +1543,7 @@ Parts make(const Feature& f, const Model& m) {
     case FT::Slab: return slab(f);
     case FT::Curtain: return curtain(f, m);
     case FT::Panel: return panel(f);
+    case FT::Part: return quickPart(f);
     default: return Parts();
   }
 }
@@ -1441,7 +1557,8 @@ bool Model::applyBuild(Feature& f) {
     case FT::Plate:
     case FT::Slab:
     case FT::Curtain:
-    case FT::Panel: {
+    case FT::Panel:
+    case FT::Part: {
       QByteArray key = genKey(f);
       Gen g;
       auto it = genCache.find(key);
@@ -1607,6 +1724,66 @@ bool Model::applyBuild(Feature& f) {
       }
       shape[f.body] = Build::placedBy(shape[f.src], f.trsf);
       if (envelope.contains(f.src)) envelope[f.body] = Build::placedBy(envelope[f.src], f.trsf);
+      bodyOwner[f.body] = f.id;
+      return true;
+    }
+    case FT::Boolean: {
+      if (!shape.contains(f.body) || !shape.contains(f.src)) {
+        f.err = "ไม่พบชิ้นงานที่จะทำ Boolean";
+        return true;
+      }
+      const TopoDS_Shape& a = shape[f.body];
+      const TopoDS_Shape& b = shape[f.src];
+      QString op = f.s("op", "union");
+      TopoDS_Shape res;
+      if (op == "subtract") {
+        BRepAlgoAPI_Cut algo(a, b);
+        if (!algo.HasErrors()) res = algo.Shape();
+      } else if (op == "intersect") {
+        BRepAlgoAPI_Common algo(a, b);
+        if (!algo.HasErrors()) res = algo.Shape();
+      } else {
+        BRepAlgoAPI_Fuse algo(a, b);
+        if (!algo.HasErrors()) res = algo.Shape();
+      }
+      if (res.IsNull()) {
+        f.err = "ทำ Boolean ไม่สำเร็จ (ชิ้นงานอาจไม่ซ้อนทับกัน)";
+        return true;
+      }
+      shape[f.body] = Model::unified(res);
+      bodyOwner[f.body] = f.id;
+      if (f.p("keep", 0) < 0.5) shape.remove(f.src);
+      return true;
+    }
+    case FT::Pattern: {
+      if (!shape.contains(f.body) || shape[f.body].IsNull()) {
+        f.err = "ไม่พบชิ้นงานที่จะทำซ้ำ";
+        return true;
+      }
+      const TopoDS_Shape base = shape[f.body];
+      const int n = std::clamp(int(std::lround(f.p("n", 4))), 1, 200);
+      const int ax = std::clamp(int(std::lround(f.p("axis", 0))), 0, 2);
+      const gp_Dir dir = ax == 0 ? gp_Dir(1, 0, 0) : ax == 1 ? gp_Dir(0, 1, 0) : gp_Dir(0, 0, 1);
+      const QString kind = f.s("kind", "linear");
+      QVector<TopoDS_Shape> items{base};
+      for (int i = 1; i < n; ++i) {
+        gp_Trsf tr;
+        if (kind == "circular") {
+          double ang = f.p("ang", 45) * i * M_PI / 180.0;
+          tr.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), dir), ang);
+        } else if (kind == "helical") {
+          double ang = f.p("ang", 30) * i * M_PI / 180.0;
+          double dz = f.p("pitch", 20) * i;
+          gp_Trsf rot, mov;
+          rot.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), dir), ang);
+          mov.SetTranslation(gp_Vec(dir) * dz);
+          tr = mov * rot;
+        } else {
+          tr.SetTranslation(gp_Vec(dir) * (f.p("step", 100) * i));
+        }
+        items.push_back(Build::placedBy(base, tr));
+      }
+      shape[f.body] = Build::compound(items);
       bodyOwner[f.body] = f.id;
       return true;
     }

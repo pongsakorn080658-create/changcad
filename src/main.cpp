@@ -47,13 +47,13 @@ QPushButton#import { background: #f4f3f0; border: 1px solid #e2e0db; border-radi
 QPushButton#export { background: #ffc82e; border: 0; border-radius: 12px; padding: 9px 18px; font-size: 14px; font-weight: 600; }
 QPushButton#export::menu-indicator { width: 0; image: none; }
 QWidget#ribbon { background: #ffffff; border-bottom: 1px solid #e2e0db; }
-QFrame#grp { background: #f7f6f3; border-radius: 12px; }
-QFrame#grpY { background: #fff3c4; border-radius: 12px; }
-QLabel#grpLabel { font-size: 11px; font-weight: 600; color: #5b6070; padding-bottom: 2px; }
-QLabel#grpLabelY { font-size: 11px; font-weight: 600; color: #8a6400; padding-bottom: 2px; }
-QToolButton#tb { border: 0; border-radius: 10px; padding: 4px 5px; min-width: 54px; font-size: 12px; background: transparent; }
-QToolButton#tb:hover { background: #e9ecf5; }
-QToolButton#tb:checked { background: #2546f0; color: #ffffff; }
+QFrame#grp { background: #f8f9fb; border: 1px solid #e4e7ee; border-radius: 10px; }
+QFrame#grpY { background: #fff9e6; border: 1px solid #f2d57e; border-radius: 10px; }
+QLabel#grpLabel { font-size: 11px; font-weight: 600; color: #4c5567; padding-bottom: 2px; }
+QLabel#grpLabelY { font-size: 11px; font-weight: 600; color: #8a6200; padding-bottom: 2px; }
+QToolButton#tb { border: 1px solid transparent; border-radius: 8px; padding: 4px 6px; min-width: 54px; font-size: 12px; font-weight: 500; background: transparent; }
+QToolButton#tb:hover { background: #edf1ff; border: 1px solid #cdd8ff; }
+QToolButton#tb:checked { background: #2546f0; color: #ffffff; border: 1px solid #1b38cc; }
 QToolButton#tb:disabled { color: #a9adb8; }
 QLabel#h2 { font-size: 15px; font-weight: 600; }
 QLabel#h3 { font-size: 13px; font-weight: 600; }
