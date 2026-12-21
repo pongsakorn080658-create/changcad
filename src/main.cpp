@@ -969,6 +969,17 @@ static int selftest(const QString& outDir) {
     check(!Alu::gridEdit(op, 2, 300, 1300, "D", false, 10, &what), "no door leaf above: " + what);
     Alu::GridLayout L = Alu::layoutOf(op);
     check(L.bays.size() == 4 && L.bars.size() == 2, QString("bays %1 bars %2").arg(L.bays.size()).arg(L.bars.size()));
+    {
+      Feature o2 = op;
+      check(Alu::gridEdit(o2, 0, 400, 1300, "", false, 10, &what) && Alu::layoutOf(o2).bays.size() == 5, "second mullion top row: " + what);
+      Alu::gridSpread(o2);
+      QVector<double> top;  // equal spacing = equal clear openings in the top row
+      for (const Alu::Bay& b : Alu::layoutOf(o2).bays)
+        if (b.row == 1) top << b.clear.width();
+      const bool even = top.size() == 3 && std::abs(top[0] - top[1]) < 0.5 && std::abs(top[1] - top[2]) < 0.5;
+      check(even, QString("equal clear bays top row %1, %2, %3").arg(top.value(0)).arg(top.value(1)).arg(top.value(2)));
+      check(Alu::gridEdit(o2, 3, 610, 1300, "", false, 10, &what) && Alu::layoutOf(o2).bays.size() == 4, "remove nearest mullion: " + what);
+    }
     Build::Parts pp = Build::opening(op);
     GProp_GProps go;
     if (!pp.a.IsNull()) BRepGProp::VolumeProperties(pp.a, go);
