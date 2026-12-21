@@ -1797,7 +1797,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 0}, {"cw.cs", 100}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5},
-        {"cut.depth", 0}, {"cut.stack", 1}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},
+        {"cut.depth", 0}, {"cut.stack", 0}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},
         // kits
         {"st.kind", 2}, {"st.w", 1100}, {"st.H", 3000}, {"st.rh", 175}, {"st.g", 250}, {"st.t", 150}, {"st.turn", 1}, {"st.gap", 200},
         {"st.par", 2}, {"st.hp", 900}, {"st.pt", 100}, {"st.style", 0}, {"st.z0", 0},
@@ -2330,8 +2330,8 @@ void Viewer::boxFinish(const QPoint& pos, Qt::KeyboardModifiers mods) {
 // ---------------------------------------------------------------- openings (ตัดเจาะ)
 void Viewer::cutCommit(const SkShape& s) {
   if (!model || !model->shape.contains(cutBody)) return;
-  const bool stack = tp.value("cut.stack", 1) > 0.5;
-  const bool picked = selMany.size() > 1 && selMany.contains(cutBody);
+  const bool stack = tp.value("cut.stack", 0) > 0.5;
+  const bool picked = !stack && selMany.size() > 1 && selMany.contains(cutBody);
   Feature base;
   base.type = FT::Cut;
   base.pl = dPlane;

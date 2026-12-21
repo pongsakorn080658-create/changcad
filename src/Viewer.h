@@ -209,6 +209,7 @@ private:
   void kitMove(const QPoint& pos);
   QString kitHint() const;
   void divideHover(const QPoint& pos);
+  bool pickFirst() const { return !asmMode && (cur == Tool::Cut || cur == Tool::Notch || cur == Tool::Drill); }
   void stretchMove(const QPoint& pos);
   // moving a CAD drawing by two points: picked on it, then where it goes (it follows the mouse)
   int planMoveId = 0, planMoveStage = 0;

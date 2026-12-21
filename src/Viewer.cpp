@@ -178,11 +178,12 @@ void Viewer::initOcc() {
   view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
   view->SetProj(V3d_XposYnegZpos);
 
+  // the face under the mouse (only in tools that work on faces): a faint warm tint, never the blue of a picked part
   for (Prs3d_TypeOfHighlight t : {Prs3d_TypeOfHighlight_Dynamic, Prs3d_TypeOfHighlight_LocalDynamic}) {
     Handle(Prs3d_Drawer) s = ctx->HighlightStyle(t);
-    s->SetColor(rgb(BLUE2));
+    s->SetColor(rgb(0xffb347));
     s->SetDisplayMode(AIS_Shaded);
-    s->SetTransparency(0.35f);
+    s->SetTransparency(0.72f);
     // keep the hover highlight in the part's own layer: in an assembly, other parts in front must still hide it
     s->SetZLayer(Graphic3d_ZLayerId_UNKNOWN);
   }
@@ -459,9 +460,9 @@ void Viewer::applyModes() {
     case Tool::Wall: faces = true; break;
     case Tool::Measure: faces = edges = true; break;
     case Tool::Cut:
-    case Tool::DoorWin:
     case Tool::Notch:
-    case Tool::Drill:
+    case Tool::Drill: break;  // the part first, then its faces (below)
+    case Tool::DoorWin:
     case Tool::Section: faces = true; break;
     case Tool::Clad: whole = true; break;
     case Tool::Move:
@@ -496,11 +497,24 @@ void Viewer::applyModes() {
     case Tool::Panel:
     case Tool::Sheet: faces = true; break;
   }
-  for (auto& a : bodyAis) {
+  // cutting tools: the picked parts give their faces, the others are clicked whole (to pick them)
+  const bool cutPick = pickFirst();
+  for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
+    const Handle(BodyPrs)& a = it.value();
     ctx->Deactivate(a);
+    if (cutPick) {
+      ctx->Activate(a, selMany.contains(it.key()) ? AIS_Shape::SelectionMode(TopAbs_FACE) : 0);
+      continue;
+    }
     if (whole) ctx->Activate(a, 0);
     if (faces) ctx->Activate(a, AIS_Shape::SelectionMode(TopAbs_FACE));
     if (edges) ctx->Activate(a, AIS_Shape::SelectionMode(TopAbs_EDGE));
+  }
+  // passing over a part does not light it up like a picked one: only tools that work on a face / edge / region show it
+  const bool hint = (faces || edges || regions) && !cutPick;
+  if (ctx->AutomaticHilight() != hint) {
+    ctx->ClearDetected(Standard_False);
+    ctx->SetAutomaticHilight(hint);
   }
   int nreg = 0;
   for (auto& a : sketchAis) {
@@ -519,6 +533,10 @@ void Viewer::setSelectedBodies(const QVector<int>& ids) {
   selMany = ids;
   selBody = ids.isEmpty() ? 0 : ids.last();
   if (ctx.IsNull()) return;
+  if (pickFirst()) {
+    applyModes();
+    sayHint();
+  }
   for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
     if (selMany.contains(it.key())) ctx->HilightWithColor(it.value(), ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
     else ctx->Unhilight(it.value(), Standard_False);
@@ -921,6 +939,9 @@ void Viewer::setTool(Tool t) {
 }
 
 QString Viewer::toolHint() const {
+  if (pickFirst() && stage == 0 && selMany.isEmpty())
+    return "คลิกเลือกชิ้นที่จะ" + QString(cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด") +
+           "ก่อน (ชิ้นที่เลือกเป็นสีน้ำเงิน) แล้วค่อยคลิกหน้าของชิ้นนั้น · จะตัดเฉพาะชิ้นที่เลือก · หลายชิ้นพร้อมกัน: Ctrl+คลิก";
   switch (cur) {
     case Tool::Select:
       if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง · กดล้อลาก = เลื่อน · หมุนล้อ = ซูม";
@@ -937,13 +958,13 @@ QString Viewer::toolHint() const {
     case Tool::Shell: return QString("คลิกหน้าที่จะเปิดออก แล้วพิมพ์ความหนาผนัง กด Enter (ตอนนี้ %1 มม.)").arg(fmt(vShell));
     case Tool::Cut:
       if (cutLine())
-        return stage == 0 ? "ตัดแนวเส้น: คลิกจุดแรกบนหน้าชิ้นงาน (จับจุดได้)"
+        return stage == 0 ? "ตัดแนวเส้น: คลิกจุดแรกบนหน้าของชิ้นที่เลือก (จับจุดได้) · คลิกชิ้นอื่น = เปลี่ยนชิ้น"
                : stage == 1 ? "คลิกจุดที่สองของเส้นตัด หรือพิมพ์มุม เช่น 30 แล้ว Enter (ได้ทุกองศา) · Esc ยกเลิก"
                             : "คลิกด้านที่จะตัดทิ้ง (ส่วนสีแดง) · Esc ยกเลิก";
       return stage == 1 ? (cutRound() ? "คลิกขอบรู หรือพิมพ์เส้นผ่านศูนย์กลาง Enter · Esc ยกเลิก"
                                       : "คลิกมุมตรงข้าม หรือพิมพ์ กว้าง,สูง เช่น 1200,1500 Enter · Esc ยกเลิก")
-                        : (cutRound() ? "คลิกหน้าเรียบของผนัง / อลูมิเนียม / แผ่น ACP ตรงจุดศูนย์กลางรู (จับจุดได้)"
-                                      : "คลิกหน้าเรียบของผนัง / อลูมิเนียม / แผ่น ACP ที่มุมแรกของช่อง (จับจุดได้) · ช่องทะลุชิ้นที่ซ้อนกันให้ด้วย");
+                        : (cutRound() ? "คลิกหน้าของชิ้นที่เลือก ตรงจุดศูนย์กลางรู (จับจุดได้) · คลิกชิ้นอื่น = เปลี่ยนชิ้น · Ctrl+คลิก = เพิ่มชิ้น"
+                                      : "คลิกหน้าของชิ้นที่เลือก ที่มุมแรกของช่อง (จับจุดได้) · คลิกชิ้นอื่น = เปลี่ยนชิ้น · Ctrl+คลิก = เพิ่มชิ้น");
     case Tool::Hole: return QString("คลิกบนหน้าชิ้นงานตรงจุดที่จะเจาะ ได้รูทะลุ Ø%1 · พิมพ์ขนาดใหม่ก่อนคลิกได้").arg(fmt(vHole));
     case Tool::Gear: return "คลิกบนพื้นหรือหน้าชิ้นงานเพื่อวางเฟือง แล้วแก้จำนวนฟัน โมดูล ความหนาในแผงค่า";
     case Tool::Brick: return "คลิกเพื่อวางตัวต่อ 2×4 แล้วปรับจำนวนปุ่มได้ในแผงค่า";
@@ -1061,6 +1082,18 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     }
     redraw(false);
     return;
+  }
+  // cutting tools: click the part first (it shows as picked), then work on its faces; another part = pick that one instead
+  if (pickFirst() && stage == 0) {
+    if (h.body && !selMany.contains(h.body)) {
+      emit pickMany({h.body}, (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) ? 1 : 0);
+      redraw(false);
+      return;
+    }
+    if (!h.body && selMany.isEmpty()) {
+      setStatus("คลิกเลือกชิ้นที่จะ" + QString(cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด") + "ก่อน");
+      return;
+    }
   }
   if (buildTool()) {
     if (!buildPress(h, pos)) {
