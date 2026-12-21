@@ -9,6 +9,8 @@
 #include <QPointer>
 
 #include <QAction>
+#include <QActionGroup>
+#include <QHash>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -384,6 +386,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   v->addWidget(sp, 1);
   v->addWidget(buildTimeline());
   setCentralWidget(root);
+  applyToolNames();  // names under the icons in the chosen language, panels included
 
   view->setModel(&model);
   view->onAsmEdit = [this](const QString& what, std::function<void()> edit) { asmChange(what, std::move(edit)); };
@@ -586,14 +589,75 @@ void MainWindow::reportError(const QString& what) {
   inside = false;
 }
 
+// short names under the tool icons (like a CAD ribbon): English, or Thai shortened so neighbours never touch
+static QString toolNameEn(const QString& ic) {
+  static const QHash<QString, QString> m = {
+      {"select", "Select"},   {"rect", "Rect"},        {"circle", "Circle"},    {"poly", "Polygon"},    {"line", "Line"},
+      {"push", "Push/Pull"},  {"revolve", "Revolve"},  {"fillet", "Fillet"},    {"chamfer", "Chamfer"}, {"shell", "Shell"},
+      {"cutout", "Cut"},      {"move", "Move"},        {"copy", "Copy"},        {"rotate", "Rotate"},   {"mirror", "Mirror"},
+      {"stretch", "Stretch"}, {"trash", "Delete"},     {"paint", "Material"},   {"measure", "Measure"}, {"mate", "Mate"},
+      {"jrev", "Pivot"},      {"jslide", "Slide"},     {"jfix", "Fix"},         {"couple", "Couple"},   {"restart", "Reset"},
+      {"play", "Play"},       {"column", "Column"},    {"tcol", "Tie col"},     {"beam", "Beam"},       {"scol", "St. col"},
+      {"sbeam", "St. beam"},  {"plate", "Plate"},      {"weld", "Weld"},        {"slab", "Slab"},       {"drop", "Drop"},
+      {"wall", "Wall"},       {"stair", "Stair"},      {"spiral", "Spiral"},    {"doorset", "Door/Win"}, {"clad", "Clad"},
+      {"profile", "Profile"}, {"proflib", "Library"},  {"corner", "Corner"},    {"curtain", "Curtain"}, {"glass", "Glass"},
+      {"divide", "Divide"},   {"acp", "ACP"},          {"sheet", "Sheet"},      {"notch", "Notch"},     {"drill", "Drill"},
+      {"wind", "Wind"},       {"cutlist", "Cut list"}, {"gear", "Gear"},        {"hole", "Hole"},       {"shaft", "Shaft"},
+      {"bolt", "Bolt"},       {"bearing", "Bearing"},  {"spring", "Spring"},    {"handle", "Handle"},   {"lid", "Lid"},
+      {"text", "Text"},       {"loft", "Loft"},        {"divider", "Divider"},  {"brick", "Brick"},     {"wheel", "Wheel"},
+      {"joint", "Joint"},     {"snap", "Snap fit"},    {"pip", "In-place"},     {"safe", "Safety"},     {"truss", "Truss"},
+      {"purlin", "Purlin"},   {"roof", "Roof"},        {"gutter", "Gutter"},    {"section", "Section"}};
+  return m.value(ic);
+}
+static QString toolNameTh(const QString& ic, const QString& full) {
+  static const QHash<QString, QString> m = {
+      {"doorset", "ชุดบาน"},  {"clad", "หุ้ม ACP"},    {"curtain", "Curtain"}, {"wind", "แรงลม"},  {"cutlist", "รายการ"},
+      {"pip", "ขยับในชิ้น"},   {"safe", "ปลอดภัย"},    {"jrev", "หมุนแกน"},    {"poly", "หลายมุม"}, {"proflib", "คลังหน้าตัด"}};
+  QString s = m.value(ic);
+  if (s.isEmpty()) s = full;
+  return s.remove(' ');
+}
+static QString groupNameEn(const QString& th) {
+  static const QHash<QString, QString> m = {{"เลือก", "Select"},     {"ร่าง", "Draw"},          {"สร้าง", "Create"},
+                                           {"แต่ง", "Detail"},       {"แก้ไข", "Modify"},       {"วัสดุ", "Material"},
+                                           {"ตรวจสอบ", "Inspect"},  {"จัดวาง", "Place"},       {"ข้อต่อ", "Joints"},
+                                           {"ขับเคลื่อน", "Drive"},  {"จำลองการทำงาน", "Simulate"}};
+  return m.value(th, th);
+}
+
+// the text under one ribbon button for the current setting (0 icons only, 1 Thai, 2 English)
+void MainWindow::applyToolName(QToolButton* b) {
+  const QString ic = b->property("ic").toString(), full = b->property("full").toString();
+  if (toolLabels == 0 || full.isEmpty()) {
+    b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    if (!full.isEmpty()) b->setText(full);
+    b->setMinimumWidth(0);
+    b->setMaximumWidth(QWIDGETSIZE_MAX);
+    return;
+  }
+  QString t = toolLabels == 2 ? toolNameEn(ic) : QString();
+  if (t.isEmpty()) t = toolNameTh(ic, full);
+  QFont f = b->font();
+  f.setPixelSize(11);
+  const QFontMetrics fm(f);
+  const int maxW = 56;
+  if (fm.horizontalAdvance(t) > maxW) t = fm.elidedText(t, Qt::ElideRight, maxW);
+  b->setText(t);
+  b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+  const int w = std::clamp(fm.horizontalAdvance(t) + 8, 40, maxW + 8);
+  b->setMinimumWidth(w);
+  b->setMaximumWidth(w);
+}
+
 QToolButton* MainWindow::toolButton(const QString& ic, const QString& label, Tool t, const QString& key) {
   QToolButton* b = new QToolButton;
   b->setObjectName("tb");
   b->setIcon(icon(ic, 28));
   b->setIconSize(QSize(28, 28));
   b->setText(label);
-  b->setToolButtonStyle(showToolNames ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonIconOnly);
-  if (showToolNames) b->setMinimumWidth(54);
+  b->setProperty("ic", ic);
+  b->setProperty("full", label);
+  applyToolName(b);
   b->setCheckable(true);
   b->setAutoRaise(true);
   b->setCursor(Qt::PointingHandCursor);
@@ -652,15 +716,23 @@ QWidget* MainWindow::buildHeader() {
   ex->addAction("แผ่นคลี่คอมโพสิต / แผ่นชีท (DXF) – ส่งตัด CNC", this, [this] { exportFlat(0); });
   m->addAction("บันทึกภาพหน้าจอ (PNG)…", this, [this] { saveImage(); });
   m->addSeparator();
-  QAction* names = m->addAction("แสดงชื่อใต้ไอคอนเครื่องมือ");
-  names->setCheckable(true);
-  showToolNames = QSettings().value("ui/toolNames", false).toBool();
-  names->setChecked(showToolNames);
-  connect(names, &QAction::toggled, this, [this](bool on) {
-    showToolNames = on;
-    QSettings().setValue("ui/toolNames", on);
-    applyToolNames();
-  });
+  {
+    QMenu* nm = m->addMenu("ชื่อใต้ไอคอนเครื่องมือ");
+    toolLabels = std::clamp(QSettings().value("ui/toolLabels", 2).toInt(), 0, 2);
+    QActionGroup* ng = new QActionGroup(nm);
+    const char* opts[] = {"ไม่แสดง (ไอคอนอย่างเดียว)", "ภาษาไทย (ย่อ)", "English (short)"};
+    for (int i = 0; i < 3; ++i) {
+      QAction* a = nm->addAction(QString::fromUtf8(opts[i]));
+      a->setCheckable(true);
+      a->setChecked(toolLabels == i);
+      ng->addAction(a);
+      connect(a, &QAction::triggered, this, [this, i] {
+        toolLabels = i;
+        QSettings().setValue("ui/toolLabels", i);
+        applyToolNames();
+      });
+    }
+  }
   QAction* steps = m->addAction("แสดงแถบขั้นตอนด้านล่าง");
   steps->setCheckable(true);
   showSteps = QSettings().value("ui/steps", false).toBool();
@@ -795,6 +867,7 @@ static QToolButton* panelLabel(const QString& text, QLayout* row) {
   QToolButton* lab = new QToolButton;
   lab->setObjectName("grpLabel");
   lab->setText(text);
+  lab->setProperty("th", text);
   lab->setCursor(Qt::PointingHandCursor);
   lab->setPopupMode(QToolButton::InstantPopup);
   QMenu* menu = new QMenu(lab);
@@ -803,11 +876,24 @@ static QToolButton* panelLabel(const QString& text, QLayout* row) {
   return lab;
 }
 
-void MainWindow::applyToolNames() {
-  for (QToolButton* b : findChildren<QToolButton*>("tb")) {
-    b->setToolButtonStyle(showToolNames ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonIconOnly);
-    b->setMinimumWidth(showToolNames ? 54 : 0);
+QString MainWindow::wsLabelText() const {
+  const Ws& w = wsById(model.ws);
+  if (toolLabels == 2) {
+    static const QHash<QString, QString> en = {
+        {"arch", "Architecture"}, {"alu", "Aluminium"}, {"mech", "Mechanical"}, {"goods", "Products"}, {"toy", "Toys"}};
+    const QString e = en.value(QString::fromUtf8(w.id));
+    if (!e.isEmpty()) return e;
   }
+  return QString("งาน%1").arg(QString::fromUtf8(w.name));
+}
+
+void MainWindow::applyToolNames() {
+  for (QToolButton* b : findChildren<QToolButton*>("tb")) applyToolName(b);
+  for (QToolButton* g : findChildren<QToolButton*>("grpLabel")) {
+    const QString th = g->property("th").toString();
+    if (!th.isEmpty()) g->setText(toolLabels == 2 ? groupNameEn(th) : th);
+  }
+  if (wsLabel) wsLabel->setText(wsLabelText());
   if (ribbonScroll && ribbonScroll->widget()) {
     ribbonScroll->widget()->adjustSize();
     ribbonScroll->setFixedHeight(ribbonScroll->widget()->sizeHint().height());
@@ -905,6 +991,8 @@ QWidget* MainWindow::buildRibbon() {
     del->setIcon(icon("trash", 28));
     del->setIconSize(QSize(28, 28));
     del->setText("ลบ");
+    del->setProperty("ic", "trash");
+    del->setProperty("full", "ลบ");
     del->setProperty("key", "Delete");
     del->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     del->setAutoRaise(true);
@@ -943,12 +1031,16 @@ QWidget* MainWindow::buildRibbon() {
     playBtn->setAutoRaise(true);
     playBtn->setCursor(Qt::PointingHandCursor);
     playBtn->setToolTip("เล่น / หยุดการทำงานของเครื่อง");
+    playBtn->setProperty("ic", "play");
+    playBtn->setProperty("full", "เล่น/หยุด");
     connect(playBtn, &QToolButton::clicked, this, [this] { setPlaying(!playing); });
     QToolButton* rs = new QToolButton;
     rs->setObjectName("tb");
     rs->setIcon(icon("restart", 28));
     rs->setIconSize(QSize(28, 28));
     rs->setText("เริ่มใหม่");
+    rs->setProperty("ic", "restart");
+    rs->setProperty("full", "เริ่มใหม่");
     rs->setToolTip("กลับไปท่าเริ่มต้น");
     rs->setAutoRaise(true);
     rs->setCursor(Qt::PointingHandCursor);
@@ -1000,7 +1092,7 @@ void MainWindow::rebuildWorkspaceGroup() {
     }
     wsTools->addWidget(b);
   }
-  wsLabel->setText(QString("งาน%1").arg(QString::fromUtf8(w.name)));
+  wsLabel->setText(wsLabelText());
 }
 
 QWidget* MainWindow::buildLeft() {

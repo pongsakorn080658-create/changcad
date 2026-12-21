@@ -160,7 +160,9 @@ private:
   QFrame* wsFrame = nullptr;
   QHBoxLayout* wsTools = nullptr;
   QToolButton* wsLabel = nullptr;   // the trade panel's name, opens a menu of all its tools
-  bool showToolNames = false;        // option: names under the tool icons
+  int toolLabels = 2;                // names under the tool icons: 0 none, 1 Thai, 2 English
+  void applyToolName(QToolButton* b);
+  QString wsLabelText() const;
   void applyToolNames();
   // aluminium production (AluUi.cpp): cut list, bar plan, sheet nesting, hardware, shop drawings; profile library; wind check
   void showProduction();
