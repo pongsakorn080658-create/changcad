@@ -155,7 +155,9 @@ private:
   QMap<Tool, QToolButton*> toolBtns;
   QFrame* wsFrame = nullptr;
   QHBoxLayout* wsTools = nullptr;
-  QLabel* wsLabel = nullptr;
+  QToolButton* wsLabel = nullptr;   // the trade panel's name, opens a menu of all its tools
+  bool showToolNames = false;        // option: names under the tool icons
+  void applyToolNames();
   QTreeWidget* tree = nullptr;
   QLabel* treeSub = nullptr;
   QLabel* hintTitle = nullptr;
@@ -182,15 +184,16 @@ private:
   QWidget* headerW = nullptr;
   void fitHeader();
   QLabel* brandLbl = nullptr;
-  QPushButton* impBtn = nullptr;
-  QPushButton* expBtn = nullptr;
+  QToolButton* impBtn = nullptr;
+  QToolButton* expBtn = nullptr;
+  QLabel* fileLbl = nullptr;
   QLabel* navHint = nullptr;
   QLabel* toastLabel = nullptr;
   QToolButton* undoBtn = nullptr;
   QToolButton* redoBtn = nullptr;
 
   bool asmStage = false;
-  QToolButton* stageBtn[2] = {nullptr, nullptr};
+  QToolButton* stageDrop = nullptr;   // "ออกแบบ ▾ / ประกอบ ▾" at the left of the toolbar
   QStackedWidget* ribbonStack = nullptr;
   QStackedWidget* bottomStack = nullptr;
   QTimer* playTimer = nullptr;

@@ -164,7 +164,7 @@ void Viewer::initOcc() {
 
   ctx = new AIS_InteractiveContext(viewer);
   ctx->SetPixelTolerance(int(6 * devicePixelRatioF()));
-  view->SetBgGradientColors(rgb(0xf6f6f4), rgb(0xd9d8d3), Aspect_GradientFillMethod_Vertical, false);
+  view->SetBgGradientColors(rgb(0xfbfcfd), rgb(0xd3dae2), Aspect_GradientFillMethod_Vertical, false);
   Graphic3d_RenderingParams& rp = view->ChangeRenderingParams();
   rp.NbMsaaSamples = 4;
   rp.IsAntialiasingEnabled = true;
@@ -194,8 +194,8 @@ void Viewer::initOcc() {
   cube = new AIS_ViewCube();
   cube->SetSize(58);
   cube->SetFontHeight(13);
-  cube->SetBoxColor(rgb(0xf4f3f0));
-  cube->SetTextColor(rgb(0x16181d));
+  cube->SetBoxColor(rgb(0xeef1f5));
+  cube->SetTextColor(rgb(0x2b323b));
   cube->SetTransparency(0.1);
   cube->SetDrawAxes(Standard_True);
   cube->SetBoxSideLabel(V3d_Xpos, "ขวา");
@@ -204,8 +204,8 @@ void Viewer::initOcc() {
   cube->SetBoxSideLabel(V3d_Yneg, "หน้า");
   cube->SetBoxSideLabel(V3d_Zpos, "บน");
   cube->SetBoxSideLabel(V3d_Zneg, "ล่าง");
-  QString fontPath = MatLib::get().dataDir() + "/Prompt-Medium.ttf";
-  if (!QFile::exists(fontPath)) QFile::copy(":/fonts/Prompt-Medium.ttf", fontPath);
+  QString fontPath = MatLib::get().dataDir() + "/IBMPlexSansThai-Medium.ttf";
+  if (!QFile::exists(fontPath)) QFile::copy(":/fonts/IBMPlexSansThai-Medium.ttf", fontPath);
   Handle(Font_FontMgr) fm = Font_FontMgr::GetInstance();
   Handle(Font_SystemFont) sf = fm->CheckFont(QDir::toNativeSeparators(fontPath).toUtf8().constData());
   if (!sf.IsNull()) {

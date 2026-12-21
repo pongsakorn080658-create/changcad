@@ -4,6 +4,8 @@
 #include "FileIO.h"
 #include "Materials.h"
 #include "Plan.h"
+#include "IconArt.h"
+#include <QPointer>
 
 #include <QAction>
 #include <QApplication>
@@ -111,6 +113,7 @@ static const QMap<QString, QString>& iconPaths() {
       {"menu", "M4 6h16M4 12h16M4 18h16"},
       {"undo", "M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"},
       {"redo", "M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"},
+      {"save", "M5 3h11l3 3v15H5zM8 3v5h8V3M8 21v-7h8v7"},
       {"fit", "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"},
       {"ws_arch", "M3 11l9-7 9 7M5 10v10h14V10M10 20v-6h4v6"},
       {"ws_alu", "M4 3h16v18H4zM12 3v18M8 10v4"},
@@ -166,14 +169,41 @@ static QPixmap renderPath(const QString& d, const QColor& c, int px) {
   return pm;
 }
 
+static QPixmap renderSvg(const QString& svg, int px) {
+  QSvgRenderer r(svg.toUtf8());
+  QPixmap pm(px * 2, px * 2);
+  pm.fill(Qt::transparent);
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing);
+  r.render(&p);
+  p.end();
+  pm.setDevicePixelRatio(2);
+  return pm;
+}
+
+// tool icons: shaded colour pictures (IconArt) where there is one, otherwise a dark line drawing
 static QIcon icon(const QString& name, int px = 24) {
-  QString d = iconPaths().value(name, iconPaths()["select"]);
   QIcon ic;
-  ic.addPixmap(renderPath(d, QColor(0x16181d), px), QIcon::Normal, QIcon::Off);
-  ic.addPixmap(renderPath(d, QColor(0x16181d), px), QIcon::Active, QIcon::Off);
-  ic.addPixmap(renderPath(d, Qt::white, px), QIcon::Normal, QIcon::On);
-  ic.addPixmap(renderPath(d, Qt::white, px), QIcon::Active, QIcon::On);
+  QString art = toolIconSvg(name);
+  if (!art.isEmpty()) {
+    QPixmap pm = renderSvg(art, px);
+    for (QIcon::Mode md : {QIcon::Normal, QIcon::Active, QIcon::Selected})
+      for (QIcon::State st : {QIcon::Off, QIcon::On}) ic.addPixmap(pm, md, st);
+    return ic;
+  }
+  QString d = iconPaths().value(name, iconPaths()["select"]);
+  QPixmap pm = renderPath(d, QColor(0x3a4049), px);
+  for (QIcon::Mode md : {QIcon::Normal, QIcon::Active, QIcon::Selected})
+    for (QIcon::State st : {QIcon::Off, QIcon::On}) ic.addPixmap(pm, md, st);
   ic.addPixmap(renderPath(d, QColor(0xb3b7c0), px), QIcon::Disabled, QIcon::Off);
+  return ic;
+}
+
+// line icon for the dark application bar
+static QIcon lightIcon(const QString& name, int px) {
+  QString d = iconPaths().value(name, iconPaths()["select"]);
+  QIcon ic(renderPath(d, QColor(0xe4e7eb), px));
+  ic.addPixmap(renderPath(d, QColor(0x6b727c), px), QIcon::Disabled, QIcon::Off);
   return ic;
 }
 
@@ -314,7 +344,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   v->setSpacing(0);
   headerW = buildHeader();
   // the header picks short labels when the window is narrow, so it must not hold the window wide
-  headerW->setMinimumWidth(760);
+  headerW->setMinimumWidth(640);
   v->addWidget(headerW);
   // the ribbon scrolls sideways (mouse wheel) when the window is narrower than all its tools
   ribbonScroll = new QScrollArea;
@@ -324,7 +354,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   ribbonScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   ribbonScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   ribbonScroll->setWidget(buildRibbon());
-  ribbonScroll->setFixedHeight(ribbonStack->sizeHint().height());
+  ribbonScroll->setFixedHeight(ribbonScroll->widget()->sizeHint().height());
   ribbonScroll->viewport()->installEventFilter(this);
   v->addWidget(ribbonScroll);
   QSplitter* sp = new QSplitter(Qt::Horizontal);
@@ -538,15 +568,16 @@ void MainWindow::reportError(const QString& what) {
 QToolButton* MainWindow::toolButton(const QString& ic, const QString& label, Tool t, const QString& key) {
   QToolButton* b = new QToolButton;
   b->setObjectName("tb");
-  b->setIcon(icon(ic));
-  b->setIconSize(QSize(24, 24));
+  b->setIcon(icon(ic, 28));
+  b->setIconSize(QSize(28, 28));
   b->setText(label);
-  b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+  b->setToolButtonStyle(showToolNames ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonIconOnly);
+  if (showToolNames) b->setMinimumWidth(54);
   b->setCheckable(true);
   b->setAutoRaise(true);
   b->setCursor(Qt::PointingHandCursor);
   b->setToolTip(toolTipFor(t, label, key));
-  // keep the full label: the ribbon scrolls sideways instead of squeezing the buttons
+  b->setProperty("key", key);
   b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
   b->setProperty("tool", int(t));
   connect(b, &QToolButton::clicked, this, [this, t] { setTool(t); });
@@ -554,17 +585,29 @@ QToolButton* MainWindow::toolButton(const QString& ic, const QString& label, Too
 }
 
 QWidget* MainWindow::buildHeader() {
+  QWidget* top = new QWidget;
+  top->setObjectName("headerWrap");
+  QVBoxLayout* tv = new QVBoxLayout(top);
+  tv->setContentsMargins(0, 0, 0, 0);
+  tv->setSpacing(0);
+
+  // dark application bar: file menu, name, undo/redo, file name, import / export
   QWidget* h = new QWidget;
   h->setObjectName("header");
   QHBoxLayout* l = new QHBoxLayout(h);
-  l->setContentsMargins(14, 8, 14, 8);
-  l->setSpacing(10);
+  l->setContentsMargins(6, 3, 8, 3);
+  l->setSpacing(2);
+  auto hdrBtn = [&](const QString& ic, const QString& tip) {
+    QToolButton* b = new QToolButton;
+    b->setObjectName("hdr");
+    b->setIcon(lightIcon(ic, 18));
+    b->setIconSize(QSize(18, 18));
+    b->setToolTip(tip);
+    b->setCursor(Qt::PointingHandCursor);
+    return b;
+  };
 
-  QToolButton* menuBtn = new QToolButton;
-  menuBtn->setObjectName("flat");
-  menuBtn->setIcon(icon("menu", 22));
-  menuBtn->setIconSize(QSize(22, 22));
-  menuBtn->setToolTip("ไฟล์");
+  QToolButton* menuBtn = hdrBtn("menu", "ไฟล์");
   menuBtn->setPopupMode(QToolButton::InstantPopup);
   QMenu* m = new QMenu(menuBtn);
   m->addAction("งานใหม่", this, [this] { newDoc(); }, QKeySequence::New);
@@ -588,52 +631,90 @@ QWidget* MainWindow::buildHeader() {
   ex->addAction("แผ่นคลี่คอมโพสิต / แผ่นชีท (DXF) – ส่งตัด CNC", this, [this] { exportFlat(0); });
   m->addAction("บันทึกภาพหน้าจอ (PNG)…", this, [this] { saveImage(); });
   m->addSeparator();
+  QAction* names = m->addAction("แสดงชื่อใต้ไอคอนเครื่องมือ");
+  names->setCheckable(true);
+  showToolNames = QSettings().value("ui/toolNames", false).toBool();
+  names->setChecked(showToolNames);
+  connect(names, &QAction::toggled, this, [this](bool on) {
+    showToolNames = on;
+    QSettings().setValue("ui/toolNames", on);
+    applyToolNames();
+  });
+  m->addSeparator();
   m->addAction("ออกจากโปรแกรม", this, [this] { close(); });
   menuBtn->setMenu(m);
   l->addWidget(menuBtn);
+  l->addSpacing(4);
 
   QLabel* logo = new QLabel;
-  logo->setPixmap(logoIcon(30).pixmap(30, 30));
+  logo->setPixmap(logoIcon(22).pixmap(22, 22));
   l->addWidget(logo);
+  l->addSpacing(4);
   QLabel* brand = new QLabel("ช่างแคด");
   brand->setObjectName("brand");
   l->addWidget(brand);
   brandLbl = brand;
+  l->addSpacing(10);
+  QFrame* sep = new QFrame;
+  sep->setObjectName("hsep");
+  sep->setFixedSize(1, 18);
+  l->addWidget(sep);
+  l->addSpacing(6);
 
-  undoBtn = new QToolButton;
-  undoBtn->setObjectName("flat");
-  undoBtn->setIcon(icon("undo", 20));
-  undoBtn->setToolTip("ย้อนกลับ (Ctrl+Z)");
+  QToolButton* saveBtn = hdrBtn("save", "บันทึก (Ctrl+S)");
+  connect(saveBtn, &QToolButton::clicked, this, [this] { save(false); });
+  l->addWidget(saveBtn);
+  undoBtn = hdrBtn("undo", "ย้อนกลับ (Ctrl+Z)");
   connect(undoBtn, &QToolButton::clicked, this, [this] { undo(); });
-  redoBtn = new QToolButton;
-  redoBtn->setObjectName("flat");
-  redoBtn->setIcon(icon("redo", 20));
-  redoBtn->setToolTip("ทำซ้ำ (Ctrl+Y)");
+  redoBtn = hdrBtn("redo", "ทำซ้ำ (Ctrl+Y)");
   connect(redoBtn, &QToolButton::clicked, this, [this] { redo(); });
   l->addWidget(undoBtn);
   l->addWidget(redoBtn);
-  l->addSpacing(8);
 
-  QFrame* pill = new QFrame;
-  pill->setObjectName("pill");
-  QHBoxLayout* pl = new QHBoxLayout(pill);
-  pl->setContentsMargins(3, 3, 3, 3);
-  pl->setSpacing(2);
+  l->addStretch(1);
+  fileLbl = new QLabel("งานใหม่");
+  fileLbl->setObjectName("fileLbl");
+  l->addWidget(fileLbl);
+  l->addStretch(1);
+
+  impBtn = new QToolButton;
+  impBtn->setObjectName("hdrBtn");
+  impBtn->setIcon(lightIcon("import", 16));
+  impBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  impBtn->setText("นำเข้า");
+  impBtn->setCursor(Qt::PointingHandCursor);
+  impBtn->setToolTip("นำเข้า DXF / STEP / IGES / STL (Ctrl+I)");
+  connect(impBtn, &QToolButton::clicked, this, [this] { importFile(); });
+  l->addWidget(impBtn);
+  l->addSpacing(6);
+  expBtn = new QToolButton;
+  expBtn->setObjectName("hdrAccent");
+  expBtn->setText("ส่งออก 3D");
+  expBtn->setCursor(Qt::PointingHandCursor);
+  expBtn->setPopupMode(QToolButton::InstantPopup);
+  expBtn->setMenu(ex);
+  expBtn->setToolTip("ส่งออก STEP / IGES / STL / OBJ / GLB / แผ่นคลี่ DXF");
+  l->addWidget(expBtn);
+  tv->addWidget(h);
+
+  // trade tabs (like the SOLID / SURFACE / SHEET METAL tabs of big CAD programs)
+  QWidget* bar = new QWidget;
+  bar->setObjectName("wsbar");
+  QHBoxLayout* bl = new QHBoxLayout(bar);
+  bl->setContentsMargins(8, 0, 8, 0);
+  bl->setSpacing(0);
   wsGroup = new QButtonGroup(this);
   wsGroup->setExclusive(true);
   for (const Ws& w : workspaces()) {
     QToolButton* b = new QToolButton;
-    b->setObjectName("ws");
+    b->setObjectName("wstab");
     b->setText(QString::fromUtf8(w.name));
-    b->setIcon(icon(w.icon, 20));
-    b->setIconSize(QSize(20, 20));
-    b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     b->setCheckable(true);
     b->setCursor(Qt::PointingHandCursor);
     b->setProperty("ws", QString(w.id));
-    b->setToolTip(QString::fromUtf8(w.name));
+    b->setToolTip(QString("เครื่องมือเฉพาะงาน%1").arg(QString::fromUtf8(w.name)));
     wsGroup->addButton(b);
-    pl->addWidget(b);
+    bl->addWidget(b);
     QString id = w.id;
     connect(b, &QToolButton::clicked, this, [this, id] {
       if (model.ws != id) {
@@ -643,96 +724,138 @@ QWidget* MainWindow::buildHeader() {
       }
     });
   }
-  l->addWidget(pill);
-  l->addStretch(1);
+  bl->addStretch(1);
+  tv->addWidget(bar);
+  return top;
+}
 
-  QFrame* stage = new QFrame;
-  stage->setObjectName("pill");
-  QHBoxLayout* sl = new QHBoxLayout(stage);
-  sl->setContentsMargins(3, 3, 3, 3);
-  sl->setSpacing(2);
-  QToolButton* s1 = new QToolButton;
-  s1->setObjectName("stageOn");
-  s1->setText("ออกแบบชิ้นงาน");
-  s1->setCursor(Qt::PointingHandCursor);
-  s1->setToolTip("วาดและขึ้นรูปชิ้นงานทีละชิ้น");
-  QToolButton* s2 = new QToolButton;
-  s2->setObjectName("stage");
-  s2->setText("ประกอบ && เล่นการทำงาน");
-  s2->setCursor(Qt::PointingHandCursor);
-  s2->setToolTip("จัดวางชิ้นงานเข้าด้วยกัน ใส่ข้อต่อ แล้วกดเล่นดูการทำงานของเครื่อง");
-  stageBtn[0] = s1;
-  stageBtn[1] = s2;
-  connect(s1, &QToolButton::clicked, this, [this] { setStage(false); });
-  connect(s2, &QToolButton::clicked, this, [this] { setStage(true); });
-  sl->addWidget(s1);
-  sl->addWidget(s2);
-  l->addWidget(stage);
+// a panel's name under its icons opens a menu of every tool in it (the same tools, with names and keys)
+static void fillPanelMenu(QMenu* menu, QLayout* row) {
+  menu->clear();
+  for (int i = 0; row && i < row->count(); ++i) {
+    QToolButton* b = qobject_cast<QToolButton*>(row->itemAt(i)->widget());
+    if (!b) continue;
+    QString text = b->text();
+    if (!b->isEnabled()) text += "  (เร็วๆ นี้)";
+    QAction* a = menu->addAction(b->icon(), text);
+    QString key = b->property("key").toString();
+    if (!key.isEmpty()) {
+      a->setShortcut(QKeySequence(key));
+      a->setShortcutContext(Qt::WidgetShortcut);  // shows the key only; the window's own shortcuts do the work
+    }
+    a->setEnabled(b->isEnabled());
+    a->setCheckable(b->isCheckable());
+    a->setChecked(b->isChecked());
+    QPointer<QToolButton> pb(b);
+    QObject::connect(a, &QAction::triggered, b, [pb] {
+      if (pb) pb->click();
+    });
+  }
+}
 
-  QPushButton* imp = new QPushButton("นำเข้า DXF / STEP / STL");
-  imp->setObjectName("import");
-  imp->setCursor(Qt::PointingHandCursor);
-  connect(imp, &QPushButton::clicked, this, [this] { importFile(); });
-  imp->setToolTip("นำเข้า DXF / STEP / IGES / STL (Ctrl+I)");
-  l->addWidget(imp);
-  impBtn = imp;
-  QPushButton* exb = new QPushButton("ส่งออกไฟล์ 3D");
-  expBtn = exb;
-  exb->setObjectName("export");
-  exb->setCursor(Qt::PointingHandCursor);
-  exb->setMenu(ex);
-  l->addWidget(exb);
-  return h;
+static QToolButton* panelLabel(const QString& text, QLayout* row) {
+  QToolButton* lab = new QToolButton;
+  lab->setObjectName("grpLabel");
+  lab->setText(text);
+  lab->setCursor(Qt::PointingHandCursor);
+  lab->setPopupMode(QToolButton::InstantPopup);
+  QMenu* menu = new QMenu(lab);
+  QObject::connect(menu, &QMenu::aboutToShow, lab, [menu, row] { fillPanelMenu(menu, row); });
+  lab->setMenu(menu);
+  return lab;
+}
+
+void MainWindow::applyToolNames() {
+  for (QToolButton* b : findChildren<QToolButton*>("tb")) {
+    b->setToolButtonStyle(showToolNames ? Qt::ToolButtonTextUnderIcon : Qt::ToolButtonIconOnly);
+    b->setMinimumWidth(showToolNames ? 54 : 0);
+  }
+  if (ribbonScroll && ribbonScroll->widget()) {
+    ribbonScroll->widget()->adjustSize();
+    ribbonScroll->setFixedHeight(ribbonScroll->widget()->sizeHint().height());
+  }
 }
 
 QWidget* MainWindow::buildRibbon() {
+  QWidget* host = new QWidget;
+  host->setObjectName("ribbon");
+  QHBoxLayout* hl = new QHBoxLayout(host);
+  hl->setContentsMargins(8, 4, 8, 2);
+  hl->setSpacing(0);
+
+  // design / assemble switch, at the left of the toolbar
+  stageDrop = new QToolButton;
+  stageDrop->setObjectName("stageDrop");
+  stageDrop->setIcon(icon("push", 28));
+  stageDrop->setIconSize(QSize(28, 28));
+  stageDrop->setText("ออกแบบ");
+  stageDrop->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+  stageDrop->setPopupMode(QToolButton::InstantPopup);
+  stageDrop->setCursor(Qt::PointingHandCursor);
+  stageDrop->setToolTip("สลับหน้าออกแบบชิ้นงาน / ประกอบและจำลองการทำงาน");
+  {
+    QMenu* sm = new QMenu(stageDrop);
+    QAction* a1 = sm->addAction(icon("push", 20), "ออกแบบชิ้นงาน", this, [this] { setStage(false); });
+    QAction* a2 = sm->addAction(icon("mate", 20), "ประกอบ && จำลองการทำงาน", this, [this] { setStage(true); });
+    a1->setCheckable(true);
+    a2->setCheckable(true);
+    connect(sm, &QMenu::aboutToShow, this, [this, a1, a2] {
+      a1->setChecked(!asmStage);
+      a2->setChecked(asmStage);
+    });
+    stageDrop->setMenu(sm);
+  }
+  hl->addWidget(stageDrop, 0, Qt::AlignTop);
+  QFrame* sep = new QFrame;
+  sep->setObjectName("vsep");
+  sep->setFixedWidth(1);
+  hl->addSpacing(6);
+  hl->addWidget(sep);
+  hl->addSpacing(2);
+
   QWidget* r = new QWidget;
-  r->setObjectName("ribbon");
   QHBoxLayout* l = new QHBoxLayout(r);
-  l->setContentsMargins(12, 6, 12, 6);
-  l->setSpacing(6);
+  l->setContentsMargins(0, 0, 0, 0);
+  l->setSpacing(0);
   toolGroup = new QButtonGroup(this);
   toolGroup->setExclusive(false);
   auto group = [&](const QString& label, const QVector<QToolButton*>& btns, const QString& obj = "grp") {
     QFrame* g = new QFrame;
     g->setObjectName(obj);
     QVBoxLayout* gv = new QVBoxLayout(g);
-    gv->setContentsMargins(5, 4, 5, 2);
+    gv->setContentsMargins(6, 0, 6, 0);
     gv->setSpacing(0);
     QHBoxLayout* row = new QHBoxLayout;
-    row->setSpacing(2);
+    row->setSpacing(1);
     for (auto* b : btns) {
       row->addWidget(b);
       toolGroup->addButton(b);
       toolBtns.insert(Tool(b->property("tool").toInt()), b);
     }
     gv->addLayout(row);
-    QLabel* lab = new QLabel(label);
-    lab->setObjectName("grpLabel");
-    lab->setAlignment(Qt::AlignCenter);
-    gv->addWidget(lab);
+    gv->addStretch(1);
+    gv->addWidget(panelLabel(label, row), 0, Qt::AlignHCenter);
     l->addWidget(g);
     return g;
   };
-  group(" ", {toolButton("select", "เลือก", Tool::Select, "Space")});
-  group("1 วาด", {toolButton("rect", "สี่เหลี่ยม", Tool::Rect, "R"), toolButton("circle", "วงกลม", Tool::Circle, "C"),
-                  toolButton("poly", "หลายเหลี่ยม", Tool::Poly), toolButton("line", "เส้น", Tool::Line, "L")});
-  group("2 ขึ้นรูป", {toolButton("push", "ดึง / ดัน", Tool::Push, "P"), toolButton("revolve", "กลึง", Tool::Revolve)});
-  group("3 แต่ง", {toolButton("fillet", "มน", Tool::Fillet, "F"), toolButton("chamfer", "ลบเหลี่ยม", Tool::Chamfer),
-                   toolButton("shell", "เปลือก", Tool::Shell), toolButton("cutout", "ตัดเจาะ", Tool::Cut, "X")});
+  group("เลือก", {toolButton("select", "เลือก", Tool::Select, "Space")});
+  group("ร่าง", {toolButton("rect", "สี่เหลี่ยม", Tool::Rect, "R"), toolButton("circle", "วงกลม", Tool::Circle, "C"),
+                 toolButton("poly", "หลายเหลี่ยม", Tool::Poly), toolButton("line", "เส้น", Tool::Line, "L")});
+  group("สร้าง", {toolButton("push", "ดึง / ดัน", Tool::Push, "P"), toolButton("revolve", "กลึง", Tool::Revolve)});
+  group("แต่ง", {toolButton("fillet", "มน", Tool::Fillet, "F"), toolButton("chamfer", "ลบเหลี่ยม", Tool::Chamfer),
+                 toolButton("shell", "เปลือก", Tool::Shell), toolButton("cutout", "ตัดเจาะ", Tool::Cut, "X")});
 
   wsFrame = new QFrame;
-  wsFrame->setObjectName("grpY");
+  wsFrame->setObjectName("grpW");
   QVBoxLayout* wv = new QVBoxLayout(wsFrame);
-  wv->setContentsMargins(5, 4, 5, 2);
+  wv->setContentsMargins(6, 0, 6, 0);
   wv->setSpacing(0);
   wsTools = new QHBoxLayout;
-  wsTools->setSpacing(2);
+  wsTools->setSpacing(1);
   wv->addLayout(wsTools);
-  wsLabel = new QLabel;
-  wsLabel->setObjectName("grpLabelY");
-  wsLabel->setAlignment(Qt::AlignCenter);
-  wv->addWidget(wsLabel);
+  wv->addStretch(1);
+  wsLabel = panelLabel(QString(), wsTools);
+  wv->addWidget(wsLabel, 0, Qt::AlignHCenter);
   l->addWidget(wsFrame);
 
   {
@@ -740,10 +863,10 @@ QWidget* MainWindow::buildRibbon() {
                                 toolButton("rotate", "หมุน", Tool::Rotate, "Q"), toolButton("mirror", "สะท้อน", Tool::Mirror, "Shift+M")});
     QToolButton* del = new QToolButton;
     del->setObjectName("tb");
-    del->setIcon(icon("trash"));
-    del->setIconSize(QSize(24, 24));
+    del->setIcon(icon("trash", 28));
+    del->setIconSize(QSize(28, 28));
     del->setText("ลบ");
-    del->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    del->setProperty("key", "Delete");
     del->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     del->setAutoRaise(true);
     del->setCursor(Qt::PointingHandCursor);
@@ -753,53 +876,49 @@ QWidget* MainWindow::buildRibbon() {
     static_cast<QHBoxLayout*>(static_cast<QVBoxLayout*>(g->layout())->itemAt(0)->layout())->addWidget(del);
   }
   group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "B")});
-  group("ตรวจ", {toolButton("measure", "วัดระยะ", Tool::Measure, "D")});
+  group("ตรวจสอบ", {toolButton("measure", "วัดระยะ", Tool::Measure, "D")});
   l->addStretch(1);
 
-  // assembly page ribbon: same three-step idea, different tools
+  // assembly page toolbar
   QWidget* r2 = new QWidget;
-  r2->setObjectName("ribbon");
   QHBoxLayout* l2 = new QHBoxLayout(r2);
-  l2->setContentsMargins(12, 6, 12, 6);
-  l2->setSpacing(6);
+  l2->setContentsMargins(0, 0, 0, 0);
+  l2->setSpacing(0);
   l = l2;  // the group() helper adds to `l`
-  group(" ", {toolButton("select", "เลือก", Tool::Select, "Space")});
-  group("1 จัดวาง", {toolButton("move", "ย้าย / หมุน", Tool::Move, "G"), toolButton("mate", "ประกบ", Tool::Mate)});
-  group("2 ข้อต่อ", {toolButton("jrev", "หมุนรอบแกน", Tool::JRevolve), toolButton("jslide", "เลื่อน", Tool::JSlide),
-                     toolButton("jfix", "ยึดติด", Tool::JFix)});
-  group("3 ขับเคลื่อน", {toolButton("couple", "ขบกัน", Tool::Couple)});
+  group("เลือก", {toolButton("select", "เลือก", Tool::Select, "Space")});
+  group("จัดวาง", {toolButton("move", "ย้าย / หมุน", Tool::Move, "G"), toolButton("mate", "ประกบ", Tool::Mate)});
+  group("ข้อต่อ", {toolButton("jrev", "หมุนรอบแกน", Tool::JRevolve), toolButton("jslide", "เลื่อน", Tool::JSlide),
+                   toolButton("jfix", "ยึดติด", Tool::JFix)});
+  group("ขับเคลื่อน", {toolButton("couple", "ขบกัน", Tool::Couple)});
   {
     QFrame* g = new QFrame;
-    g->setObjectName("grpY");
+    g->setObjectName("grpW");
     QVBoxLayout* gv = new QVBoxLayout(g);
-    gv->setContentsMargins(5, 4, 5, 2);
+    gv->setContentsMargins(6, 0, 6, 0);
     gv->setSpacing(0);
     QHBoxLayout* row = new QHBoxLayout;
-    row->setSpacing(2);
+    row->setSpacing(1);
     playBtn = new QToolButton;
     playBtn->setObjectName("tb");
-    playBtn->setIconSize(QSize(24, 24));
-    playBtn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    playBtn->setIconSize(QSize(28, 28));
     playBtn->setAutoRaise(true);
     playBtn->setCursor(Qt::PointingHandCursor);
     playBtn->setToolTip("เล่น / หยุดการทำงานของเครื่อง");
     connect(playBtn, &QToolButton::clicked, this, [this] { setPlaying(!playing); });
     QToolButton* rs = new QToolButton;
     rs->setObjectName("tb");
-    rs->setIcon(icon("restart"));
-    rs->setIconSize(QSize(24, 24));
+    rs->setIcon(icon("restart", 28));
+    rs->setIconSize(QSize(28, 28));
     rs->setText("เริ่มใหม่");
-    rs->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    rs->setToolTip("กลับไปท่าเริ่มต้น");
     rs->setAutoRaise(true);
     rs->setCursor(Qt::PointingHandCursor);
     connect(rs, &QToolButton::clicked, this, [this] { resetMotion(); });
     row->addWidget(playBtn);
     row->addWidget(rs);
     gv->addLayout(row);
-    QLabel* lab = new QLabel("เล่นการทำงาน");
-    lab->setObjectName("grpLabelY");
-    lab->setAlignment(Qt::AlignCenter);
-    gv->addWidget(lab);
+    gv->addStretch(1);
+    gv->addWidget(panelLabel("จำลองการทำงาน", row), 0, Qt::AlignHCenter);
     l2->addWidget(g);
   }
   group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "B")});
@@ -809,7 +928,8 @@ QWidget* MainWindow::buildRibbon() {
   ribbonStack->addWidget(r);
   ribbonStack->addWidget(r2);
   ribbonStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  return ribbonStack;
+  hl->addWidget(ribbonStack, 1);
+  return host;
 }
 
 void MainWindow::rebuildWorkspaceGroup() {
@@ -825,14 +945,16 @@ void MainWindow::rebuildWorkspaceGroup() {
     QToolButton* b = toolButton(t.icon, QString::fromUtf8(t.label), t.tool, t.tool == Tool::Wall ? "W" : t.tool == Tool::Hole ? "H" : QString());
     if (!t.ready || t.tool == Tool::Select) b->setToolTip(QString::fromUtf8(t.tip));
     if (!t.ready) {
+      // tools still to come are listed in the panel's menu only, not shown as dead buttons
       b->setEnabled(false);
       b->setCheckable(false);
+      b->setVisible(false);
     } else {
       toolGroup->addButton(b);
     }
     wsTools->addWidget(b);
   }
-  wsLabel->setText(QString("เฉพาะงาน%1").arg(QString::fromUtf8(w.name)));
+  wsLabel->setText(QString("งาน%1").arg(QString::fromUtf8(w.name)));
 }
 
 QWidget* MainWindow::buildLeft() {
@@ -946,7 +1068,7 @@ QWidget* MainWindow::buildLeft() {
     addGroupMenus(m, {b});
     m.exec(tree->viewport()->mapToGlobal(p));
   });
-  QLabel* tip = new QLabel("ทุกงานใช้หลักเดียวกัน: <b>วาด → ขึ้นรูป → แต่ง</b> ต่างกันแค่เครื่องมือเฉพาะงานแถบสีเหลือง");
+  QLabel* tip = new QLabel("ทุกงานใช้หลักเดียวกัน: <b>วาด → ขึ้นรูป → แต่ง</b> ต่างกันแค่เครื่องมือเฉพาะงาน (เลือกแท็บงานด้านบน) · ไม่จำชื่อเครื่องมือ? คลิกชื่อกลุ่มใต้ไอคอนจะมีรายการพร้อมคีย์ลัด");
   tip->setObjectName("tipbox");
   tip->setWordWrap(true);
   l->addWidget(tip);
@@ -1351,6 +1473,7 @@ QString MainWindow::bodyName(FT t) {
 void MainWindow::setTitle() {
   QString name = filePath.isEmpty() ? QString("งานใหม่") : QFileInfo(filePath).completeBaseName();
   setWindowTitle(QString("%1%2 — ช่างแคด").arg(name, dirty ? " *" : ""));
+  if (fileLbl) fileLbl->setText(QString("%1%2").arg(name, dirty ? "  •" : ""));
   if (treeSub) treeSub->setText(QString("%1 · โหมด%2").arg(name, QString::fromUtf8(wsById(model.ws).name)));
 }
 
@@ -2710,12 +2833,8 @@ void MainWindow::setStage(bool on) {
     asmStage = on;
     view->setAssembly(on);
   }
-  stageBtn[0]->setObjectName(on ? "stage" : "stageOn");
-  stageBtn[1]->setObjectName(on ? "stageOn" : "stage");
-  for (QToolButton* b : stageBtn) {
-    b->style()->unpolish(b);
-    b->style()->polish(b);
-  }
+  stageDrop->setText(on ? "ประกอบ" : "ออกแบบ");
+  stageDrop->setIcon(icon(on ? "mate" : "push", 28));
   ribbonStack->setCurrentIndex(on ? 1 : 0);
   bottomStack->setCurrentIndex(on ? 1 : 0);
   setTool(Tool::Select);
@@ -2760,7 +2879,7 @@ void MainWindow::setPlaying(bool on) {
   }
   for (QToolButton* b : {playBtn, playBtn2}) {
     if (!b) continue;
-    b->setIcon(icon(on ? "pause" : "play", b == playBtn ? 24 : 16));
+    b->setIcon(icon(on ? "pause" : "play", b == playBtn ? 28 : 16));
     b->setText(on ? "หยุด" : "เล่น");
   }
 }
@@ -3016,13 +3135,8 @@ void MainWindow::fitHeader() {
 void MainWindow::setCompact(int level) {
   if (level == compact || !impBtn) return;
   compact = level;
-  const bool shortText = level >= 1, iconsOnly = level >= 2;
-  for (QAbstractButton* b : wsGroup->buttons())
-    static_cast<QToolButton*>(b)->setToolButtonStyle(iconsOnly ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
-  brandLbl->setVisible(!shortText);
-  stageBtn[0]->setText(shortText ? "ออกแบบ" : "ออกแบบชิ้นงาน");
-  stageBtn[1]->setText(shortText ? "ประกอบ" : "ประกอบ && เล่นการทำงาน");
-  impBtn->setText(shortText ? "นำเข้า" : "นำเข้า DXF / STEP / STL");
-  expBtn->setText(shortText ? "ส่งออก 3D" : "ส่งออกไฟล์ 3D");
+  brandLbl->setVisible(level < 1);
+  fileLbl->setVisible(level < 2);
+  impBtn->setToolButtonStyle(level >= 2 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
   headerW->layout()->invalidate();
 }

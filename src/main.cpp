@@ -28,80 +28,115 @@
 #include <new>
 #include <stdexcept>
 #include "Materials.h"
+#include "IconArt.h"
+#include <QSvgRenderer>
+#include <QPainter>
+#include <QImage>
 
 static const char* kStyle = R"(
-* { font-family: "Prompt", "Leelawadee UI", "Noto Sans Thai", "Tahoma", sans-serif; font-size: 13px; color: #16181d; }
+* { font-family: "IBM Plex Sans Thai", "Leelawadee UI", "Noto Sans Thai", "Segoe UI", sans-serif; font-size: 13px; color: #1f2328; }
 QWidget#root, QWidget#side, QTabWidget#rtabs, QScrollArea, QScrollArea > QWidget > QWidget { background: #ffffff; }
-QWidget#header { background: #ffffff; border-bottom: 1px solid #e2e0db; }
-QLabel#brand { font-size: 20px; font-weight: 600; }
-QFrame#pill { background: #f4f3f0; border-radius: 13px; }
-QToolButton#ws, QToolButton#seg, QToolButton#stage, QToolButton#stageOn { border: 0; border-radius: 10px; padding: 7px 12px; font-size: 14px; background: transparent; }
-QToolButton#seg { font-size: 13px; padding: 5px 10px; }
-QToolButton#ws:hover, QToolButton#seg:hover { background: #e9e7e2; }
-QToolButton#ws:checked { background: #2546f0; color: #ffffff; }
-QToolButton#stageOn { background: #16181d; color: #ffffff; }
-QToolButton#stage:disabled { color: #9aa0ab; }
-QToolButton#flat { border: 0; border-radius: 8px; padding: 5px; background: transparent; }
-QToolButton#flat:hover { background: #eef0f6; }
-QPushButton#import { background: #f4f3f0; border: 1px solid #e2e0db; border-radius: 12px; padding: 9px 14px; font-size: 14px; }
-QPushButton#export { background: #ffc82e; border: 0; border-radius: 12px; padding: 9px 18px; font-size: 14px; font-weight: 600; }
-QPushButton#export::menu-indicator { width: 0; image: none; }
-QWidget#ribbon { background: #ffffff; border-bottom: 1px solid #e2e0db; }
-QFrame#grp { background: #f7f6f3; border-radius: 12px; }
-QFrame#grpY { background: #fff3c4; border-radius: 12px; }
-QLabel#grpLabel { font-size: 11px; font-weight: 600; color: #5b6070; padding-bottom: 2px; }
-QLabel#grpLabelY { font-size: 11px; font-weight: 600; color: #8a6400; padding-bottom: 2px; }
-QToolButton#tb { border: 0; border-radius: 10px; padding: 4px 5px; min-width: 54px; font-size: 12px; background: transparent; }
-QToolButton#tb:hover { background: #e9ecf5; }
-QToolButton#tb:checked { background: #2546f0; color: #ffffff; }
+QWidget#header { background: #23272e; }
+QWidget#header QLabel { color: #e6e8eb; }
+QLabel#brand { font-family: "IBM Plex Sans Thai SemiBold"; font-size: 14px; color: #ffffff; }
+QLabel#fileLbl { color: #b9bfc7; font-size: 12px; }
+QFrame#hsep { background: #454c57; }
+QToolButton#hdr { border: 0; border-radius: 4px; padding: 4px; background: transparent; }
+QToolButton#hdr:hover { background: #363c46; }
+QToolButton#hdr::menu-indicator { image: none; width: 0; }
+QToolButton#hdrBtn { border: 1px solid #4a515c; border-radius: 4px; padding: 3px 10px; background: transparent; color: #e6e8eb; font-size: 12px; }
+QToolButton#hdrBtn:hover { background: #363c46; }
+QToolButton#hdrAccent { border: 0; border-radius: 4px; padding: 4px 14px; background: #2f7ff0; color: #ffffff; font-family: "IBM Plex Sans Thai Medium"; font-size: 12px; }
+QToolButton#hdrAccent:hover { background: #2a71d6; }
+QToolButton#hdrAccent::menu-indicator { image: none; width: 0; }
+QWidget#wsbar { background: #eef0f3; border-bottom: 1px solid #d5dae0; }
+QToolButton#wstab { border: 0; border-bottom: 2px solid transparent; padding: 5px 16px 4px 16px; background: transparent; color: #4d5560; font-family: "IBM Plex Sans Thai Medium"; font-size: 12px; }
+QToolButton#wstab:hover { color: #1f2328; background: #e3e7ec; }
+QToolButton#wstab:checked { color: #1565d8; border-bottom: 2px solid #2f7ff0; background: #ffffff; }
+QWidget#ribbon { background: #ffffff; border-bottom: 1px solid #d5dae0; }
+QFrame#vsep { background: #e1e5ea; }
+QFrame#grp, QFrame#grpW { background: transparent; border: 0; border-right: 1px solid #e6e9ed; }
+QToolButton#grpLabel { border: 0; border-radius: 3px; padding: 0px 16px 1px 6px; background: transparent; color: #55606d; font-family: "IBM Plex Sans Thai Medium"; font-size: 11px; }
+QToolButton#grpLabel:hover { background: #eaeef3; color: #1f2328; }
+QToolButton#grpLabel::menu-indicator { image: url(:/icons/chev-down.svg); width: 8px; height: 8px; subcontrol-origin: padding; subcontrol-position: right center; right: 4px; }
+QToolButton#tb { border: 1px solid transparent; border-radius: 4px; padding: 3px; background: transparent; font-size: 11px; }
+QToolButton#tb:hover { background: #edf3fb; border-color: #c9daef; }
+QToolButton#tb:checked { background: #d7e7fc; border-color: #5b9cec; }
 QToolButton#tb:disabled { color: #a9adb8; }
-QLabel#h2 { font-size: 15px; font-weight: 600; }
-QLabel#h3 { font-size: 13px; font-weight: 600; }
-QLabel#muted { color: #5b6070; font-size: 12px; }
-QLabel#tipbox { background: #f4f3f0; border-radius: 10px; padding: 9px; color: #5b6070; font-size: 12px; }
-QLabel#error { background: #fdecee; color: #b00020; border-radius: 8px; padding: 8px; }
-QWidget#viewbar { background: #fbfaf8; border-bottom: 1px solid #e2e0db; }
-QWidget#hintbar { background: #ffffff; border-top: 1px solid #e2e0db; }
-QLabel#hintTitle { font-weight: 600; }
-QLabel#hintText { color: #3f4452; }
-QLabel#status { font-size: 12px; }
-QLineEdit#value { border: 2px solid #e2e0db; background: #f4f3f0; border-radius: 10px; padding: 6px 10px; font-size: 15px; }
-QLineEdit#value:focus { border-color: #2546f0; background: #ffffff; }
-QWidget#timeline, QWidget#chips { background: #f9f8f6; }
-QWidget#timeline { border-top: 1px solid #e2e0db; }
-QToolButton#chip { border: 1px solid #d9d6cf; background: #ffffff; border-radius: 10px; padding: 6px 10px; }
-QToolButton#chip:hover { border-color: #2546f0; }
-QToolButton#chip:checked { border: 2px solid #2546f0; background: #edf1ff; }
-QToolButton#chip[err="true"] { border-color: #e63946; color: #b00020; background: #fff5f5; }
-QToolButton#chip[off="true"] { color: #9aa0ab; background: #f2f2f0; }
+QToolButton#stageDrop { border: 1px solid #d2d8df; border-radius: 4px; padding: 2px 10px 1px 10px; background: #f7f8fa; font-family: "IBM Plex Sans Thai SemiBold"; font-size: 11px; color: #1f2328; }
+QToolButton#stageDrop:hover { border-color: #2f7ff0; background: #ffffff; }
+QToolButton#stageDrop::menu-indicator { image: url(:/icons/chev-down.svg); width: 8px; height: 8px; subcontrol-position: bottom right; right: 3px; bottom: 4px; }
+QToolButton#seg { border: 0; border-radius: 4px; padding: 4px 9px; font-size: 12px; background: transparent; }
+QToolButton#seg:hover { background: #e3e7ec; }
+QToolButton#seg:checked { background: #ffffff; color: #1565d8; }
+QFrame#pill { background: #eef0f3; border-radius: 5px; }
+QToolButton#flat { border: 0; border-radius: 4px; padding: 4px; background: transparent; }
+QToolButton#flat:hover { background: #e9edf2; }
+QLabel#h2 { font-family: "IBM Plex Sans Thai SemiBold"; font-size: 13px; }
+QLabel#h3 { font-family: "IBM Plex Sans Thai SemiBold"; font-size: 12px; color: #39414b; }
+QLabel#muted { color: #5f6873; font-size: 12px; }
+QLabel#tipbox { background: #f3f5f8; border: 1px solid #e3e7ec; border-radius: 4px; padding: 8px; color: #4d5560; font-size: 12px; }
+QLabel#error { background: #fdecee; color: #b00020; border-radius: 4px; padding: 8px; }
+QWidget#viewbar { background: #f7f8fa; border-bottom: 1px solid #dde1e6; }
+QWidget#hintbar { background: #f7f8fa; border-top: 1px solid #dde1e6; }
+QLabel#hintTitle { font-family: "IBM Plex Sans Thai SemiBold"; }
+QLabel#hintText { color: #3f4752; }
+QLabel#status { font-size: 12px; color: #4d5560; }
+QLineEdit#value { border: 1px solid #cdd3da; background: #ffffff; border-radius: 4px; padding: 4px 8px; font-size: 14px; }
+QLineEdit#value:focus { border-color: #2f7ff0; }
+QWidget#timeline, QWidget#chips { background: #f7f8fa; }
+QWidget#timeline { border-top: 1px solid #d5dae0; }
+QToolButton#chip { border: 1px solid #d3d8de; background: #ffffff; border-radius: 4px; padding: 3px 8px; font-size: 12px; }
+QToolButton#chip:hover { border-color: #2f7ff0; }
+QToolButton#chip:checked { border: 1px solid #2f7ff0; background: #e3eefc; }
+QToolButton#chip[err="true"] { border-color: #e5484d; color: #b00020; background: #fff5f5; }
+QToolButton#chip[off="true"] { color: #9aa0ab; background: #f2f3f5; }
 QTreeWidget { border: 0; background: #ffffff; outline: 0; }
-QTreeWidget::item { min-height: 28px; border-radius: 6px; }
-QTreeWidget::item:selected { background: #edf1ff; color: #16181d; }
-QTabWidget::pane { border: 0; border-left: 1px solid #e2e0db; }
-QTabBar::tab { padding: 9px 18px; background: transparent; border: 0; font-weight: 600; color: #5b6070; }
-QTabBar::tab:selected { color: #16181d; border-bottom: 2px solid #2546f0; }
-QSplitter::handle { background: #e2e0db; }
-QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { border: 1px solid #d9d6cf; border-radius: 8px; padding: 4px 8px; background: #ffffff; min-height: 26px; }
-QComboBox::drop-down { border: 0; width: 22px; }
-QComboBox::down-arrow { image: url(:/icons/chev-down.svg); width: 10px; height: 10px; }
-QAbstractSpinBox { padding-right: 22px; }
-QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 22px; border: 0; background: transparent; }
-QAbstractSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 8px; }
-QAbstractSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 8px; }
-QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: #edf1ff; }
-QAbstractSpinBox::up-arrow { image: url(:/icons/chev-up.svg); width: 10px; height: 10px; }
-QAbstractSpinBox::down-arrow { image: url(:/icons/chev-down.svg); width: 10px; height: 10px; }
-QPushButton { border: 1px solid #d9d6cf; border-radius: 10px; padding: 7px 12px; background: #ffffff; }
-QPushButton:hover { border-color: #2546f0; }
-QPushButton#primary { background: #2546f0; color: #ffffff; border: 0; font-weight: 600; }
+QTreeWidget::item { min-height: 24px; border-radius: 3px; }
+QTreeWidget::item:hover { background: #f1f5fa; }
+QTreeWidget::item:selected { background: #d7e7fc; color: #1f2328; }
+QTreeWidget::indicator { width: 16px; height: 16px; }
+QTreeWidget::indicator:checked { image: url(:/icons/eye.svg); }
+QTreeWidget::indicator:unchecked { image: url(:/icons/eye-off.svg); }
+QTreeWidget::indicator:indeterminate { image: url(:/icons/eye-part.svg); }
+QTabWidget::pane { border: 0; border-left: 1px solid #dde1e6; }
+QTabBar::tab { padding: 7px 14px; background: transparent; border: 0; border-bottom: 2px solid transparent; font-family: "IBM Plex Sans Thai Medium"; font-size: 12px; color: #5f6873; }
+QTabBar::tab:hover { color: #1f2328; }
+QTabBar::tab:selected { color: #1f2328; border-bottom: 2px solid #2f7ff0; }
+QSplitter::handle { background: #dde1e6; }
+QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { border: 1px solid #cdd3da; border-radius: 3px; padding: 2px 6px; background: #ffffff; min-height: 24px; }
+QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QLineEdit:focus { border-color: #2f7ff0; }
+QComboBox::drop-down { border: 0; width: 20px; }
+QComboBox::down-arrow { image: url(:/icons/chev-down.svg); width: 9px; height: 9px; }
+QAbstractSpinBox { padding-right: 20px; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { subcontrol-origin: border; width: 20px; border: 0; background: transparent; }
+QAbstractSpinBox::up-button { subcontrol-position: top right; border-top-right-radius: 3px; }
+QAbstractSpinBox::down-button { subcontrol-position: bottom right; border-bottom-right-radius: 3px; }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background: #e3eefc; }
+QAbstractSpinBox::up-arrow { image: url(:/icons/chev-up.svg); width: 9px; height: 9px; }
+QAbstractSpinBox::down-arrow { image: url(:/icons/chev-down.svg); width: 9px; height: 9px; }
+QPushButton { border: 1px solid #cdd3da; border-radius: 4px; padding: 5px 12px; background: #ffffff; }
+QPushButton:hover { border-color: #2f7ff0; background: #f5f9ff; }
+QPushButton#primary { background: #2f7ff0; color: #ffffff; border: 0; font-family: "IBM Plex Sans Thai Medium"; }
+QPushButton#primary:hover { background: #2a71d6; }
 QPushButton#danger { color: #b00020; }
-QListWidget { border: 1px solid #ecebe7; border-radius: 10px; background: #ffffff; outline: 0; }
-QListWidget::item { border-radius: 8px; padding: 4px; color: #16181d; font-size: 11px; }
-QListWidget::item:selected { background: #edf1ff; border: 1px solid #2546f0; }
-QMenu { background: #ffffff; border: 1px solid #e2e0db; padding: 6px; }
-QMenu::item { padding: 7px 18px; border-radius: 6px; }
-QMenu::item:selected { background: #edf1ff; }
-QToolTip { background: #16181d; color: #ffffff; border: 0; padding: 6px; }
+QCheckBox::indicator, QRadioButton::indicator { width: 15px; height: 15px; }
+QListWidget { border: 1px solid #e3e7ec; border-radius: 4px; background: #ffffff; outline: 0; }
+QListWidget::item { border-radius: 3px; padding: 4px; color: #1f2328; font-size: 11px; }
+QListWidget::item:selected { background: #e3eefc; border: 1px solid #2f7ff0; }
+QMenu { background: #ffffff; border: 1px solid #cfd5dc; padding: 4px; }
+QMenu::item { padding: 6px 26px 6px 10px; border-radius: 3px; }
+QMenu::item:selected { background: #e3eefc; }
+QMenu::item:disabled { color: #9aa0ab; }
+QMenu::icon { padding-left: 6px; }
+QMenu::separator { height: 1px; background: #e3e7ec; margin: 4px 6px; }
+QToolTip { background: #23272e; color: #ffffff; border: 0; padding: 6px; }
+QScrollBar:vertical { width: 10px; background: transparent; margin: 0; }
+QScrollBar:horizontal { height: 10px; background: transparent; margin: 0; }
+QScrollBar::handle { background: #c7cdd4; border-radius: 4px; min-height: 24px; min-width: 24px; margin: 2px; }
+QScrollBar::handle:hover { background: #a9b1ba; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )";
 
 // Headless checks of the modelling kernel and file formats (used in CI on Windows too).
@@ -800,11 +835,36 @@ public:
   }
 };
 
+// every colour tool icon on one sheet (to review the icon set)
+static int iconSheet(const QString& out) {
+  QStringList names = toolIconNames();
+  names.sort();
+  const int cell = 92, px = 48, cols = 10;
+  int rows = (int(names.size()) + cols - 1) / cols;
+  QImage img(cols * cell, rows * cell, QImage::Format_ARGB32);
+  img.fill(QColor(0xf3f4f6));
+  QPainter p(&img);
+  p.setRenderHint(QPainter::Antialiasing);
+  int i = 0;
+  for (const QString& n : names) {
+    QString svg = toolIconSvg(n);
+    if (svg.isEmpty()) continue;
+    int x = (i % cols) * cell, y = (i / cols) * cell;
+    QSvgRenderer r(svg.toUtf8());
+    r.render(&p, QRectF(x + (cell - px) / 2.0, y + 8, px, px));
+    p.setPen(QColor(0x30343b));
+    p.drawText(QRect(x, y + px + 12, cell, 20), Qt::AlignCenter, n);
+    ++i;
+  }
+  p.end();
+  return img.save(out) ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
   QStringList args;
   for (int i = 1; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
   bool test = args.contains("--selftest");
-  if (args.contains("--bench-dxf")) qputenv("QT_QPA_PLATFORM", "offscreen");
+  if (args.contains("--bench-dxf") || args.contains("--icons")) qputenv("QT_QPA_PLATFORM", "offscreen");
   if (test) qputenv("QT_QPA_PLATFORM", "offscreen");
   QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 #ifdef _WIN32
@@ -816,8 +876,9 @@ int main(int argc, char** argv) {
   app.setOrganizationName("ChangCAD");
   app.setApplicationDisplayName("ช่างแคด");
   app.setApplicationVersion(CHANGCAD_VERSION);
-  for (const char* f : {":/fonts/Prompt-Regular.ttf", ":/fonts/Prompt-Medium.ttf", ":/fonts/Prompt-SemiBold.ttf"}) QFontDatabase::addApplicationFont(f);
+  for (const char* f : {":/fonts/IBMPlexSansThai-Regular.ttf", ":/fonts/IBMPlexSansThai-Medium.ttf", ":/fonts/IBMPlexSansThai-SemiBold.ttf"}) QFontDatabase::addApplicationFont(f);
   if (int bi = args.indexOf("--bench-dxf"); bi >= 0 && bi + 1 < args.size()) return benchDxf(args[bi + 1]);
+  if (int ii = args.indexOf("--icons"); ii >= 0 && ii + 1 < args.size()) return iconSheet(args[ii + 1]);
   if (test) {
     int i = args.indexOf("--selftest");
     QString dir = i + 1 < args.size() && !args[i + 1].startsWith("--") ? args[i + 1] : QDir::tempPath() + "/changcad-selftest";

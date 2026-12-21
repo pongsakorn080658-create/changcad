@@ -79,7 +79,7 @@ jobs:
           # Visual C++ runtime next to the program, so no separate redistributable is needed
           Copy-Item "$env:VCToolsRedistDir\x64\Microsoft.VC143.CRT\*.dll" dist\
           Copy-Item README.md, THIRD-PARTY-NOTICES.txt dist\
-          Copy-Item resources\fonts\OFL.txt dist\Prompt-font-OFL.txt
+          Copy-Item resources\fonts\IBMPlex-OFL.txt dist\IBMPlex-font-OFL.txt
           Get-ChildItem dist | Format-Table Name, Length
 
       - name: Self test (modelling kernel and every file format)

@@ -14,8 +14,8 @@ FreeType, FreeImage, libpng, libjpeg, zlib and other libraries that OCCT loads
   FreeImage Public License, libpng licence, IJG licence, zlib licence).
   https://conda-forge.org
 
-Prompt typeface (Cadson Demak)
-  https://fonts.google.com/specimen/Prompt  -  SIL Open Font License 1.1 (Prompt-font-OFL.txt)
+IBM Plex Sans Thai typeface (IBM Corp., Reserved Font Name "Plex")
+  https://github.com/IBM/plex  -  SIL Open Font License 1.1 (IBMPlex-font-OFL.txt)
 
 Microsoft Visual C++ runtime
   Redistributed under the Microsoft Visual Studio redistribution terms.

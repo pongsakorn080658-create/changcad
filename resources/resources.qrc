@@ -1,11 +1,14 @@
 <!DOCTYPE RCC>
 <RCC version="1.0">
   <qresource prefix="/">
-    <file>fonts/Prompt-Regular.ttf</file>
-    <file>fonts/Prompt-Medium.ttf</file>
-    <file>fonts/Prompt-SemiBold.ttf</file>
+    <file>fonts/IBMPlexSansThai-Regular.ttf</file>
+    <file>fonts/IBMPlexSansThai-Medium.ttf</file>
+    <file>fonts/IBMPlexSansThai-SemiBold.ttf</file>
     <file>sample-plan.dxf</file>
     <file>icons/chev-up.svg</file>
     <file>icons/chev-down.svg</file>
+    <file>icons/eye.svg</file>
+    <file>icons/eye-off.svg</file>
+    <file>icons/eye-part.svg</file>
   </qresource>
 </RCC>

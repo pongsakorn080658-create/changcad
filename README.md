@@ -89,4 +89,4 @@ cmake --build build
 
 ## สัญญาอนุญาตของส่วนประกอบ
 
-ดู `THIRD-PARTY-NOTICES.txt` (Qt: LGPLv3, OCCT: LGPL 2.1 + exception, ฟอนต์ Prompt: OFL)
+ดู `THIRD-PARTY-NOTICES.txt` (Qt: LGPLv3, OCCT: LGPL 2.1 + exception, ฟอนต์ IBM Plex Sans Thai: OFL)
