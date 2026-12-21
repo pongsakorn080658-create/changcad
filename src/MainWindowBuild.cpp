@@ -263,7 +263,7 @@ void MainWindow::deleteSelection() {
   if (selMany.size() > 1) deleteBodies(selMany);
   else if (selFeature) deleteFeature(selFeature);
   else if (selBody) deleteBody(selBody);
-  else toast("คลิกเลือกชิ้นงาน (หรือขั้นตอนในไทม์ไลน์) ก่อน แล้วกด Delete");
+  else toast("คลิกเลือกชิ้นงานก่อน แล้วกด Delete");
 }
 
 // ---------------------------------------------------------------- picking several parts
@@ -1176,7 +1176,7 @@ void MainWindow::fillToolSettings() {
       break;
     case Tool::Weld: {
       QLabel* i = new QLabel("คลิก <b>ชิ้นหลัก</b> (เช่น เสา) ก่อน แล้วคลิก <b>ชิ้นที่จะตัด</b> (เช่น คานที่ยื่นเข้าไปในเสา) "
-                             "ระบบตัดส่วนที่ทะลุออกให้ชนพอดีผิวและเชื่อมติด · แก้ทีหลังได้โดยลบขั้นนี้ในไทม์ไลน์");
+                             "ระบบตัดส่วนที่ทะลุออกให้ชนพอดีผิวและเชื่อมติด · แก้ทีหลังได้โดยคลิกชิ้นงานนั้น");
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);

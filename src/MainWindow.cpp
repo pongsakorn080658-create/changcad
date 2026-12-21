@@ -649,6 +649,15 @@ QWidget* MainWindow::buildHeader() {
     QSettings().setValue("ui/toolNames", on);
     applyToolNames();
   });
+  QAction* steps = m->addAction("แสดงแถบขั้นตอนด้านล่าง");
+  steps->setCheckable(true);
+  showSteps = QSettings().value("ui/steps", false).toBool();
+  steps->setChecked(showSteps);
+  connect(steps, &QAction::toggled, this, [this](bool on) {
+    showSteps = on;
+    QSettings().setValue("ui/steps", on);
+    if (bottomStack) bottomStack->setVisible(asmStage || showSteps);
+  });
   m->addSeparator();
   m->addAction("ออกจากโปรแกรม", this, [this] { close(); });
   menuBtn->setMenu(m);
@@ -880,7 +889,7 @@ QWidget* MainWindow::buildRibbon() {
     del->setAutoRaise(true);
     del->setCursor(Qt::PointingHandCursor);
     del->setToolTip("<table width=300><tr><td><b>ลบ</b> <span style='color:#7a7f87'>(Delete)</span><br>"
-                    "ลบชิ้นงานที่เลือก หรือขั้นตอนที่เลือกในไทม์ไลน์ · กด Ctrl+Z เอาคืนได้</td></tr></table>");
+                    "ลบชิ้นงานที่เลือก · กด Ctrl+Z เอาคืนได้</td></tr></table>");
     connect(del, &QToolButton::clicked, this, [this] { deleteSelection(); });
     static_cast<QHBoxLayout*>(static_cast<QVBoxLayout*>(g->layout())->itemAt(0)->layout())->addWidget(del);
   }
@@ -1372,6 +1381,8 @@ QWidget* MainWindow::buildTimeline() {
   bottomStack->addWidget(t);
   bottomStack->addWidget(buildPlayBar());
   bottomStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  showSteps = QSettings().value("ui/steps", false).toBool();
+  bottomStack->setVisible(showSteps);
   return bottomStack;
 }
 
@@ -2103,10 +2114,15 @@ void MainWindow::fillProps() {
       propsLay->addWidget(s);
     }
   };
-  QFormLayout* form = new QFormLayout;
-  form->setLabelAlignment(Qt::AlignLeft);
-  form->setHorizontalSpacing(10);
-  form->setVerticalSpacing(8);
+  auto newForm = [] {
+    QFormLayout* fl = new QFormLayout;
+    fl->setLabelAlignment(Qt::AlignLeft);
+    fl->setHorizontalSpacing(10);
+    fl->setVerticalSpacing(8);
+    return fl;
+  };
+  QFormLayout* form = newForm();
+  int editing = selFeature;  // the step whose values the fields below change
   // deferred apply: the panel is rebuilt after every change, so never rebuild inside the widget's own signal
   auto later = [this](std::function<void()> fn) {
     QTimer::singleShot(0, this, [this, fn] {
@@ -2123,7 +2139,7 @@ void MainWindow::fillProps() {
     sb->setSuffix(suffix);
     sb->setKeyboardTracking(false);
     sb->setAccelerated(true);
-    int id = selFeature;
+    int id = editing;
     connect(sb, &QDoubleSpinBox::valueChanged, this, [this, id, set, later](double v) {
       later([this, id, set, v] {
         if (Feature* f = model.feat(id)) set(*f, v);
@@ -2135,7 +2151,7 @@ void MainWindow::fillProps() {
     QComboBox* cb = new QComboBox;
     cb->addItems(items);
     cb->setCurrentIndex(cur);
-    int id = selFeature;
+    int id = editing;
     connect(cb, &QComboBox::currentIndexChanged, this, [this, id, set, later](int v) {
       later([this, id, set, v] {
         if (Feature* f = model.feat(id)) set(*f, v);
@@ -2146,72 +2162,89 @@ void MainWindow::fillProps() {
 
   const bool toolPanel = view->isBuildTool() || view->tool() == Tool::Measure || view->tool() == Tool::Cut;
   if (toolPanel) fillToolSettings();
-  const Feature* f = model.feat(selFeature);
-  if (f) {
-    title(Model::featureTitle(*f), QString("ขั้นที่ %1 ในไทม์ไลน์").arg(model.indexOf(f->id) + 1));
-    if (!f->err.isEmpty()) {
-      QLabel* e = new QLabel(f->err);
-      e->setObjectName("error");
-      e->setWordWrap(true);
-      propsLay->addWidget(e);
-    }
-    const QString mm = " มม.";
-    switch (f->type) {
-      case FT::Sketch:
-        for (int i = 0; i < f->shapes.size() && i < 6; ++i) {
-          const SkShape& s = f->shapes[i];
-          auto setv = [i](int k, double scale = 1) {
-            return [i, k, scale](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[k] = v * scale; };
-          };
-          if (s.t == "rect") {
-            num(QString("รูปที่ %1 กว้าง").arg(i + 1), std::abs(s.v[2]), 0.01, 1e6, 2, mm,
-                [i](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[2] = (g.shapes[i].v[2] < 0 ? -v : v); });
-            num("ยาว", std::abs(s.v[3]), 0.01, 1e6, 2, mm,
-                [i](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[3] = (g.shapes[i].v[3] < 0 ? -v : v); });
-            num("มุมมน R", s.v[4], 0, 1e5, 2, mm, setv(4));
-            num("ตำแหน่ง X", s.v[0], -1e6, 1e6, 2, mm, setv(0));
-            num("ตำแหน่ง Y", s.v[1], -1e6, 1e6, 2, mm, setv(1));
-          } else if (s.t == "circle") {
-            num(QString("รูปที่ %1 Ø").arg(i + 1), s.v[2] * 2, 0.01, 1e6, 2, mm, setv(2, 0.5));
-            num("ศูนย์กลาง X", s.v[0], -1e6, 1e6, 2, mm, setv(0));
-            num("ศูนย์กลาง Y", s.v[1], -1e6, 1e6, 2, mm, setv(1));
-          } else if (s.t == "poly") {
-            num(QString("รูปที่ %1 รัศมี").arg(i + 1), s.v[2], 0.01, 1e6, 2, mm, setv(2));
-            num("จำนวนเหลี่ยม", s.v[3], 3, 64, 0, QString(), setv(3));
+  // the value fields of one step (used when a step is picked, and right away when a part is clicked)
+  auto fields = [&](const Feature* f) {
+    editing = f->id;
+    if (!form) form = newForm();
+      const QString mm = " มม.";
+      switch (f->type) {
+        case FT::Sketch:
+          for (int i = 0; i < f->shapes.size() && i < 6; ++i) {
+            const SkShape& s = f->shapes[i];
+            auto setv = [i](int k, double scale = 1) {
+              return [i, k, scale](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[k] = v * scale; };
+            };
+            if (s.t == "rect") {
+              num(QString("รูปที่ %1 กว้าง").arg(i + 1), std::abs(s.v[2]), 0.01, 1e6, 2, mm,
+                  [i](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[2] = (g.shapes[i].v[2] < 0 ? -v : v); });
+              num("ยาว", std::abs(s.v[3]), 0.01, 1e6, 2, mm,
+                  [i](Feature& g, double v) { if (i < g.shapes.size()) g.shapes[i].v[3] = (g.shapes[i].v[3] < 0 ? -v : v); });
+              num("มุมมน R", s.v[4], 0, 1e5, 2, mm, setv(4));
+              num("ตำแหน่ง X", s.v[0], -1e6, 1e6, 2, mm, setv(0));
+              num("ตำแหน่ง Y", s.v[1], -1e6, 1e6, 2, mm, setv(1));
+            } else if (s.t == "circle") {
+              num(QString("รูปที่ %1 Ø").arg(i + 1), s.v[2] * 2, 0.01, 1e6, 2, mm, setv(2, 0.5));
+              num("ศูนย์กลาง X", s.v[0], -1e6, 1e6, 2, mm, setv(0));
+              num("ศูนย์กลาง Y", s.v[1], -1e6, 1e6, 2, mm, setv(1));
+            } else if (s.t == "poly") {
+              num(QString("รูปที่ %1 รัศมี").arg(i + 1), s.v[2], 0.01, 1e6, 2, mm, setv(2));
+              num("จำนวนเหลี่ยม", s.v[3], 3, 64, 0, QString(), setv(3));
+            }
           }
-        }
-        break;
-      case FT::Extrude:
-        num("ระยะ", f->dist, -1e6, 1e6, 2, mm, [](Feature& g, double v) { if (std::abs(v) > 1e-6) g.dist = v; });
-        choice("แบบ", {"อัตโนมัติ", "เพิ่มเนื้อ", "เจาะออก", "แยกเป็นชิ้นใหม่"}, f->mode, [](Feature& g, int v) { g.mode = v; });
-        break;
-      case FT::Revolve:
-        num("มุม", f->angle, 1, 360, 1, "°", [](Feature& g, double v) { g.angle = v; });
-        choice("แกนหมุน", {"แกน X ของภาพร่าง", "แกน Y ของภาพร่าง", "ขอบซ้ายของรูป", "ขอบล่างของรูป"}, f->axis, [](Feature& g, int v) { g.axis = v; });
-        choice("แบบ", {"อัตโนมัติ", "เพิ่มเนื้อ", "เจาะออก", "แยกเป็นชิ้นใหม่"}, f->mode, [](Feature& g, int v) { g.mode = v; });
-        break;
-      case FT::Fillet: num("รัศมี R", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
-      case FT::Chamfer: num("ระยะลบเหลี่ยม", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
-      case FT::Shell: num("ความหนาผนัง", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
-      case FT::Cut: {
-        if (f->s("kind") == "line" && f->p3.size() >= 3) {
-          QPointF a = f->pl.uv(f->p3[0]), b = f->pl.uv(f->p3[1]);
-          double ang = std::atan2(b.y() - a.y(), b.x() - a.x()) * 180 / M_PI;
-          // turning the line keeps the side that is cut off
-          num("มุมเส้นตัด", ang, -360, 360, 2, "°", [](Feature& g, double v) {
-            if (g.p3.size() < 3) return;
-            QPointF a = g.pl.uv(g.p3[0]), b = g.pl.uv(g.p3[1]), sp = g.pl.uv(g.p3[2]);
-            QPointF d = b - a;
-            double side = d.x() * (sp.y() - a.y()) - d.y() * (sp.x() - a.x()) >= 0 ? 1 : -1;
-            double len = std::max(1.0, std::hypot(d.x(), d.y())), r = v * M_PI / 180;
-            QPointF nd(std::cos(r), std::sin(r));
-            QPointF nb = a + nd * len, ns = a + QPointF(-nd.y(), nd.x()) * (100 * side);
-            g.p3[1] = g.pl.at(nb.x(), nb.y());
-            g.p3[2] = g.pl.at(ns.x(), ns.y());
-          });
-          num("เอียงใบตัด", f->p("bevel"), -89, 89, 1, "°", [](Feature& g, double v) { g.P["bevel"] = v; });
+          break;
+        case FT::Extrude:
+          num("ระยะ", f->dist, -1e6, 1e6, 2, mm, [](Feature& g, double v) { if (std::abs(v) > 1e-6) g.dist = v; });
+          choice("แบบ", {"อัตโนมัติ", "เพิ่มเนื้อ", "เจาะออก", "แยกเป็นชิ้นใหม่"}, f->mode, [](Feature& g, int v) { g.mode = v; });
+          break;
+        case FT::Revolve:
+          num("มุม", f->angle, 1, 360, 1, "°", [](Feature& g, double v) { g.angle = v; });
+          choice("แกนหมุน", {"แกน X ของภาพร่าง", "แกน Y ของภาพร่าง", "ขอบซ้ายของรูป", "ขอบล่างของรูป"}, f->axis, [](Feature& g, int v) { g.axis = v; });
+          choice("แบบ", {"อัตโนมัติ", "เพิ่มเนื้อ", "เจาะออก", "แยกเป็นชิ้นใหม่"}, f->mode, [](Feature& g, int v) { g.mode = v; });
+          break;
+        case FT::Fillet: num("รัศมี R", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
+        case FT::Chamfer: num("ระยะลบเหลี่ยม", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
+        case FT::Shell: num("ความหนาผนัง", f->r, 0.01, 1e5, 2, mm, [](Feature& g, double v) { g.r = v; }); break;
+        case FT::Cut: {
+          if (f->s("kind") == "line" && f->p3.size() >= 3) {
+            QPointF a = f->pl.uv(f->p3[0]), b = f->pl.uv(f->p3[1]);
+            double ang = std::atan2(b.y() - a.y(), b.x() - a.x()) * 180 / M_PI;
+            // turning the line keeps the side that is cut off
+            num("มุมเส้นตัด", ang, -360, 360, 2, "°", [](Feature& g, double v) {
+              if (g.p3.size() < 3) return;
+              QPointF a = g.pl.uv(g.p3[0]), b = g.pl.uv(g.p3[1]), sp = g.pl.uv(g.p3[2]);
+              QPointF d = b - a;
+              double side = d.x() * (sp.y() - a.y()) - d.y() * (sp.x() - a.x()) >= 0 ? 1 : -1;
+              double len = std::max(1.0, std::hypot(d.x(), d.y())), r = v * M_PI / 180;
+              QPointF nd(std::cos(r), std::sin(r));
+              QPointF nb = a + nd * len, ns = a + QPointF(-nd.y(), nd.x()) * (100 * side);
+              g.p3[1] = g.pl.at(nb.x(), nb.y());
+              g.p3[2] = g.pl.at(ns.x(), ns.y());
+            });
+            num("เอียงใบตัด", f->p("bevel"), -89, 89, 1, "°", [](Feature& g, double v) { g.P["bevel"] = v; });
+            const Body* tb = model.body(f->body);
+            QLabel* info = new QLabel(QString("ตัดชิ้น: %1 · มุมนับจากแนวนอนของหน้าที่คลิก · เอียงใบตัด 45° = ตัดเฉียงชนมุม").arg(tb ? tb->name : QString("-")));
+            info->setObjectName("muted");
+            info->setWordWrap(true);
+            propsLay->addLayout(form);
+            form = new QFormLayout;
+            propsLay->addWidget(info);
+            break;
+          }
+          if (f->shapes.size() == 1 && f->shapes[0].t == "rect") {
+            const SkShape& s = f->shapes[0];
+            num("กว้าง", std::abs(s.v[2]), 0.1, 1e6, 1, mm, [](Feature& g, double v) { g.shapes[0].v[2] = g.shapes[0].v[2] < 0 ? -v : v; });
+            num("สูง", std::abs(s.v[3]), 0.1, 1e6, 1, mm, [](Feature& g, double v) { g.shapes[0].v[3] = g.shapes[0].v[3] < 0 ? -v : v; });
+            num("มุมเริ่ม X", s.v[0], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[0] = v; });
+            num("มุมเริ่ม Y", s.v[1], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[1] = v; });
+          } else if (f->shapes.size() == 1 && f->shapes[0].t == "circle") {
+            const SkShape& s = f->shapes[0];
+            num("Ø รู", s.v[2] * 2, 0.1, 1e6, 2, mm, [](Feature& g, double v) { g.shapes[0].v[2] = v / 2; });
+            num("ศูนย์กลาง X", s.v[0], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[0] = v; });
+            num("ศูนย์กลาง Y", s.v[1], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[1] = v; });
+          }
+          num("ความลึก (0 = ทะลุ)", f->p("depth"), 0, 1e6, 1, mm, [](Feature& g, double v) { g.P["depth"] = v; });
           const Body* tb = model.body(f->body);
-          QLabel* info = new QLabel(QString("ตัดชิ้น: %1 · มุมนับจากแนวนอนของหน้าที่คลิก · เอียงใบตัด 45° = ตัดเฉียงชนมุม").arg(tb ? tb->name : QString("-")));
+          QLabel* info = new QLabel(QString("ตัดชิ้น: %1 · ตำแหน่งนับบนหน้าที่คลิก").arg(tb ? tb->name : QString("-")));
           info->setObjectName("muted");
           info->setWordWrap(true);
           propsLay->addLayout(form);
@@ -2219,62 +2252,70 @@ void MainWindow::fillProps() {
           propsLay->addWidget(info);
           break;
         }
-        if (f->shapes.size() == 1 && f->shapes[0].t == "rect") {
-          const SkShape& s = f->shapes[0];
-          num("กว้าง", std::abs(s.v[2]), 0.1, 1e6, 1, mm, [](Feature& g, double v) { g.shapes[0].v[2] = g.shapes[0].v[2] < 0 ? -v : v; });
-          num("สูง", std::abs(s.v[3]), 0.1, 1e6, 1, mm, [](Feature& g, double v) { g.shapes[0].v[3] = g.shapes[0].v[3] < 0 ? -v : v; });
-          num("มุมเริ่ม X", s.v[0], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[0] = v; });
-          num("มุมเริ่ม Y", s.v[1], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[1] = v; });
-        } else if (f->shapes.size() == 1 && f->shapes[0].t == "circle") {
-          const SkShape& s = f->shapes[0];
-          num("Ø รู", s.v[2] * 2, 0.1, 1e6, 2, mm, [](Feature& g, double v) { g.shapes[0].v[2] = v / 2; });
-          num("ศูนย์กลาง X", s.v[0], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[0] = v; });
-          num("ศูนย์กลาง Y", s.v[1], -1e7, 1e7, 1, mm, [](Feature& g, double v) { g.shapes[0].v[1] = v; });
+        case FT::Hole:
+          num("Ø รู", f->dia, 0.1, 1e5, 2, mm, [](Feature& g, double v) { g.dia = v; });
+          num("ความลึก (0 = ทะลุ)", f->depth, 0, 1e6, 2, mm, [](Feature& g, double v) { g.depth = v; });
+          break;
+        case FT::Gear: {
+          num("จำนวนฟัน", f->z, 6, 400, 0, QString(), [](Feature& g, double v) { g.z = int(v); });
+          num("โมดูล", f->m, 0.2, 50, 2, QString(), [](Feature& g, double v) { g.m = v; });
+          num("มุมกดฟัน", f->pa, 14.5, 30, 1, "°", [](Feature& g, double v) { g.pa = v; });
+          num("ความหนา", f->th, 0.5, 1e4, 2, mm, [](Feature& g, double v) { g.th = v; });
+          num("รูเพลา Ø", f->bore, 0, 1e4, 2, mm, [](Feature& g, double v) { g.bore = v; });
+          QLabel* info = new QLabel(QString("วงพิตช์ Ø%1 · วงนอก Ø%2 มม.<br>คู่ขบกันต้องใช้โมดูลเท่ากัน ระยะแกน = m×(z1+z2)/2")
+                                        .arg(fmt(f->m * f->z), fmt(f->m * (f->z + 2))));
+          info->setObjectName("muted");
+          info->setWordWrap(true);
+          propsLay->addLayout(form);
+          form = new QFormLayout;
+          propsLay->addWidget(info);
+          break;
         }
-        num("ความลึก (0 = ทะลุ)", f->p("depth"), 0, 1e6, 1, mm, [](Feature& g, double v) { g.P["depth"] = v; });
-        const Body* tb = model.body(f->body);
-        QLabel* info = new QLabel(QString("ตัดชิ้น: %1 · ตำแหน่งนับบนหน้าที่คลิก").arg(tb ? tb->name : QString("-")));
-        info->setObjectName("muted");
-        info->setWordWrap(true);
-        propsLay->addLayout(form);
-        form = new QFormLayout;
-        propsLay->addWidget(info);
-        break;
+        case FT::Brick:
+          num("ปุ่มแนว X", f->nx, 1, 16, 0, QString(), [](Feature& g, double v) { g.nx = int(v); });
+          num("ปุ่มแนว Y", f->ny, 1, 16, 0, QString(), [](Feature& g, double v) { g.ny = int(v); });
+          break;
+        case FT::Wall:
+          num("ความหนา", f->th, 1, 1e4, 0, mm, [](Feature& g, double v) { g.th = v; });
+          num("ความสูง", f->h, 1, 1e5, 0, mm, [](Feature& g, double v) { g.h = v; });
+          break;
+        case FT::Import:
+          break;
+        default:
+          fillBuildProps(*f, form);
+          break;
       }
-      case FT::Hole:
-        num("Ø รู", f->dia, 0.1, 1e5, 2, mm, [](Feature& g, double v) { g.dia = v; });
-        num("ความลึก (0 = ทะลุ)", f->depth, 0, 1e6, 2, mm, [](Feature& g, double v) { g.depth = v; });
-        break;
-      case FT::Gear: {
-        num("จำนวนฟัน", f->z, 6, 400, 0, QString(), [](Feature& g, double v) { g.z = int(v); });
-        num("โมดูล", f->m, 0.2, 50, 2, QString(), [](Feature& g, double v) { g.m = v; });
-        num("มุมกดฟัน", f->pa, 14.5, 30, 1, "°", [](Feature& g, double v) { g.pa = v; });
-        num("ความหนา", f->th, 0.5, 1e4, 2, mm, [](Feature& g, double v) { g.th = v; });
-        num("รูเพลา Ø", f->bore, 0, 1e4, 2, mm, [](Feature& g, double v) { g.bore = v; });
-        QLabel* info = new QLabel(QString("วงพิตช์ Ø%1 · วงนอก Ø%2 มม.<br>คู่ขบกันต้องใช้โมดูลเท่ากัน ระยะแกน = m×(z1+z2)/2")
-                                      .arg(fmt(f->m * f->z), fmt(f->m * (f->z + 2))));
-        info->setObjectName("muted");
-        info->setWordWrap(true);
-        propsLay->addLayout(form);
-        form = new QFormLayout;
-        propsLay->addWidget(info);
-        break;
-      }
-      case FT::Brick:
-        num("ปุ่มแนว X", f->nx, 1, 16, 0, QString(), [](Feature& g, double v) { g.nx = int(v); });
-        num("ปุ่มแนว Y", f->ny, 1, 16, 0, QString(), [](Feature& g, double v) { g.ny = int(v); });
-        break;
-      case FT::Wall:
-        num("ความหนา", f->th, 1, 1e4, 0, mm, [](Feature& g, double v) { g.th = v; });
-        num("ความสูง", f->h, 1, 1e5, 0, mm, [](Feature& g, double v) { g.h = v; });
-        break;
-      case FT::Import:
-        break;
-      default:
-        fillBuildProps(*f, form);
-        break;
+      propsLay->addLayout(form);
+    form = nullptr;
+  };
+  // a clicked part: the step that made it (with its sketch) and the last cut on it, editable here at once
+  auto stepsOf = [this](int bodyId) {
+    QVector<int> out;
+    int maker = 0, last = 0;
+    for (const Feature& g : model.feats) {
+      if (g.type == FT::Sketch || g.type == FT::Move || g.type == FT::Import) continue;
+      if (g.body != bodyId && g.body2 != bodyId && g.body3 != bodyId) continue;
+      if (!maker) maker = g.id;
+      last = g.id;
     }
-    propsLay->addLayout(form);
+    if (!maker) return out;
+    const Feature* m = model.feat(maker);
+    if (m && (m->type == FT::Extrude || m->type == FT::Revolve) && !m->fromFace && m->sketch && model.feat(m->sketch)) out << m->sketch;
+    out << maker;
+    if (last != maker) out << last;
+    return out;
+  };
+
+  const Feature* f = model.feat(selFeature);
+  if (f) {
+    title(Model::featureTitle(*f), QString("ขั้นที่ %1").arg(model.indexOf(f->id) + 1));
+    if (!f->err.isEmpty()) {
+      QLabel* e = new QLabel(f->err);
+      e->setObjectName("error");
+      e->setWordWrap(true);
+      propsLay->addWidget(e);
+    }
+    fields(f);
     QHBoxLayout* row = new QHBoxLayout;
     QPushButton* off = new QPushButton(f->off ? "เปิดใช้ขั้นนี้" : "ปิดชั่วคราว");
     QPushButton* del = new QPushButton("ลบขั้นนี้");
@@ -2339,7 +2380,39 @@ void MainWindow::fillProps() {
     connect(dl, &QPushButton::clicked, this, [this] { QTimer::singleShot(0, this, [this] { deleteSelection(); }); });
     propsLay->addWidget(dl);
   } else if (Body* b = model.body(selBody)) {
-    title(b->name, "ชิ้นงาน");
+    const QVector<int> steps = stepsOf(b->id);
+    const Feature* mk = nullptr;
+    for (int sid : steps)
+      if (const Feature* g = model.feat(sid); g && g->type != FT::Sketch) {
+        mk = g;
+        break;
+      }
+    title(b->name, mk ? Model::featureTitle(*mk) : QString("ชิ้นงาน"));
+    // the sizes of the part, editable right here (no need to find its step)
+    for (int sid : steps) {
+      const Feature* g = model.feat(sid);
+      if (!g) continue;
+      if (steps.size() > 1) {
+        QLabel* h = new QLabel(g->type == FT::Sketch ? QString("รูปที่วาด") : Model::featureTitle(*g));
+        h->setObjectName("h3");
+        h->setWordWrap(true);
+        propsLay->addWidget(h);
+      }
+      if (!g->err.isEmpty()) {
+        QLabel* e = new QLabel(g->err);
+        e->setObjectName("error");
+        e->setWordWrap(true);
+        propsLay->addWidget(e);
+      }
+      fields(g);
+    }
+    if (!steps.isEmpty()) {
+      QFrame* line = new QFrame;
+      line->setFrameShape(QFrame::HLine);
+      line->setObjectName("hline");
+      propsLay->addWidget(line);
+    }
+    if (!form) form = newForm();
     QLineEdit* name = new QLineEdit(b->name);
     int id = b->id;
     connect(name, &QLineEdit::editingFinished, this, [this, id, name] {
@@ -2375,22 +2448,6 @@ void MainWindow::fillProps() {
       info->setObjectName("muted");
       propsLay->addWidget(info);
     }
-    // the step that made the part, to edit its sizes
-    // (after a cut or a move: the step that made it first, e.g. the ACP panel with its flat pattern, then the last cut)
-    if (int owner = model.bodyOwner.value(id)) {
-      int maker = owner;
-      const Feature* of = model.feat(owner);
-      if (of && (of->type == FT::Cut || of->type == FT::Move))
-        for (const Feature& g : model.feats)
-          if ((g.body == id || g.body2 == id || g.body3 == id) && g.type != FT::Cut && g.type != FT::Move && g.type != FT::Sketch) maker = g.id;
-      for (int fid : maker == owner ? QVector<int>{owner} : QVector<int>{maker, owner}) {
-        const Feature* g = model.feat(fid);
-        if (!g || g->type == FT::Sketch) continue;
-        QPushButton* ed = new QPushButton(QString("แก้ค่า: %1").arg(Model::featureTitle(*g)));
-        connect(ed, &QPushButton::clicked, this, [this, fid] { QTimer::singleShot(0, this, [this, fid] { selectFeature(fid); }); });
-        propsLay->addWidget(ed);
-      }
-    }
     QHBoxLayout* mv = new QHBoxLayout;
     QPushButton* bm = new QPushButton("ย้าย (M)");
     QPushButton* bc = new QPushButton("คัดลอก (Ctrl+C)");
@@ -2410,11 +2467,11 @@ void MainWindow::fillProps() {
     delete form;
     form = nullptr;
   } else {
-    title("ยังไม่ได้เลือกอะไร", "คลิกชิ้นงานในจอ หรือคลิกขั้นตอนด้านล่างเพื่อแก้ค่า");
+    title("ยังไม่ได้เลือกอะไร", "คลิกชิ้นงานในจอ แล้วแก้ขนาดได้ที่นี่ทันที");
     QLabel* how = new QLabel(
         "<b>หลัก 3 ท่า</b><br>1. <b>วาด</b> สี่เหลี่ยม วงกลม หรือเส้น บนพื้นหรือบนหน้าชิ้นงาน<br>"
         "2. <b>ดึง</b> พื้นที่ที่วาดขึ้นเป็นชิ้นงาน ลากลงเพื่อเจาะ<br>3. <b>แต่ง</b> ลบมุมมน ลบเหลี่ยม ทำเปลือกบาง<br><br>"
-        "ทุกขั้นเก็บไว้ในไทม์ไลน์ด้านล่าง คลิกแก้ตัวเลขย้อนหลังได้ตลอด<br><br>"
+        "คลิกชิ้นงานไหนก็แก้ตัวเลขย้อนหลังได้ตลอด ชิ้นอื่นที่ต่อกันปรับตามให้เอง<br><br>"
         "<b>คีย์ลัด</b> R สี่เหลี่ยม · C วงกลม · L เส้น · P ดึง · F มน · H รู · M ย้าย · Ctrl+C คัดลอก · Delete ลบ · "
         "B วัสดุ · Esc ยกเลิก · Ctrl+Z ย้อนกลับ<br><br>"
         "<b>ย้ายชิ้นงาน</b> ลากชิ้นงานด้วยเมาส์ซ้ายได้เลย กด Ctrl ค้าง = คัดลอก · ระหว่างลากกดลูกศร → ← ↑ ล็อคแกน X Y Z "
@@ -2957,6 +3014,7 @@ void MainWindow::setStage(bool on) {
   stageDrop->setIcon(icon(on ? "mate" : "push", 28));
   ribbonStack->setCurrentIndex(on ? 1 : 0);
   bottomStack->setCurrentIndex(on ? 1 : 0);
+  bottomStack->setVisible(on || showSteps);
   setTool(Tool::Select);
   if (on) view->fitAll();
   fillTree();

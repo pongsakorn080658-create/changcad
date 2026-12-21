@@ -75,6 +75,7 @@ QToolButton#flat { border: 0; border-radius: 4px; padding: 4px; background: tran
 QToolButton#flat:hover { background: #e9edf2; }
 QLabel#h2 { font-family: "IBM Plex Sans Thai SemiBold"; font-size: 13px; }
 QLabel#h3 { font-family: "IBM Plex Sans Thai SemiBold"; font-size: 12px; color: #39414b; }
+QFrame#hline { border: none; border-top: 1px solid #e3e6ea; max-height: 1px; margin: 6px 0 2px 0; }
 QLabel#muted { color: #5f6873; font-size: 12px; }
 QLabel#tipbox { background: #f3f5f8; border: 1px solid #e3e7ec; border-radius: 4px; padding: 8px; color: #4d5560; font-size: 12px; }
 QLabel#error { background: #fdecee; color: #b00020; border-radius: 4px; padding: 8px; }

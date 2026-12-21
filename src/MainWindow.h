@@ -200,6 +200,7 @@ private:
   QToolButton* stageDrop = nullptr;   // "ออกแบบ ▾ / ประกอบ ▾" at the left of the toolbar
   QStackedWidget* ribbonStack = nullptr;
   QStackedWidget* bottomStack = nullptr;
+  bool showSteps = false;  // the bar of build steps under the view (off: click a part to edit it)
   QTimer* playTimer = nullptr;
   QElapsedTimer playClock;
   double playT = 0, playRate = 1;
