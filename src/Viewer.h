@@ -39,7 +39,9 @@ enum class Tool {
   // aluminium: corner joints, dividing a frame into bays, the profile library, the wind check
   Corner, Divide, ProfLib, Wind, Stretch,
   // every page: a section plane put where it is clicked (a face, or a line of two points)
-  Section
+  Section,
+  // architecture: a roof on a rectangle (prefab steel trusses, purlins, sheet, gutters)
+  Roof
 };
 
 class BodyPrs;
@@ -209,6 +211,7 @@ private:
   void kitMove(const QPoint& pos);
   QString kitHint() const;
   void divideHover(const QPoint& pos);
+  Feature roofFeature(const gp_Pnt& a, const gp_Pnt& b) const;
   bool pickFirst() const { return !asmMode && (cur == Tool::Cut || cur == Tool::Notch || cur == Tool::Drill); }
   void stretchMove(const QPoint& pos);
   // moving a CAD drawing by two points: picked on it, then where it goes (it follows the mouse)

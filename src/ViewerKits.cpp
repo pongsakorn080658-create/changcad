@@ -36,6 +36,7 @@ bool Viewer::kitTool() const {
     case Tool::Corner:
     case Tool::Stretch:
     case Tool::Section:
+    case Tool::Roof:
     case Tool::Divide: return true;
     default: return false;
   }
@@ -56,6 +57,24 @@ Feature Viewer::stairFeature(const gp_Pnt& o, const gp_Dir& d) const {
   } else {
     for (const char* k : {"w", "g", "t", "gap", "pt"}) f.P[k] = tp.value(pre + k);
   }
+  return f;
+}
+
+// a roof on the rectangle with corners a and b (turned by roof.rot round a)
+Feature Viewer::roofFeature(const gp_Pnt& a, const gp_Pnt& b) const {
+  Feature f;
+  f.type = FT::Roof;
+  const double r = tp.value("roof.rot") * M_PI / 180;
+  const gp_Dir X(std::cos(r), std::sin(r), 0), Y(-std::sin(r), std::cos(r), 0);
+  const gp_Vec d(a, b);
+  const double w = d.Dot(gp_Vec(X)), h = d.Dot(gp_Vec(Y));
+  f.pl.o = a.Translated(gp_Vec(X) * std::min(0.0, w) + gp_Vec(Y) * std::min(0.0, h));
+  f.pl.n = gp_Dir(0, 0, 1);
+  f.pl.x = X;
+  f.P["w"] = std::abs(w);
+  f.P["d"] = std::abs(h);
+  for (const char* k : {"kind", "sl", "ts", "pw", "ps", "oh", "og", "hd", "dir"}) f.P[k] = tp.value(QString("roof.") + k);
+  for (const char* k : {"tc", "tw", "pu"}) f.S[k] = ts.value(QString("roof.") + k);
   return f;
 }
 
@@ -89,6 +108,32 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       clearPreview();
       emit commit(f);
       setStatus("วางบันไดแล้ว · คลิกจุดเริ่มบันไดตัวต่อไปได้ · แก้ค่าทั้งหมดในแผงค่าทางขวา");
+      return true;
+    }
+    case Tool::Roof: {
+      Plane3 pl = levelPlane(tp.value("roof.z"));
+      gp_Pnt p = toolPoint(pos, pl);
+      if (bpath.isEmpty()) {
+        bpath = {p};
+        bplane = pl;
+        setStatus("คลิกมุมตรงข้ามของหลังคา (ขอบนอกผนัง / แนวคาน) · Esc ยกเลิก");
+        return true;
+      }
+      Feature f = roofFeature(bpath[0], p);
+      if (f.p("w") < 500 || f.p("d") < 500) {
+        setStatus("หลังคาเล็กเกินไป · คลิกมุมตรงข้ามให้ห่างกว่า 500 มม.");
+        return true;
+      }
+      bpath.clear();
+      clearPreview();
+      QVector<Feature> fs{f};
+      if (tp.value("roof.gut") > 0.5)
+        for (Feature g : Build::roofGutters(f, *model)) {
+          for (const char* k : {"gw", "gd", "bs"}) g.P[k] = tp.value(QString("roof.") + k);
+          fs.push_back(g);
+        }
+      emit commitMany(fs, fs.size() > 1 ? QString("หลังคาโครงถัก + แป + แผ่นหลังคา + รางน้ำ") : QString("หลังคาโครงถัก + แป + แผ่นหลังคา"));
+      setStatus("วางหลังคาแล้ว · คลิกหลังคาเพื่อแก้ความลาด ระยะโครงถัก ระยะแป ชายคา ได้ในแผงค่า");
       return true;
     }
     case Tool::Spiral: {
@@ -533,6 +578,39 @@ void Viewer::kitMove(const QPoint& pos) {
     divideHover(pos);
     return;
   }
+  if (cur == Tool::Roof && !bpath.isEmpty()) {
+    const gp_Pnt p = toolPoint(pos, bplane);
+    const Feature f = roofFeature(bpath[0], p);
+    const Build::RoofLayout r = Build::roofLayout(f, *model);
+    if (!r.ok) {
+      clearPreview();
+      return;
+    }
+    // the outline, the eaves and the ridge (the trusses are made on the click)
+    BRep_Builder bb;
+    TopoDS_Compound comp;
+    bb.MakeCompound(comp);
+    auto at = [&](double along, double x, double z) { return r.O.Translated(gp_Vec(r.v) * along + gp_Vec(r.u) * x + gp_Vec(r.Z) * z); };
+    auto line = [&](const gp_Pnt& a, const gp_Pnt& b) {
+      if (a.Distance(b) > 1) bb.Add(comp, BRepBuilderAPI_MakeEdge(a, b).Edge());
+    };
+    line(at(0, 0, 0), at(r.L, 0, 0));
+    line(at(r.L, 0, 0), at(r.L, r.W, 0));
+    line(at(r.L, r.W, 0), at(0, r.W, 0));
+    line(at(0, r.W, 0), at(0, 0, 0));
+    for (const auto& s : r.slopes) {
+      line(at(-r.og, s.a.x(), s.a.y()), at(r.L + r.og, s.a.x(), s.a.y()));
+      line(at(-r.og, s.b.x(), s.b.y()), at(r.L + r.og, s.b.x(), s.b.y()));
+      for (double y : {-r.og, r.L + r.og}) line(at(y, s.a.x(), s.a.y()), at(y, s.b.x(), s.b.y()));
+    }
+    for (double a : r.trusses)
+      for (const Build::RoofBar& b : r.bars) line(at(a, b.a.x(), b.a.y()), at(a, b.b.x(), b.b.y()));
+    showPreview(comp, false, rgb(BLUE2));
+    setStatus(QString("หลังคา %1 × %2 · ช่วงพาด %3 · โครงถัก %4 ตัว · คลิกเพื่อวาง").arg(n0(std::round(f.p("w"))), n0(std::round(f.p("d"))),
+                                                                                       n0(std::round(r.W)))
+                  .arg(r.trusses.size()));
+    return;
+  }
   if (cur == Tool::Section) {
     sectionMove(pos);
     return;
@@ -610,6 +688,10 @@ QString Viewer::kitHint() const {
     case Tool::Drill:
       return tp.value("drill.mode") > 0.5 ? QString("คลิกจุดที่จะเจาะรู Ø%1").arg(T("drill.d"))
                                           : QString("คลิกหน้าอลูมิเนียม เจาะรู Ø%1 เรียงตามยาว ห่างปลาย %2 ระยะรู %3 มม.").arg(T("drill.d"), T("drill.e"), T("drill.s"));
+    case Tool::Roof:
+      return QString("คลิกมุมหนึ่งของหลังคา แล้วคลิกมุมตรงข้าม (บนแนวผนัง / คาน ที่ระดับ +%1) · หลังคา%2 ลาด %3° · โครงถักทุก %4 แปทุก %5 ชายคา %6 มม.%7")
+          .arg(T("roof.z"), Build::roofKinds().value(int(tp.value("roof.kind"))).section(' ', 0, 0), T("roof.sl"), T("roof.ts"), T("roof.ps"), T("roof.oh"),
+               tp.value("roof.gut") > 0.5 ? QString(" · มีรางน้ำ") : QString());
     case Tool::Corner:
       return QString("คลิกชิ้นหลัก (ชิ้นที่วิ่งผ่าน) แล้วคลิกชิ้นที่มาชน · %1%2 · หรือกด 'ต่อมุมทุกจุดอัตโนมัติ' ในแผงค่า")
           .arg(Alu::cornerKinds().value(int(tp.value("cor.kind"))), tp.value("cor.cleat") > 0.5 ? QString(" + ฉากยึดและสกรู") : QString());

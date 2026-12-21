@@ -104,6 +104,37 @@ TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0
 // where a point of the wall lies: side, s along the whole wall, height
 bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z);
 
+// ---- roofs: prefab steel trusses (lattice, any slope), purlins, roof sheet; a steel gutter on its frame
+struct RoofBar {
+  QPointF a, b;  // in a truss's plane: x across the span from the wall line, z up from the wall top
+  int kind = 0;  // 0 top chord, 1 bottom chord, 2 post, 3 diagonal
+};
+struct RoofLayout {
+  bool ok = false;
+  int kind = 0;  // 0 gable (two slopes), 1 lean-to (one slope)
+  gp_Pnt O;
+  gp_Dir u{0, 1, 0}, v{1, 0, 0}, Z{0, 0, 1};  // across the span, along the ridge, up
+  double W = 0, L = 0, t = 0.27, hd = 200, oh = 600, og = 300, chordH = 100, purlinH = 100, sheetT = 0.5, zb = 50;
+  QString chord, web, purlin;
+  QVector<double> trusses;  // where the trusses stand along the ridge
+  QVector<RoofBar> bars;    // the members of one truss
+  struct Purlin {
+    QPointF at, up;  // on the top chord's centre line; the slope's upward normal
+    int side = 0;
+  };
+  QVector<Purlin> purlins;
+  struct Slope {
+    QPointF a, b;  // eave tip to ridge (high end) on the top chord's centre line
+  };
+  QVector<Slope> slopes;
+  double topAt(double x) const;  // the top chord's centre line
+  double run() const { return L + 2 * og; }
+};
+RoofLayout roofLayout(const Feature& f, const Model& m);
+QStringList roofKinds();
+// the eaves of a roof as gutter steps (one for each eave)
+QVector<Feature> roofGutters(const Feature& roof, const Model& m);
+
 // ---- generated parts of a step (no dependence on earlier steps)
 struct Parts {
   TopoDS_Shape a, b, c, env;

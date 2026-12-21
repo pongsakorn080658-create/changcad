@@ -1969,6 +1969,218 @@ static Parts quickPart(const Feature& f) {
   return out;
 }
 
+// ---------------------------------------------------------------- roofs
+QStringList roofKinds() { return {"จั่ว (ลาดสองด้าน)", "เพิงหมาแหงน (ลาดด้านเดียว)"}; }
+
+double RoofLayout::topAt(double x) const { return zb + hd + t * (kind == 0 ? std::min(x, W - x) : x); }
+
+RoofLayout roofLayout(const Feature& f, const Model& m) {
+  RoofLayout r;
+  const double w = f.p("w", 8000), d = f.p("d", 12000);
+  if (w < 500 || d < 500) return r;
+  const int dir = int(std::lround(f.p("dir", 0)));
+  const bool alongX = dir == 1 || (dir == 0 && w >= d);  // the ridge runs along the long side unless told
+  r.Z = f.pl.n;
+  r.v = alongX ? f.pl.x : f.pl.y();
+  r.u = alongX ? f.pl.y() : f.pl.x;
+  r.L = alongX ? w : d;
+  r.W = alongX ? d : w;
+  r.O = f.pl.o;
+  r.kind = std::clamp(int(std::lround(f.p("kind"))), 0, 1);
+  r.t = std::tan(std::clamp(f.p("sl", 15), 2.0, 60.0) * M_PI / 180);
+  r.hd = std::max(0.0, f.p("hd", 200));
+  r.oh = std::max(0.0, f.p("oh", 600));
+  r.og = std::max(0.0, f.p("og", 300));
+  r.chord = f.s("tc", "C 100x50x20x2.3");
+  r.web = f.s("tw", "C 75x45x15x2.3");
+  r.purlin = f.s("pu", "C 100x50x20x2.3");
+  QVector<SkShape> l;
+  QRectF b;
+  if (section(r.chord, m, &f, l, b)) r.chordH = b.height();
+  if (section(r.purlin, m, &f, l, b)) r.purlinH = b.height();
+  r.sheetT = std::clamp(f.p("st", 0.5), 0.3, 5.0);
+  r.zb = r.chordH / 2;
+  const bool gable = r.kind == 0;
+  const double W = r.W, hx = gable ? W / 2 : W;  // the ridge / the high end
+  const double ts = std::max(500.0, f.p("ts", 3000));
+  const int nt = std::max(1, int(std::ceil(r.L / ts - 1e-9)));
+  for (int k = 0; k <= nt; ++k) r.trusses.push_back(k * r.L / nt);
+  // one truss: chords, a post at every panel point, diagonals running down towards the middle
+  const double pw = std::max(400.0, f.p("pw", 1200));
+  const int np = gable ? std::max(2, 2 * int(std::ceil(W / 2 / pw - 1e-9))) : std::max(1, int(std::ceil(W / pw - 1e-9)));
+  auto top = [&](double x) { return r.topAt(x); };
+  r.bars.push_back({QPointF(-r.oh, top(-r.oh)), QPointF(hx, top(hx)), 0});
+  if (gable) r.bars.push_back({QPointF(hx, top(hx)), QPointF(W + r.oh, top(W + r.oh)), 0});
+  r.bars.push_back({QPointF(0, r.zb), QPointF(W, r.zb), 1});
+  for (int i = 0; i <= np; ++i) {
+    const double x = i * W / np;
+    if (top(x) - r.zb > 30) r.bars.push_back({QPointF(x, r.zb), QPointF(x, top(x)), 2});
+  }
+  for (int i = 0; i < np; ++i) {
+    const double x0 = i * W / np, x1 = (i + 1) * W / np;
+    if (!gable || x1 <= hx + 1) r.bars.push_back({QPointF(x0, top(x0)), QPointF(x1, r.zb), 3});
+    else r.bars.push_back({QPointF(x0, r.zb), QPointF(x1, top(x1)), 3});
+  }
+  // purlins along each slope, from near the eave tip to near the ridge
+  const double ps = std::max(300.0, f.p("ps", 1000));
+  auto slope = [&](double xa, double xb, int side) {
+    const QPointF a(xa, top(xa)), e(xb, top(xb));
+    r.slopes.push_back({a, e});
+    const double Ls = QLineF(a, e).length();
+    if (Ls < 1) return;
+    const QPointF dd = (e - a) / Ls;
+    QPointF up(-dd.y(), dd.x());
+    if (up.y() < 0) up = -up;
+    QVector<double> at;
+    for (double s = 100; s < Ls - 150; s += ps) at.push_back(s);
+    if (at.isEmpty() || Ls - 100 - at.last() > 200) at.push_back(Ls - 100);
+    for (double s : at) r.purlins.push_back({a + dd * s, up, side});
+  };
+  slope(-r.oh, hx, 0);
+  if (gable) slope(W + r.oh, hx, 1);
+  r.ok = true;
+  return r;
+}
+
+// a straight member: the section across it (centred on the line), its width along xs
+static TopoDS_Shape barAlong(const QVector<SkShape>& sec, const gp_Pnt& p0, const gp_Pnt& p1, const gp_Dir& xs) {
+  const gp_Vec run(p0, p1);
+  if (run.Magnitude() < 1) return TopoDS_Shape();
+  const gp_Dir ax(run);
+  const gp_Vec xv = gp_Vec(xs) - gp_Vec(ax) * gp_Vec(xs).Dot(gp_Vec(ax));
+  if (xv.Magnitude() < 1e-9) return TopoDS_Shape();
+  Plane3 pl;
+  pl.o = p0;
+  pl.n = ax;
+  pl.x = gp_Dir(xv);
+  TopoDS_Shape face = sectionFace(sec, pl);
+  return face.IsNull() ? TopoDS_Shape() : BRepPrimAPI_MakePrism(face, run).Shape();
+}
+
+static bool centredSection(const QString& name, const Model& m, const Feature& f, QVector<SkShape>& out, QRectF& box) {
+  QVector<SkShape> l;
+  if (!section(name, m, &f, l, box)) return false;
+  out.clear();
+  for (const SkShape& s : l) out.push_back(moved(s, -box.center().x(), -box.center().y()));
+  return true;
+}
+
+static Parts roof(const Feature& f, const Model& m) {
+  Parts out;
+  const RoofLayout r = roofLayout(f, m);
+  if (!r.ok) {
+    out.err = "หลังคาต้องกว้างและยาวอย่างน้อย 500 มม.";
+    return out;
+  }
+  QVector<SkShape> lc, lw, lp;
+  QRectF bc, bw, bp;
+  if (!centredSection(r.chord, m, f, lc, bc) || !centredSection(r.web, m, f, lw, bw) || !centredSection(r.purlin, m, f, lp, bp)) {
+    out.err = "ไม่รู้จักหน้าตัดโครงหลังคา (ใช้แบบ C 100x50x20x2.3, BOX 50x100x2.3 ...)";
+    return out;
+  }
+  auto P = [&](double along, const QPointF& q) { return r.O.Translated(gp_Vec(r.v) * along + gp_Vec(r.u) * q.x() + gp_Vec(r.Z) * q.y()); };
+  auto D = [&](const QPointF& q) { return gp_Vec(r.u) * q.x() + gp_Vec(r.Z) * q.y(); };
+  QVector<TopoDS_Shape> tr, pu, sh;
+  for (double a : r.trusses)
+    for (const RoofBar& b : r.bars) tr.push_back(barAlong(b.kind <= 1 ? lc : lw, P(a, b.a), P(a, b.b), r.v));
+  for (const auto& p : r.purlins) {
+    const QPointF c = p.at + p.up * (r.chordH / 2 + r.purlinH / 2);
+    const gp_Dir sx(D(QPointF(p.up.y(), -p.up.x())));  // the flange lies on the slope
+    pu.push_back(barAlong(lp, P(-r.og, c), P(r.L + r.og, c), sx));
+  }
+  // the sheet on the purlins, with its ribs; a ridge cap where two slopes meet
+  const double off = r.chordH / 2 + r.purlinH, rib = 25, rs = std::max(100.0, f.p("rs", 250));
+  const bool ribs = f.p("rib", 1) > 0.5;
+  for (const auto& s : r.slopes) {
+    const double Ls = QLineF(s.a, s.b).length();
+    if (Ls < 1) continue;
+    const QPointF dd = (s.b - s.a) / Ls;
+    QPointF up(-dd.y(), dd.x());
+    if (up.y() < 0) up = -up;
+    const QPointF a = s.a + up * off;
+    const gp_Dir sd(D(dd)), un(D(up));
+    sh.push_back(block(P(-r.og, a), sd, r.v, un, Ls, r.run(), r.sheetT));
+    if (ribs)
+      for (double y = -r.og + rs / 2; y < r.L + r.og - 10; y += rs) sh.push_back(block(P(y - 10, a + up * r.sheetT), sd, r.v, un, Ls, 20, rib));
+    if (r.kind == 0) sh.push_back(block(P(-r.og, a + dd * (Ls - 200) + up * (r.sheetT + rib)), sd, r.v, un, 200, r.run(), 0.6));
+  }
+  out.a = compound(tr);
+  out.b = compound(pu);
+  out.c = compound(sh);
+  if (out.a.IsNull()) out.err = "สร้างโครงหลังคาไม่สำเร็จ";
+  return out;
+}
+
+QVector<Feature> roofGutters(const Feature& rf, const Model& m) {
+  QVector<Feature> out;
+  const RoofLayout r = roofLayout(rf, m);
+  if (!r.ok) return out;
+  const double k = std::sqrt(1 + r.t * r.t), off = (r.chordH / 2 + r.purlinH + r.sheetT) * k;
+  for (int e = 0; e < (r.kind == 0 ? 2 : 1); ++e) {
+    const double xt = e == 0 ? -r.oh : r.W + r.oh, sgn = e == 0 ? -1 : 1;  // the eave tip; outwards along u
+    const double xi = xt - sgn * 60;                                       // the gutter's inner edge, under the sheet
+    const double zg = r.topAt(xt) + off - 40;
+    Feature g;
+    g.type = FT::Gutter;
+    g.pl.o = r.O.Translated(gp_Vec(r.u) * xi + gp_Vec(r.Z) * zg + gp_Vec(r.v) * -r.og);
+    g.pl.n = r.Z;
+    g.pl.x = r.v;
+    g.pts = {QPointF(0, 0), QPointF(r.run(), 0)};
+    const gp_Vec outward = gp_Vec(r.u) * sgn;
+    g.P["side"] = gp_Vec(r.Z).Crossed(gp_Vec(r.v)).Dot(outward) >= 0 ? 1 : -1;
+    for (const char* key : {"gw", "gd", "bs"})
+      if (rf.P.contains(QString("g") + key)) g.P[key] = rf.p(QString("g") + key);
+    out.push_back(g);
+  }
+  return out;
+}
+
+static Parts gutter(const Feature& f, const Model& m) {
+  Parts out;
+  if (f.pts.size() < 2) {
+    out.err = "รางน้ำต้องมีจุดต้นและจุดปลาย";
+    return out;
+  }
+  const gp_Pnt A = f.pl.at(f.pts[0].x(), f.pts[0].y()), B = f.pl.at(f.pts[1].x(), f.pts[1].y());
+  const double L = A.Distance(B);
+  if (L < 10) {
+    out.err = "รางน้ำสั้นเกินไป";
+    return out;
+  }
+  const gp_Dir d(gp_Vec(A, B)), Z = f.pl.n;
+  const gp_Dir o(gp_Vec(Z).Crossed(gp_Vec(d)) * (f.p("side", 1) >= 0 ? 1 : -1));
+  const double gw = std::max(60.0, f.p("gw", 150)), gd = std::max(60.0, f.p("gd", 150)), gt = std::clamp(f.p("gt", 1.2), 0.4, 5.0);
+  const double bs = std::max(300.0, f.p("bs", 1000));
+  QVector<SkShape> fs;
+  QRectF fb;
+  if (!centredSection(f.s("fs", "BOX 40x40x2"), m, f, fs, fb)) {
+    out.err = "ไม่รู้จักหน้าตัดโครงรางน้ำ";
+    return out;
+  }
+  const double a = std::max(fb.width(), fb.height());
+  auto P = [&](double s, double y, double z) { return A.Translated(gp_Vec(d) * s + gp_Vec(o) * y + gp_Vec(Z) * z); };
+  QVector<TopoDS_Shape> fr, gu;
+  // the gutter: a U of galvanised sheet with a rolled lip on the outer edge
+  gu.push_back(block(P(0, 0, -gd), d, o, Z, L, gw, gt));
+  gu.push_back(block(P(0, 0, -gd), d, o, Z, L, gt, gd));
+  gu.push_back(block(P(0, gw - gt, -gd), d, o, Z, L, gt, gd - 20));
+  gu.push_back(block(P(0, gw - gt - 12, -20 - gt), d, o, Z, L, 12, gt));
+  // the frame: a cradle every bracket spacing, rails along the top edges
+  const int n = std::max(1, int(std::ceil(L / bs - 1e-9)));
+  for (int k = 0; k <= n; ++k) {
+    const double s = std::clamp(k * L / n, a / 2, L - a / 2);
+    fr.push_back(barAlong(fs, P(s, -a, -gd - a / 2), P(s, gw + a, -gd - a / 2), d));
+    fr.push_back(barAlong(fs, P(s, -a / 2, -gd - a), P(s, -a / 2, 0), d));
+    fr.push_back(barAlong(fs, P(s, gw + a / 2, -gd - a), P(s, gw + a / 2, -20), d));
+  }
+  fr.push_back(barAlong(fs, P(0, -a / 2, -a / 2), P(L, -a / 2, -a / 2), Z));
+  fr.push_back(barAlong(fs, P(0, gw + a / 2, -20 - a / 2), P(L, gw + a / 2, -20 - a / 2), Z));
+  out.a = compound(fr);
+  out.b = compound(gu);
+  if (out.a.IsNull()) out.err = "สร้างโครงรางน้ำไม่สำเร็จ";
+  return out;
+}
+
 // ---------------------------------------------------------------- dispatch
 Parts make(const Feature& f, const Model& m) {
   switch (f.type) {
@@ -1978,6 +2190,8 @@ Parts make(const Feature& f, const Model& m) {
     case FT::Curtain: return curtain(f, m);
     case FT::Panel: return panel(f);
     case FT::Stair: return stair(f);
+    case FT::Roof: return roof(f, m);
+    case FT::Gutter: return gutter(f, m);
     case FT::Opening: return opening(f);
     case FT::Part: return quickPart(f);
     default: return Parts();
@@ -1995,6 +2209,8 @@ bool Model::applyBuild(Feature& f) {
     case FT::Curtain:
     case FT::Panel:
     case FT::Stair:
+    case FT::Roof:
+    case FT::Gutter:
     case FT::Opening:
     case FT::Part: {
       QByteArray key = genKey(f);

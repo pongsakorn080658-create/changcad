@@ -447,6 +447,8 @@ QString Model::featureTitle(const Feature& f) {
       return k == 1 ? QString("ต่อมุมชนฉาก") : k == 2 ? QString("ต่อมุมบากตามรูป") : QString("ต่อมุม 45°");
     }
     case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
+    case FT::Roof: return QString("หลังคา%1 ลาด %2°").arg(f.p("kind") > 0.5 ? "เพิงหมาแหงน" : "จั่ว", num(f.p("sl", 15)));
+    case FT::Gutter: return QString("รางน้ำเหล็ก %1×%2").arg(num(f.p("gw", 150)), num(f.p("gd", 150)));
     case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
     case FT::Cut: {
       if (f.s("kind") == "line" && f.p3.size() >= 2) {
@@ -1045,6 +1047,8 @@ static const char* ftName(FT t) {
     case FT::Pattern: return "pattern";
     case FT::Part: return "part";
     case FT::Corner: return "corner";
+    case FT::Roof: return "roof";
+    case FT::Gutter: return "gutter";
   }
   return "sketch";
 }
@@ -1058,7 +1062,7 @@ static bool ftFrom(const QString& s, FT& t) {
                                    {"move", FT::Move},     {"copy", FT::Copy},       {"cut", FT::Cut},
                                    {"stair", FT::Stair},   {"opening", FT::Opening}, {"clad", FT::Clad},
                                    {"boolean", FT::Boolean}, {"pattern", FT::Pattern}, {"part", FT::Part},
-                                   {"corner", FT::Corner}};
+                                   {"corner", FT::Corner}, {"roof", FT::Roof}, {"gutter", FT::Gutter}};
   if (!m.contains(s)) return false;
   t = m[s];
   return true;

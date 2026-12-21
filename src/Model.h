@@ -68,7 +68,9 @@ enum class FT {
   Boolean,  // union / subtract / intersect two bodies
   Pattern,  // linear / circular / helical pattern of a body
   Part,     // parametric quick parts (shaft, bolt, bearing, spring, handle, lid, loft, divider, wheel, joint, snap, pip, text)
-  Corner    // two aluminium / steel members joined at a corner: mitre, butt or cope, with angle cleats and screws
+  Corner,   // two aluminium / steel members joined at a corner: mitre, butt or cope, with angle cleats and screws
+  Roof,     // roof on a rectangle: prefab steel trusses, purlins, roof sheet (w, d, kind, sl, ts, pw, ps, oh, og, tc, tw, pu)
+  Gutter    // steel gutter on its frame along a line (gw, gd, gt, bs, fs, side)
 };
 enum Mode { M_AUTO = 0, M_ADD = 1, M_CUT = 2, M_NEW = 3 };
 

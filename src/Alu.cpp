@@ -1130,6 +1130,42 @@ QVector<HwRow> hardware(const Model& m) {
       }
     }
   }
+  // roofs and gutters
+  const QString G6 = "หลังคา / รางน้ำ";
+  for (const Feature& f : m.feats) {
+    if (f.off) continue;
+    if (f.type == FT::Roof) {
+      const Build::RoofLayout r = Build::roofLayout(f, m);
+      if (!r.ok) continue;
+      const QString who = nameOf(f.body3 ? f.body3 : f.body, "หลังคา");
+      const int nt = r.trusses.size();
+      const double cover = std::max(300.0, f.p("cw", 760));  // the sheet's cover width
+      double area = 0;
+      for (int sd = 0; sd < r.slopes.size(); ++sd) {
+        const double Ls = QLineF(r.slopes[sd].a, r.slopes[sd].b).length();
+        const int sheets = int(std::ceil(r.run() / cover - 1e-9));
+        int purl = 0;
+        for (const auto& p : r.purlins) purl += p.side == sd ? 1 : 0;
+        add(G6, "แผ่นหลังคาเมทัลชีท", QString("ยาว %1 มม. หนา %2").arg(n0(std::ceil((Ls + 50) / 10) * 10), QString::number(r.sheetT, 'g', 3)), "แผ่น", sheets, who);
+        add(G6, "สกรูยึดแผ่นหลังคา + แหวนยาง", "#12 × 45", "ตัว", sheets * purl * 4, who);
+        area += r.run() * Ls / 1e6;
+      }
+      add(G6, "พื้นที่หลังคารวม", "", "ตร.ม.", area, who);
+      if (r.kind == 0) add(G6, "ครอบสันหลังคา", "", "ม.", r.run() / 1000, who);
+      add(G6, "ตัวยึดแป (cleat)", "", "ตัว", nt * int(r.purlins.size()), who);
+      add(G6, "สกรูยึดโครงถัก (ปลายสว่าน)", "#12 × 20", "ตัว", nt * int(r.bars.size()) * 2 * 3, who);
+      add(G2, "ฉากยึดโครงถักกับคาน / ผนัง + พุก", "", "ชุด", nt * 2, who);
+    } else if (f.type == FT::Gutter) {
+      if (f.pts.size() < 2) continue;
+      const QString who = nameOf(f.body2 ? f.body2 : f.body, "รางน้ำ");
+      const double L = QLineF(f.pts[0], f.pts[1]).length();
+      const double gw = std::max(60.0, f.p("gw", 150)), gd = std::max(60.0, f.p("gd", 150));
+      add(G6, "รางน้ำเหล็กชุบกัลวาไนซ์", QString("%1 × %2 หนา %3").arg(n0(gw), n0(gd), QString::number(f.p("gt", 1.2), 'g', 3)), "ม.", L / 1000, who);
+      add(G6, "ฝาปิดปลายราง", "", "ชิ้น", 2, who);
+      add(G6, "ช่องน้ำลง + ท่อลง", "Ø 3\"", "ชุด", std::max(1.0, std::ceil(L / 8000)), who);
+      add(G4, "ซิลิโคนรอยต่อราง", "", "ม.", 2 * (gw + 2 * gd) / 1000 * std::max(0.0, std::ceil(L / 3000) - 1), who);
+    }
+  }
   if (glassArea > 0) add(G5, "พื้นที่กระจกรวม", "", "ตร.ม.", glassArea, "");
   // silicone tubes from the metres of joints
   double sil = 0;
@@ -1360,6 +1396,51 @@ QVector<Piece> pieces(const Model& m) {
             }
         }
       }
+    }
+  }
+  // roofs: every truss member (all trusses alike), purlins in lengths that fit the stock between trusses; gutter frames
+  for (const Feature& f : m.feats) {
+    if (f.off) continue;
+    auto put = [&](const QString& name, const QString& spec, double len, int qty, const QString& who, double angA = 90, double angB = 90) {
+      if (len < 1 || qty <= 0) return;
+      Piece p;
+      p.sec = name.isEmpty() ? libLabel(spec) : name;
+      p.spec = spec;
+      p.kgm = secProps(spec, m).kgm;
+      p.len = std::round(len);
+      p.angA = angA, p.angB = angB;
+      p.qty = qty;
+      p.from << who;
+      raw.push_back(p);
+    };
+    if (f.type == FT::Roof) {
+      const Build::RoofLayout r = Build::roofLayout(f, m);
+      if (!r.ok) continue;
+      const QString who = nameOf(f.body, "โครงหลังคา");
+      const int nt = r.trusses.size();
+      for (const Build::RoofBar& b : r.bars) {
+        const double L = QLineF(b.a, b.b).length();
+        // a sloped member meets the level / upright ones at the slope's angle
+        const double ang = b.kind == 0 ? 90 - std::atan(r.t) * 180 / M_PI : b.kind == 3 ? std::abs(std::atan2(b.b.y() - b.a.y(), b.b.x() - b.a.x())) * 180 / M_PI : 90;
+        const double a = std::abs(ang - 90) < 0.05 ? 90 : std::round(std::min(ang, 180 - ang) * 10) / 10;
+        put(b.kind <= 1 ? QString("คอร์ดโครงถัก · %1").arg(libLabel(r.chord)) : QString("เสาค้ำ / ค้ำยัน · %1").arg(libLabel(r.web)), b.kind <= 1 ? r.chord : r.web, L, nt,
+            who, a, a);
+      }
+      const int parts = std::max(1, int(std::ceil(r.run() / 6000 - 1e-9)));
+      put(QString("แป · %1").arg(libLabel(r.purlin)), r.purlin, r.run() / parts, int(r.purlins.size()) * parts, nameOf(f.body2, "แป"));
+    } else if (f.type == FT::Gutter) {
+      if (f.pts.size() < 2) continue;
+      const QString who = nameOf(f.body, "โครงรางน้ำ"), fs = f.s("fs", "BOX 40x40x2");
+      QVector<SkShape> l;
+      QRectF b;
+      const double a = Build::section(fs, m, &f, l, b, nullptr) ? std::max(b.width(), b.height()) : 40;
+      const double L = QLineF(f.pts[0], f.pts[1]).length(), gw = std::max(60.0, f.p("gw", 150)), gd = std::max(60.0, f.p("gd", 150));
+      const int n = std::max(1, int(std::ceil(L / std::max(300.0, f.p("bs", 1000)) - 1e-9))) + 1;
+      put("โครงรับราง · ตัวล่าง", fs, gw + 2 * a, n, who);
+      put("โครงรับราง · ขาตั้ง", fs, gd + a, n, who);
+      put("โครงรับราง · ขาตั้งนอก", fs, gd + a - 20, n, who);
+      const int parts = std::max(1, int(std::ceil(L / 6000 - 1e-9)));
+      put("โครงรับราง · ราวยาว", fs, L / parts, 2 * parts, who);
     }
   }
   // the same pieces together, marked by section (A, B, ...) and number

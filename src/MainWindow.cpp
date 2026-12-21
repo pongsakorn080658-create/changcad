@@ -1,5 +1,6 @@
 // ChangCAD - main window.
 #include "MainWindow.h"
+#include "Build.h"
 #include "Alu.h"
 
 #include "FileIO.h"
@@ -262,6 +263,7 @@ const QVector<Ws>& workspaces() {
         {"weld", "เชื่อม", Tool::Weld, true, ""},
         {"slab", "พื้น", Tool::Slab, true, ""},
         {"drop", "ดรอปพื้น", Tool::Drop, true, ""},
+        {"roof", "หลังคา", Tool::Roof, true, ""},
         {"wall", "ผนัง", Tool::Wall, true, ""},
         {"stair", "บันได", Tool::Stair, true, ""},
         {"spiral", "บันไดวน", Tool::Spiral, true, ""},
@@ -2321,7 +2323,8 @@ void MainWindow::fillTimeline() {
                                         {FT::Member, "sbeam"},    {FT::Plate, "plate"}, {FT::Weld, "weld"},
                                         {FT::Slab, "slab"},       {FT::Drop, "drop"},   {FT::Curtain, "curtain"},
                                         {FT::Panel, "acp"},       {FT::Move, "move"},   {FT::Copy, "copy"},
-                                        {FT::Stair, "stair"},     {FT::Opening, "doorset"}, {FT::Clad, "clad"}, {FT::Cut, "cutout"}};
+                                        {FT::Stair, "stair"},     {FT::Opening, "doorset"}, {FT::Clad, "clad"}, {FT::Cut, "cutout"},
+                                        {FT::Roof, "roof"},       {FT::Gutter, "roof"}};
   int i = 0;
   for (const Feature& f : model.feats) {
     ++i;
@@ -3193,6 +3196,43 @@ void MainWindow::loadDemo(const QString& which) {
         pn.body = mk(QString("แผ่นคอมโพสิต %1").arg(k + 1), k == 1 ? "acp_champagne" : "acp_grey", "แผ่นคอมโพสิต");
         add(pn);
       }
+    }
+    filePath.clear();
+  }
+  if (which == "roof") {
+    // a gable roof of prefab steel trusses on six columns, with purlins, the sheet and gutters on both eaves
+    model.reset();
+    model.ws = "arch";
+    auto mk = [&](const QString& name, const QString& mat, const QString& layer) {
+      int id = model.addBody(name, mat);
+      model.body(id)->layer = layer;
+      return id;
+    };
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 2; ++j) {
+        Feature c;
+        c.type = FT::Member;
+        c.S["group"] = "steel";
+        c.S["kind"] = "column";
+        c.S["sec"] = "H 150x150x7x10";
+        c.p3 = {gp_Pnt(i * 6000, j * 8000, 0), gp_Pnt(i * 6000, j * 8000, 3000)};
+        c.body = mk(QString("เสาเหล็ก %1").arg(i * 2 + j + 1), "steel_primer", "เหล็กรูปพรรณ");
+        add(c);
+      }
+    Feature rf;
+    rf.type = FT::Roof;
+    rf.pl.o = gp_Pnt(0, 0, 3000);
+    rf.P["w"] = 12000;
+    rf.P["d"] = 8000;
+    rf.body = mk("โครงถักหลังคา 1", "steel_galv", "โครงหลังคา");
+    rf.body2 = mk("แป 1", "steel_galv", "โครงหลังคา");
+    rf.body3 = mk("แผ่นหลังคา 1", "roof_red", "หลังคา");
+    QVector<Feature> gs = Build::roofGutters(rf, model);
+    add(rf);
+    for (int k = 0; k < gs.size(); ++k) {
+      gs[k].body = mk(QString("โครงรางน้ำ %1").arg(k + 1), "steel_primer", "รางน้ำ");
+      gs[k].body2 = mk(QString("รางน้ำ %1").arg(k + 1), "steel_galv", "รางน้ำ");
+      add(gs[k]);
     }
     filePath.clear();
   }

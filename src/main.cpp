@@ -622,6 +622,52 @@ static int selftest(const QString& outDir) {
                    f.s("tr") == "1200";
         check(ok1 && ok2 && ok3 && ok4 && ok5 && panes == 4 * 4 + 1, QString("curtain divide: %1 %2 %3 %4 %5 panes %6 · %7").arg(ok1).arg(ok2).arg(ok3).arg(ok4).arg(ok5).arg(panes).arg(f.s("tr")));
       }
+      {
+        // a gable roof 8 x 12 m: prefab trusses, purlins, sheet with ribs, gutters on both eaves
+        Model rm;
+        Feature rf;
+        rf.type = FT::Roof;
+        rf.P["w"] = 12000;
+        rf.P["d"] = 8000;
+        rf.body = rm.addBody("truss", "steel_galv");
+        rf.body2 = rm.addBody("purlin", "steel_galv");
+        rf.body3 = rm.addBody("sheet", "roof_red");
+        const Build::RoofLayout r = Build::roofLayout(rf, rm);
+        check(r.ok && r.trusses.size() == 5 && r.bars.size() == 20 && r.purlins.size() == 12 && std::abs(r.W - 8000) < 1,
+              QString("roof layout: %1 trusses, %2 members each, %3 purlins, span %4").arg(r.trusses.size()).arg(r.bars.size()).arg(r.purlins.size()).arg(r.W));
+        QVector<Feature> gs = Build::roofGutters(rf, rm);
+        rf.id = rm.newId();
+        rm.feats.push_back(rf);
+        for (Feature& g : gs) {
+          g.body = rm.addBody("gutter frame", "steel_primer");
+          g.body2 = rm.addBody("gutter", "steel_galv");
+          g.id = rm.newId();
+          rm.feats.push_back(g);
+        }
+        rm.rebuild();
+        bool errs = false;
+        for (const Feature& f : rm.feats) errs |= !f.err.isEmpty();
+        double zTop = 0;
+        if (rm.shape.contains(rf.body3)) {
+          Bnd_Box bb;
+          BRepBndLib::Add(rm.shape[rf.body3], bb);
+          double x0, y0, z0, x1, y1, z1;
+          bb.Get(x0, y0, z0, x1, y1, z1);
+          zTop = z1;
+        }
+        check(!errs && gs.size() == 2 && count(rm, rf.body) == 100 && count(rm, rf.body2) == 12 && count(rm, gs[0].body) == 44 && count(rm, gs[0].body2) == 4 &&
+                  zTop > 1400 && zTop < 1600,
+              QString("roof builds: %1 truss members, %2 purlins, gutter frame %3, gutter %4, top %5")
+                  .arg(count(rm, rf.body)).arg(count(rm, rf.body2)).arg(count(rm, gs[0].body)).arg(count(rm, gs[0].body2)).arg(zTop));
+        int chords = 0, purl = 0, sheets = 0;
+        for (const Alu::Piece& p : Alu::pieces(rm)) {
+          if (p.sec.startsWith("คอร์ดโครงถัก")) chords += p.qty;
+          if (p.sec.startsWith("แป")) purl += p.qty;
+        }
+        for (const Alu::HwRow& h : Alu::hardware(rm))
+          if (h.item == "แผ่นหลังคาเมทัลชีท") sheets += h.qty;
+        check(chords == 15 && purl == 12 * 3 && sheets == 34, QString("roof lists: %1 chords, %2 purlin pieces, %3 sheets").arg(chords).arg(purl).arg(sheets));
+      }
       Model um;
       Feature u = cwF(um, 0, 1);
       Build::CwLayout L = Build::curtainLayout(u, um);

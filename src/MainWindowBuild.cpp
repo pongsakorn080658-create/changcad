@@ -105,6 +105,7 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Drill, "เจาะรูอลูมิเนียม: คลิกหน้าโปรไฟล์ ได้รูเรียงตามยาวตามระยะที่ตั้ง หรือรูเดียวตรงจุดคลิก · ทะลุทั้งชิ้นหรือแค่ผนังเดียว"},
       {Tool::CutList, "รายการผลิต: รายการตัดทุกท่อนพร้อมมุมตัดและรู ผังตัดเส้น 6 ม. ผังวางแผ่น ACP อุปกรณ์และกระจก แบบผลิตรายชิ้น · ส่งออก PDF DXF CSV"},
       {Tool::Corner, "ต่อมุมอลูมิเนียม: คลิกชิ้นหลักแล้วคลิกชิ้นที่มาชน ตัดมุม 45° ชนฉาก หรือบากตามรูปหน้าตัด พร้อมฉากยึดและสกรู · กดต่อมุมทุกจุดอัตโนมัติได้"},
+      {Tool::Roof, "หลังคาโครงเหล็ก: คลิกมุมหนึ่งแล้วคลิกมุมตรงข้าม ได้โครงถักสำเร็จรูป (ตามองศาลาด) แป แผ่นหลังคามีลอน ครอบสัน และรางน้ำบนโครงเหล็ก · แก้ได้ทุกค่าภายหลัง"},
       {Tool::Section, "ตัด Section (Shift+X): คลิกหน้าชิ้นงานแล้วเลื่อนเข้าไป หรือคลิก 2 จุดเป็นแนวตัด หรือพิมพ์ความสูงเพื่อตัดนอนดูแปลน"},
       {Tool::Stretch, "ยืด/หด (S): คลิกชิ้นเหล็ก / อลูมิเนียม / เสา / คาน ใกล้ปลายที่จะยืด แล้วคลิกจุดใหม่ หรือพิมพ์ความยาว"},
       {Tool::Divide, "แบ่งช่องกรอบ: คลิกบนกรอบประตูหน้าต่างเพื่อเพิ่มเสากลาง คานกลาง แล้วเลือกแต่ละช่องเป็น ช่องแสง บานเลื่อน บานเปิด บานกระทุ้ง หรือประตู"},
@@ -154,6 +155,17 @@ bool MainWindow::assignParts(Feature& f) {
       return true;
     case FT::Slab:
       f.body = mk("พื้น", "concrete", "พื้น");
+      return true;
+    case FT::Roof:
+      if (f.body) return true;
+      f.body = mk("โครงถักหลังคา", "steel_galv", "โครงหลังคา");
+      f.body2 = mk("แป", "steel_galv", "โครงหลังคา");
+      f.body3 = mk("แผ่นหลังคา", "roof_red", "หลังคา");
+      return true;
+    case FT::Gutter:
+      if (f.body) return true;
+      f.body = mk("โครงรางน้ำ", "steel_primer", "รางน้ำ");
+      f.body2 = mk("รางน้ำ", "steel_galv", "รางน้ำ");
       return true;
     case FT::Curtain: {
       bool unit = f.p("sys") > 0.5;
@@ -1031,7 +1043,7 @@ void MainWindow::fillToolSettings() {
                                              {Tool::Glass, "กระจก"}, {Tool::Panel, "แผ่นคอมโพสิต (ACP)"}, {Tool::Sheet, "แผ่นชีทอลูมิเนียม"},
                                              {Tool::Stair, "บันได"}, {Tool::Spiral, "บันไดวน"}, {Tool::DoorWin, "ชุดประตูหน้าต่าง"},
                                              {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"},
-                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}};
+                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}, {Tool::Roof, "หลังคาโครงเหล็ก"}};
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
@@ -1201,6 +1213,36 @@ void MainWindow::fillToolSettings() {
       }
       delete form;
       return;
+    }
+    case Tool::Roof: {
+      sub->setText("หลังคาโครงถักเหล็กสำเร็จรูป แป แผ่นหลังคา รางน้ำ");
+      tnum("วางบนระดับ +", "roof.z", -1e5, 1e6, 0, mm);
+      tchoice("แบบหลังคา", "roof.kind", Build::roofKinds(), {0, 1});
+      tnum("องศาลาด", "roof.sl", 2, 60, 1, "°");
+      tchoice("แนวสันหลังคา", "roof.dir", {"ตามด้านยาว", "ตามแกน X", "ตามแกน Y"}, {0, 1, 2});
+      tnum("หมุนผังหลังคา", "roof.rot", -360, 360, 1, "°");
+      tnum("ระยะโครงถัก", "roof.ts", 500, 10000, 0, mm);
+      tnum("ช่องโครงถัก (ระยะเสาค้ำ)", "roof.pw", 400, 3000, 0, mm);
+      tnum("ความลึกโครงถักที่หัวเสา", "roof.hd", 0, 2000, 0, mm);
+      tnum("ระยะแป", "roof.ps", 300, 3000, 0, mm);
+      tnum("ชายคา", "roof.oh", 0, 3000, 0, mm);
+      tnum("ยื่นหน้าจั่ว", "roof.og", 0, 3000, 0, mm);
+      ttext("หน้าตัดคอร์ดโครงถัก", "roof.tc", "เช่น C 100x50x20x2.3 หรือ BOX 50x100x2.3");
+      ttext("หน้าตัดเสาค้ำ / ค้ำยัน", "roof.tw", "เช่น C 75x45x15x2.3");
+      ttext("หน้าตัดแป", "roof.pu", "เช่น C 100x50x20x2.3 หรือ C 75x45x15x2.3");
+      tcheck("ใส่รางน้ำเหล็กที่ชายคา", "roof.gut");
+      tnum("รางน้ำกว้าง", "roof.gw", 60, 1000, 0, mm);
+      tnum("รางน้ำลึก", "roof.gd", 60, 1000, 0, mm);
+      tnum("ระยะโครงรับราง", "roof.bs", 300, 3000, 0, mm);
+      propsLay->addLayout(form);
+      form = nullptr;
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>คลิกมุมหนึ่งของหลังคา แล้วคลิกมุมตรงข้าม (จับมุมผนัง / เสา / แปลน CAD ได้) · "
+                             "สันหลังคาวิ่งตามด้านยาว · ได้โครงถักทุกตัวตามระยะ แป แผ่นหลังคามีลอน ครอบสัน และรางน้ำบนโครงเหล็กครบชุด<br><br>"
+                             "คลิกหลังคาภายหลังเพื่อแก้ทุกค่า · จำนวนชิ้น ความยาวเหล็ก แผ่นหลังคา สกรู ขึ้นในรายการผลิต");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
     }
     case Tool::Stair:
       tchoice("แบบ", "st.kind", {"บันไดตรง", "หักฉาก (L) มีชานพัก", "ตัวยู (U) มีชานพัก"}, {0, 1, 2});
@@ -1871,6 +1913,35 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       pnum("ระยะดรอป", "d", 50, 1, 5000, 0, mm);
       pnum("ความหนาพื้นส่วนที่ดรอป", "t", 150, 10, 5000, 0, mm);
       break;
+    case FT::Roof: {
+      choice("แบบหลังคา", Build::roofKinds(), f.p("kind") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["kind"] = v; });
+      pnum("กว้าง (ตามแกน X ของผัง)", "w", 8000, 500, 1e6, 0, mm);
+      pnum("ยาว", "d", 12000, 500, 1e6, 0, mm);
+      choice("แนวสันหลังคา", {"ตามด้านยาว", "ตามแกน X", "ตามแกน Y"}, std::clamp(int(f.p("dir")), 0, 2), [](Feature& g, int v) { g.P["dir"] = v; });
+      pnum("องศาลาด", "sl", 15, 2, 60, 1, "°");
+      pnum("ระยะโครงถัก", "ts", 3000, 500, 1e4, 0, mm);
+      pnum("ช่องโครงถัก (ระยะเสาค้ำ)", "pw", 1200, 400, 3000, 0, mm);
+      pnum("ความลึกโครงถักที่หัวเสา", "hd", 200, 0, 2000, 0, mm);
+      pnum("ระยะแป", "ps", 1000, 300, 3000, 0, mm);
+      pnum("ชายคา", "oh", 600, 0, 3000, 0, mm);
+      pnum("ยื่นหน้าจั่ว", "og", 300, 0, 3000, 0, mm);
+      text("หน้าตัดคอร์ดโครงถัก", f.s("tc", "C 100x50x20x2.3"), "เช่น C 100x50x20x2.3", [](Feature& g, const QString& v) { g.S["tc"] = v; });
+      text("หน้าตัดเสาค้ำ / ค้ำยัน", f.s("tw", "C 75x45x15x2.3"), "เช่น C 75x45x15x2.3", [](Feature& g, const QString& v) { g.S["tw"] = v; });
+      text("หน้าตัดแป", f.s("pu", "C 100x50x20x2.3"), "เช่น C 100x50x20x2.3", [](Feature& g, const QString& v) { g.S["pu"] = v; });
+      pnum("แผ่นหลังคาหนา", "st", 0.5, 0.3, 5, 2, mm);
+      choice("ลอนแผ่นหลังคา", {"ไม่มีลอน", "มีลอน"}, f.p("rib", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["rib"] = v; });
+      pnum("ระยะลอน", "rs", 250, 100, 1000, 0, mm);
+      break;
+    }
+    case FT::Gutter: {
+      pnum("รางน้ำกว้าง", "gw", 150, 60, 1000, 0, mm);
+      pnum("รางน้ำลึก", "gd", 150, 60, 1000, 0, mm);
+      pnum("ความหนาแผ่นราง", "gt", 1.2, 0.4, 5, 1, mm);
+      pnum("ระยะโครงรับราง", "bs", 1000, 300, 3000, 0, mm);
+      text("หน้าตัดโครงรับราง", f.s("fs", "BOX 40x40x2"), "เช่น BOX 40x40x2 หรือ L 40x40x4", [](Feature& g, const QString& v) { g.S["fs"] = v; });
+      choice("ด้านราง", {"ออกด้านซ้ายของแนว", "ออกด้านขวาของแนว"}, f.p("side", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["side"] = v == 0 ? 1 : -1; });
+      break;
+    }
     case FT::Curtain: {
       bool unit = f.p("sys") > 0.5;
       choice("ระบบ", {"สติ๊ก (เหล็กฉากยึด)", "ยูนิไทซ์ (ขอเกี่ยว)"}, unit ? 1 : 0, [](Feature& g, int v) {
