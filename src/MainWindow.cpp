@@ -899,6 +899,7 @@ void MainWindow::applyToolNames() {
     ribbonScroll->widget()->adjustSize();
     ribbonScroll->setFixedHeight(ribbonScroll->widget()->sizeHint().height());
   }
+  fitRibbonLater();
 }
 
 QWidget* MainWindow::buildRibbon() {
@@ -959,7 +960,9 @@ QWidget* MainWindow::buildRibbon() {
     }
     gv->addLayout(row);
     gv->addStretch(1);
-    gv->addWidget(panelLabel(label, row), 0, Qt::AlignHCenter);
+    QToolButton* lab = panelLabel(label, row);
+    gv->addWidget(lab, 0, Qt::AlignHCenter);
+    addRibbonGroup(g, row, lab, label);
     l->addWidget(g);
     return g;
   };
@@ -981,6 +984,7 @@ QWidget* MainWindow::buildRibbon() {
   wv->addStretch(1);
   wsLabel = panelLabel(QString(), wsTools);
   wv->addWidget(wsLabel, 0, Qt::AlignHCenter);
+  addRibbonGroup(wsFrame, wsTools, wsLabel, QString());
   l->addWidget(wsFrame);
 
   {
@@ -1001,7 +1005,12 @@ QWidget* MainWindow::buildRibbon() {
     del->setToolTip("<table width=300><tr><td><b>ลบ</b> <span style='color:#7a7f87'>(Delete)</span><br>"
                     "ลบชิ้นงานที่เลือก · กด Ctrl+Z เอาคืนได้</td></tr></table>");
     connect(del, &QToolButton::clicked, this, [this] { deleteSelection(); });
-    static_cast<QHBoxLayout*>(static_cast<QVBoxLayout*>(g->layout())->itemAt(0)->layout())->addWidget(del);
+    QLayout* gl = g->layout();
+    for (int i = 0; i < gl->count(); ++i)
+      if (QHBoxLayout* row = qobject_cast<QHBoxLayout*>(gl->itemAt(i)->layout())) {
+        row->addWidget(del);
+        break;
+      }
   }
   group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "B")});
   group("ตรวจสอบ", {toolButton("measure", "วัดระยะ", Tool::Measure, "D"), toolButton("section", "ตัด Section", Tool::Section, "Shift+X")});
@@ -1050,7 +1059,9 @@ QWidget* MainWindow::buildRibbon() {
     row->addWidget(rs);
     gv->addLayout(row);
     gv->addStretch(1);
-    gv->addWidget(panelLabel("จำลองการทำงาน", row), 0, Qt::AlignHCenter);
+    QToolButton* lab = panelLabel("จำลองการทำงาน", row);
+    gv->addWidget(lab, 0, Qt::AlignHCenter);
+    addRibbonGroup(g, row, lab, "จำลองการทำงาน");
     l2->addWidget(g);
   }
   group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "B")});
@@ -1635,6 +1646,7 @@ void MainWindow::setWorkspace(const QString& ws, bool) {
   const Ws& w = wsById(ws);
   for (QAbstractButton* b : wsGroup->buttons()) b->setChecked(b->property("ws").toString() == ws);
   rebuildWorkspaceGroup();
+  fitRibbonLater();
   view->setGrid(w.grid, w.extent, w.snap);
   if (!view->isVisible()) return;
   curMat = defaultMat();
@@ -3381,6 +3393,7 @@ void MainWindow::setStage(bool on) {
   stageDrop->setText(on ? "ประกอบ" : "ออกแบบ");
   stageDrop->setIcon(icon(on ? "mate" : "push", 28));
   ribbonStack->setCurrentIndex(on ? 1 : 0);
+  fitRibbonLater();
   bottomStack->setCurrentIndex(on ? 1 : 0);
   bottomStack->setVisible(on || showSteps);
   setTool(Tool::Select);
@@ -3665,6 +3678,90 @@ void MainWindow::showAssembly(double seconds, double explode, bool play) {
 void MainWindow::resizeEvent(QResizeEvent* e) {
   QMainWindow::resizeEvent(e);
   fitHeader();
+  fitRibbonLater();
+}
+
+// ---------------------------------------------------------------- ribbon that always fits
+// When the window is too narrow for every tool, whole panels fold into one button (its first icon and
+// the panel's name) that drops down the panel's tools, like a CAD ribbon; the least used panels fold first.
+void MainWindow::addRibbonGroup(QFrame* frame, QLayout* row, QWidget* label, const QString& name) {
+  static const QHash<QString, int> order = {{"แต่ง", 1},       {"สร้าง", 2},  {"ร่าง", 3},       {"วัสดุ", 4},
+                                           {"ตรวจสอบ", 5},    {"แก้ไข", 6},  {"ขับเคลื่อน", 1}, {"ข้อต่อ", 2},
+                                           {"จำลองการทำงาน", 3}, {"จัดวาง", 5}, {"เลือก", -1}};
+  RibbonGroup g;
+  g.frame = frame;
+  g.row = row;
+  g.label = label;
+  g.order = name.isEmpty() ? 20 : order.value(name, 10);  // the trade's own panel folds last
+  if (g.order < 0) return;                                  // Select never folds
+  g.fold = new QToolButton;
+  g.fold->setObjectName("tbFold");
+  g.fold->setIconSize(QSize(28, 28));
+  g.fold->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+  g.fold->setPopupMode(QToolButton::InstantPopup);
+  g.fold->setAutoRaise(true);
+  g.fold->setCursor(Qt::PointingHandCursor);
+  g.fold->setVisible(false);
+  QMenu* menu = new QMenu(g.fold);
+  QObject::connect(menu, &QMenu::aboutToShow, g.fold, [menu, row] { fillPanelMenu(menu, row); });
+  g.fold->setMenu(menu);
+  static_cast<QVBoxLayout*>(frame->layout())->insertWidget(0, g.fold, 0, Qt::AlignHCenter);
+  ribbonGroups.push_back(g);
+}
+
+void MainWindow::foldRibbonGroup(RibbonGroup& g, bool on) {
+  for (int i = 0; i < g.row->count(); ++i)
+    if (QWidget* w = g.row->itemAt(i)->widget()) w->setVisible(!on);
+  g.label->setVisible(!on);
+  g.fold->setVisible(on);
+  if (on) {
+    QToolButton* first = nullptr;
+    for (int i = 0; i < g.row->count() && !first; ++i) first = qobject_cast<QToolButton*>(g.row->itemAt(i)->widget());
+    if (first) g.fold->setIcon(first->icon());
+    g.fold->setText(qobject_cast<QToolButton*>(g.label) ? qobject_cast<QToolButton*>(g.label)->text() : QString());
+    g.fold->setToolTip(QString("กลุ่ม %1 · คลิกเพื่อเลือกเครื่องมือในกลุ่ม (ขยายหน้าต่างให้กว้างขึ้นจะกางออกเอง)").arg(g.fold->text()));
+  }
+  g.folded = on;
+}
+
+void MainWindow::fitRibbonLater() {
+  if (fitPending) return;
+  fitPending = true;
+  QTimer::singleShot(0, this, [this] {
+    fitPending = false;
+    fitRibbon();
+  });
+}
+
+void MainWindow::fitRibbon() {
+  if (!ribbonScroll || !ribbonScroll->widget() || !ribbonStack) return;
+  QWidget* page = ribbonStack->currentWidget();
+  QWidget* top = ribbonScroll->widget();
+  auto need = [&] {
+    for (QWidget* w = page; w; w = w == top ? nullptr : w->parentWidget())
+      if (w->layout()) w->layout()->invalidate();
+    return top->sizeHint().width();
+  };
+  QVector<int> mine;
+  for (int i = 0; i < ribbonGroups.size(); ++i)
+    if (page->isAncestorOf(ribbonGroups[i].frame)) mine.push_back(i);
+  for (int i : mine)
+    if (ribbonGroups[i].folded) foldRibbonGroup(ribbonGroups[i], false);
+  const int avail = ribbonScroll->viewport()->width();
+  if (need() <= avail) return;
+  std::stable_sort(mine.begin(), mine.end(), [&](int a, int b) { return ribbonGroups[a].order < ribbonGroups[b].order; });
+  QVector<int> folded;
+  for (int i : mine) {
+    if (ribbonGroups[i].row->count() < 2) continue;  // one tool: folding saves nothing
+    foldRibbonGroup(ribbonGroups[i], true);
+    folded.push_back(i);
+    if (need() <= avail) break;
+  }
+  // a smaller panel folded early may fit open again now that a bigger one is folded
+  for (int k = folded.size() - 2; k >= 0; --k) {
+    foldRibbonGroup(ribbonGroups[folded[k]], false);
+    if (need() > avail) foldRibbonGroup(ribbonGroups[folded[k]], true);
+  }
 }
 
 void MainWindow::fitHeader() {

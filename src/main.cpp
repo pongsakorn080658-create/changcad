@@ -62,7 +62,9 @@ QFrame#grp, QFrame#grpW { background: transparent; border: 0; border-right: 1px 
 QToolButton#grpLabel { border: 0; border-radius: 3px; padding: 0px 16px 1px 6px; background: transparent; color: #55606d; font-family: "IBM Plex Sans Thai Medium"; font-size: 11px; }
 QToolButton#grpLabel:hover { background: #eaeef3; color: #1f2328; }
 QToolButton#grpLabel::menu-indicator { image: url(:/icons/chev-down.svg); width: 8px; height: 8px; subcontrol-origin: padding; subcontrol-position: right center; right: 4px; }
-QToolButton#tb { border: 1px solid transparent; border-radius: 4px; padding: 3px; background: transparent; font-size: 11px; }
+QToolButton#tb, QToolButton#tbFold { border: 1px solid transparent; border-radius: 4px; padding: 3px; background: transparent; font-size: 11px; }
+QToolButton#tbFold:hover { background: #edf3fb; border-color: #c9daef; }
+QToolButton#tbFold::menu-indicator { subcontrol-position: bottom right; width: 7px; }
 QToolButton#tb:hover { background: #edf3fb; border-color: #c9daef; }
 QToolButton#tb:checked { background: #d7e7fc; border-color: #5b9cec; }
 QToolButton#tb:disabled { color: #a9adb8; }

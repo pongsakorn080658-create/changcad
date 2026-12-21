@@ -212,6 +212,20 @@ private:
   bool asmStage = false;
   QToolButton* stageDrop = nullptr;   // "ออกแบบ ▾ / ประกอบ ▾" at the left of the toolbar
   QStackedWidget* ribbonStack = nullptr;
+  struct RibbonGroup {
+    QFrame* frame = nullptr;
+    QLayout* row = nullptr;
+    QWidget* label = nullptr;
+    QToolButton* fold = nullptr;
+    int order = 10;
+    bool folded = false;
+  };
+  QVector<RibbonGroup> ribbonGroups;
+  bool fitPending = false;
+  void addRibbonGroup(QFrame* frame, QLayout* row, QWidget* label, const QString& name);
+  void foldRibbonGroup(RibbonGroup& g, bool on);
+  void fitRibbon();
+  void fitRibbonLater();
   QStackedWidget* bottomStack = nullptr;
   bool showSteps = false;  // the bar of build steps under the view (off: click a part to edit it)
   QTimer* playTimer = nullptr;
