@@ -220,6 +220,7 @@ private:
   void buildMove(const QPoint& pos, Qt::KeyboardModifiers mods);
   void finishBuild(bool closed);
   bool pathTool() const;
+  bool path3d() const;
   void commitMove(int body, const gp_Trsf& t, bool copy);
   void previewMove(int body, const gp_Trsf& t, bool copy);
   void endMovePreview();

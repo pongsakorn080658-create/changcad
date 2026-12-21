@@ -637,7 +637,7 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
     for (int k = 0; k < (planeAxes ? 5 : 3); ++k) {
       gp_Dir a = dirOf(k);
       // a path tool works on its plane; moving a part may go up and down too
-      if (plane && std::abs(a.Dot(plane->n)) > (k >= 3 ? 1e-6 : planeAxes ? 1e-3 : 0.5) && !(dragOn || mvStage == 2)) continue;
+      if (plane && std::abs(a.Dot(plane->n)) > (k >= 3 ? 1e-6 : planeAxes ? 1e-3 : 0.5) && !(dragOn || mvStage == 2 || path3d())) continue;
       if (std::abs(a.Dot(rv)) > 0.995) continue;                // looking straight along it
       gp_Pnt p = closestOnLine(*base, a, ro, rv);
       double dd = QLineF(proj(p), m).length();
@@ -1067,8 +1067,21 @@ gp_Pnt Viewer::toolPoint(const QPoint& pos, const Plane3& pl, SnapPt* out) {
   if ((cur == Tool::Move || cur == Tool::Copy) && mvStage == 2) base = &mvBase;
   SnapPt s = snapAt(pos, &pl, base, (cur == Tool::Move || cur == Tool::Copy) && mvStage == 2 ? dragBody : 0);
   if (out) *out = s;
+  // profiles go anywhere in 3D (up the blue axis, to the end of a part above); steel beams stay on
+  // their level unless held on / following the blue axis, so a stray corner far below never tilts them
+  if (path3d()) {
+    const bool real = (s.k == SnapPt::End || s.k == SnapPt::Mid || s.k == SnapPt::Int || s.k == SnapPt::Center) && !s.plan;
+    const bool upAxis = (s.k == SnapPt::Axis || s.locked) && s.axis == 2;
+    if (cur == Tool::AluProfile && (!bpath.isEmpty() || real)) return s.p;
+    if (cur == Tool::SteelBeam && !bpath.isEmpty() && upAxis) return s.p;
+  }
   QPointF uv = pl.uv(s.p);
   return pl.at(uv.x(), uv.y());
+}
+
+// path tools whose pieces may leave the drawing level (a post going up, a sloped rafter)
+bool Viewer::path3d() const {
+  return pathTool() && (cur == Tool::AluProfile || cur == Tool::SteelBeam);
 }
 
 static QString num(double v) { return fmt(v); }
@@ -1100,7 +1113,7 @@ QString Viewer::toolHintBuild() const {
       return QString("คลิกต้นคาน แล้วคลิกปลายคาน คลิกต่อได้เรื่อยๆ (ช่วงละ 1 ท่อน) · Enter จบ · หลังคานอยู่ที่ระดับ +%1 · %2")
           .arg(T("beam.z", 3000), S("beam.sec", "RECT 200x400"));
     case Tool::SteelBeam:
-      return QString("คลิกต้นคาน แล้วคลิกปลายคาน (ช่วงละ 1 ท่อน) · Enter จบ · หลังคานที่ระดับ +%1 · %2 · ใช้ 'ตัดชนเชื่อม' ตัดหัวคานชนเสา")
+      return QString("คลิกต้นคาน แล้วคลิกปลายคาน (ช่วงละ 1 ท่อน) · กด ↑ ลากขึ้น/เอียงได้ · Enter จบ · หลังคานที่ระดับ +%1 · %2 · ใช้ 'ตัดชนเชื่อม' ตัดหัวคานชนเสา")
           .arg(T("sbeam.z", 3000), S("sbeam.sec", "H 200x100x5.5x8"));
     case Tool::Plate:
       return QString("คลิกบนหน้าชิ้นงาน (เช่น หัวเสา ปลายคาน) หรือบนพื้น ได้แผ่น %1×%2×%3 พร้อมรูและน็อต %4 ตัว")
@@ -1116,7 +1129,7 @@ QString Viewer::toolHintBuild() const {
     case Tool::AluProfile:
       return tp.value("alu.dir") > 0.5
                  ? QString("คลิกจุดตั้งเสาอลูมิเนียม %1 สูง %2 มม.").arg(S("alu.sec", "ALU 44.5x101.6x1.6"), T("alu.h", 2400))
-                 : QString("คลิกตามแนวบนแปลนหรือบนหน้าชิ้นงาน วางหน้าตัด %1 ต่อกันเป็นแนว · กลับมาคลิกจุดแรก = กรอบปิดตัด 45° · Enter จบ")
+                 : QString("คลิกตามแนวบนแปลนหรือบนหน้าชิ้นงาน วางหน้าตัด %1 ต่อกันเป็นแนว · กด ↑ ลากขึ้นแนวตั้ง (หรือพิมพ์ 0,0,2400) · กลับมาคลิกจุดแรก = กรอบปิดตัด 45° · Enter จบ")
                        .arg(S("alu.sec", "ALU 44.5x101.6x1.6"));
     case Tool::Curtain:
       return QString("คลิกตามแนวหน้ากระจกบนแปลน แล้ว Enter · ระบบ%1 · ระยะเสา %2 สูง %3 มม. · ด้านในอาคารอยู่ทาง%4ของแนวที่คลิก")
@@ -1700,6 +1713,8 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
     if (n.size() >= 2) {
       QPointF q = bplane.uv(last) + QPointF(n[0], n[1]);
       p = bplane.at(q.x(), q.y());
+      // x,y,z: the third number goes up (off the plane) for profiles and steel members
+      if (n.size() >= 3 && path3d()) p.Translate(gp_Vec(bplane.n) * n[2]);
     } else {
       QPoint cp = mapFromGlobal(QCursor::pos());
       gp_Pnt m = toolPoint(cp, bplane);

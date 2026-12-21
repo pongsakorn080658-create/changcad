@@ -901,6 +901,26 @@ static int selftest(const QString& outDir) {
       return std::abs(g.Mass());
     };
     const double v1 = vol(a, m1);
+    {
+      // a profile drawn up off the level: along X, straight up, then along Y at the top
+      Model u;
+      u.ws = "alu";
+      Feature f;
+      f.type = FT::Member;
+      f.S["group"] = "alu";
+      f.S["kind"] = "alu";
+      f.S["sec"] = "ALU 50.8x50.8x1.5";
+      f.p3 = {{0, 0, 0}, {1000, 0, 0}, {1000, 0, 1500}, {1000, 800, 1500}};
+      f.body = u.addBody("up", "alu_white");
+      f.id = u.newId();
+      u.feats.push_back(f);
+      u.rebuild();
+      Bnd_Box bb;
+      if (u.shape.contains(f.body)) BRepBndLib::Add(u.shape[f.body], bb);
+      double x0, y0, z0, x1, y1, z1;
+      if (!bb.IsVoid()) bb.Get(x0, y0, z0, x1, y1, z1);
+      check(!bb.IsVoid() && z1 > 1500 && z1 < 1560 && y1 > 790, "profile path going up in Z builds in 3D");
+    }
     auto corner = [&](int A, int B, const QString& kind) {
       Feature f;
       f.type = FT::Corner;
