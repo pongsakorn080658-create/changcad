@@ -656,17 +656,260 @@ static Parts slab(const Feature& f) {
 }
 
 // ---------------------------------------------------------------- curtain wall
+QStringList cornerKinds() {
+  return {"เสามุมตัวเดียว", "เสาคู่ชนกันที่มุม (กระจกชนมุม)", "เสาเหลี่ยมที่มุม (corner post)"};
+}
+
+static QVector<QVector<double>> transomLines(const QString& t) {
+  QVector<QVector<double>> out;
+  for (const QString& part : t.split(';', Qt::SkipEmptyParts)) {
+    QVector<double> v = nums(part);
+    if (v.size() < 4 || std::abs(v[2] - v[0]) < 1) continue;
+    if (v[2] < v[0]) {
+      std::swap(v[0], v[2]);
+      std::swap(v[1], v[3]);
+    }
+    out.push_back(v.mid(0, 4));
+  }
+  return out;
+}
+
+static QString transomText(const QVector<QVector<double>>& v) {
+  QStringList parts;
+  for (const auto& l : v)
+    parts << QString("%1 %2 %3 %4").arg(l[0], 0, 'f', 1).arg(l[1], 0, 'f', 1).arg(l[2], 0, 'f', 1).arg(l[3], 0, 'f', 1);
+  return parts.join("; ");
+}
+
+CwLayout curtainLayout(const Feature& f, const Model& m) {
+  CwLayout c;
+  c.unit = f.p("sys") > 0.5;
+  {
+    QVector<SkShape> l;
+    QRectF b;
+    if (section(f.s("m", c.unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), m, &f, l, b)) {
+      // turned a quarter: width and depth swap
+      const bool q = (int(std::lround(f.p("mrot") / 90.0)) % 2) != 0;
+      c.wM = q ? b.height() : b.width();
+      c.dM = q ? b.width() : b.height();
+    }
+    if (section(f.s("t", "TR 65x100x2.2"), m, &f, l, b)) c.wT = (int(std::lround(f.p("trot") / 90.0)) % 2) != 0 ? b.height() : b.width();
+  }
+  const double sp = std::max(200.0, f.p("sp", 1500)), fh = std::max(500.0, f.p("fh", 3500));
+  c.H = std::max(300.0, f.h);
+  c.gt = std::max(1.0, f.p("gt", 10));
+  c.ug = std::max(2.0, f.p("ug", 12));
+  c.sillH = std::max(30.0, f.p("sh", 70));
+  c.gutH = std::max(30.0, f.p("gh", 90));
+  for (double z = 0; z < c.H - 1; z += fh) c.levels.push_back(z);
+  for (double z : nums(f.s("tr", "1200")))
+    if (z > c.wT && z < c.H - c.wT) c.trs.push_back(z);
+  std::sort(c.trs.begin(), c.trs.end());
+  c.lines = transomLines(f.s("tl"));
+  c.corner = std::clamp(int(std::lround(f.p("corner", 0))), 0, 2);
+  c.cs = std::max(40.0, f.p("cs", 100));
+  const double side = f.p("side", 1) >= 0 ? 1 : -1;
+  const gp_Dir Z = f.pl.n;
+  const int np = f.pts.size();
+  auto dir2 = [&](int i) {
+    QPointF v = f.pts[i + 1] - f.pts[i];
+    const double l = std::hypot(v.x(), v.y());
+    return l > 1e-9 ? v / l : QPointF(1, 0);
+  };
+  // the turn at a corner: tan of half its angle, and whether the corner points out of the building
+  auto turn = [&](int v, bool& convex) {
+    const QPointF a = dir2(v - 1), b = dir2(v);
+    const double cr = a.x() * b.y() - a.y() * b.x(), dt = a.x() * b.x() + a.y() * b.y();
+    convex = cr * side > 0;
+    return std::tan(std::min(std::atan2(std::abs(cr), dt), 80 * M_PI / 180) / 2);
+  };
+  const double glassOut = 15 + c.gt;  // the glass's outer face in front of the mullion line
+  double run = 0;
+  for (int i = 0; i + 1 < np; ++i) {
+    CwSide S;
+    const gp_Pnt A = f.pl.at(f.pts[i].x(), f.pts[i].y()), B = f.pl.at(f.pts[i + 1].x(), f.pts[i + 1].y());
+    S.A = A;
+    S.L = A.Distance(B);
+    S.s = run;
+    run += S.L;
+    if (S.L < 1) {
+      c.sides.push_back(S);
+      continue;
+    }
+    S.d = gp_Dir(gp_Vec(A, B));
+    S.n = gp_Dir(gp_Vec(Z).Crossed(gp_Vec(S.d)) * side);
+    S.c0 = i > 0;
+    S.c1 = i + 2 < np;
+    double S0 = 0, S1 = 0;
+    if (S.c0) {
+      S.k0 = turn(i, S.convex0);
+      S0 = c.corner == 1 ? c.wM / 2 + c.dM * S.k0 : c.corner == 2 ? std::max(0.0, c.cs - glassOut) : 0;
+    }
+    if (S.c1) {
+      S.k1 = turn(i + 1, S.convex1);
+      S1 = c.corner == 1 ? c.wM / 2 : c.corner == 2 ? std::max(0.0, c.cs - glassOut) : 0;
+    }
+    if (S.L - S0 - S1 < 100) S0 = S1 = 0;
+    const double Le = S.L - S0 - S1;
+    // bays: a set number or as many as the spacing needs; the last bay may have its own width
+    const int want = std::max(0, int(std::lround(f.p("nb", 0))));
+    const double last = f.p("last", 0);
+    if (last > 1 && last < Le - 1 && want != 1) {
+      const int nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((Le - last) / sp - 1e-9)));
+      const double bay = (Le - last) / (nb - 1);
+      for (int k = 0; k < nb; ++k) S.pos.push_back(S0 + k * bay);
+      S.pos.push_back(S0 + Le);
+    } else {
+      const int nb = want >= 1 ? want : std::max(1, int(std::ceil(Le / sp - 1e-9)));
+      for (int k = 0; k <= nb; ++k) S.pos.push_back(S0 + k * Le / nb);
+    }
+    S.mull.fill(true, S.pos.size());
+    if (S.c0 && c.corner != 1) S.mull[0] = false;                 // made by the side before, or a corner post
+    if (S.c1 && c.corner == 2) S.mull[S.pos.size() - 1] = false;  // the corner post holds the glass
+    c.sides.push_back(S);
+  }
+  return c;
+}
+
+int CwLayout::mullions() const {
+  int n = 0;
+  for (const CwSide& S : sides)
+    for (bool b : S.mull) n += b ? 1 : 0;
+  return n;
+}
+
+int CwLayout::posts() const {
+  if (corner != 2) return 0;
+  int n = 0;
+  for (const CwSide& S : sides) n += S.c0 && !S.pos.isEmpty() ? 1 : 0;
+  return n;
+}
+
+QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
+  QVector<CwCut> out;
+  if (side < 0 || side >= sides.size()) return out;
+  const CwSide& S = sides[side];
+  if (bay < 0 || bay + 1 >= S.pos.size()) return out;
+  double zb = 0, zt = H;
+  if (unit) {
+    if (band < 0 || band >= levels.size()) return out;
+    zb = levels[band];
+    zt = band + 1 < levels.size() ? levels[band + 1] : H;
+  }
+  auto flat = [](double z, double half, int kind) {
+    CwCut c;
+    c.zL = c.zR = z;
+    c.half = half;
+    c.kind = kind;
+    return c;
+  };
+  const double lo = unit ? zb + ug / 2 + sillH : wT, hi = unit ? zt - ug / 2 - gutH : H - wT;
+  if (unit) out.push_back(flat(zb + ug / 2 + sillH / 2, sillH / 2, 2));
+  else out.push_back(flat(wT / 2, wT / 2, 0));
+  for (double z : trs)
+    if (z - wT / 2 > lo + 20 && z + wT / 2 < hi - 20) out.push_back(flat(z, wT / 2, 0));
+  // drawn transoms: the line's height at the bay's two lines (a line that only touches the bay still crosses it whole)
+  const double b0 = S.s + S.pos[bay], b1 = S.s + S.pos[bay + 1];
+  for (const auto& l : lines) {
+    if (std::min(b1, l[2]) - std::max(b0, l[0]) < 1) continue;
+    const double m = (l[3] - l[1]) / (l[2] - l[0]);
+    CwCut c;
+    c.zL = l[1] + m * (b0 - l[0]);
+    c.zR = l[1] + m * (b1 - l[0]);
+    c.half = wT / 2;
+    c.kind = 1;
+    if (std::min(c.zL, c.zR) - wT / 2 > lo + 20 && std::max(c.zL, c.zR) + wT / 2 < hi - 20) out.push_back(c);
+  }
+  if (unit) out.push_back(flat(zt - ug / 2 - gutH / 2, gutH / 2, 3));
+  else out.push_back(flat(H - wT / 2, wT / 2, 0));
+  std::sort(out.begin(), out.end(), [](const CwCut& a, const CwCut& b) { return a.zL + a.zR < b.zL + b.zR; });
+  return out;
+}
+
+bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z) {
+  double best = 1e18, run = 0;
+  bool ok = false;
+  for (int i = 0; i + 1 < f.pts.size(); ++i) {
+    const gp_Pnt A = f.pl.at(f.pts[i].x(), f.pts[i].y()), B = f.pl.at(f.pts[i + 1].x(), f.pts[i + 1].y());
+    const double L = A.Distance(B);
+    if (L < 1) continue;
+    const gp_Vec d(A, B);
+    const gp_Vec w(A, p);
+    const double h = w.Dot(gp_Vec(f.pl.n));
+    double t = w.Dot(d) / (L * L);
+    t = std::clamp(t, 0.0, 1.0);
+    const gp_Pnt q = A.Translated(d * t).Translated(gp_Vec(f.pl.n) * h);
+    const double dist = q.Distance(p);
+    if (dist < best) {
+      best = dist;
+      s = run + t * L;
+      z = h;
+      ok = true;
+    }
+    run += L;
+  }
+  return ok;
+}
+
+bool addTransomLine(Feature& f, double s0, double z0, double s1, double z1) {
+  QVector<QVector<double>> v = transomLines(f.s("tl"));
+  if (std::abs(s1 - s0) < 1) return false;
+  if (s1 < s0) {
+    std::swap(s0, s1);
+    std::swap(z0, z1);
+  }
+  v.push_back({s0, z0, s1, z1});
+  f.S["tl"] = transomText(v);
+  return true;
+}
+
+bool removeTransomNear(Feature& f, const Model& m, double s, double z, double tol) {
+  // a drawn line first, then a level transom (every bay)
+  QVector<QVector<double>> v = transomLines(f.s("tl"));
+  int best = -1;
+  double bd = tol;
+  for (int i = 0; i < v.size(); ++i) {
+    if (s < v[i][0] - tol || s > v[i][2] + tol) continue;
+    const double zz = v[i][1] + (v[i][3] - v[i][1]) * (std::clamp(s, v[i][0], v[i][2]) - v[i][0]) / (v[i][2] - v[i][0]);
+    if (std::abs(zz - z) < bd) {
+      bd = std::abs(zz - z);
+      best = i;
+    }
+  }
+  if (best >= 0) {
+    v.remove(best);
+    f.S["tl"] = transomText(v);
+    return true;
+  }
+  (void)m;
+  QVector<double> keep;
+  bool gone = false;
+  for (double t : nums(f.s("tr", "1200"))) {
+    if (!gone && std::abs(t - z) < tol) {
+      gone = true;
+      continue;
+    }
+    keep.push_back(t);
+  }
+  if (!gone) return false;
+  QStringList parts;
+  for (double t : keep) parts << QString::number(t, 'f', 0);
+  f.S["tr"] = parts.isEmpty() ? QString("0") : parts.join(", ");
+  return true;
+}
+
 static Parts curtain(const Feature& f, const Model& m) {
   Parts out;
   if (f.pts.size() < 2) {
     out.err = "ผนังกระจกต้องมีอย่างน้อย 2 จุด";
     return out;
   }
-  const bool unit = f.p("sys") > 0.5;
-  const double H = std::max(300.0, f.h), sp = std::max(200.0, f.p("sp", 1500)), fh = std::max(500.0, f.p("fh", 3500));
-  const double gt = std::max(1.0, f.p("gt", 10)), side = f.p("side", 1) >= 0 ? 1 : -1;
-  const double gs = f.p("gs", unit ? 250 : 200), ug = std::max(2.0, f.p("ug", 12));
-  const bool brackets = f.p("br", 1) > 0.5, glass = f.p("glass", 1) > 0.5;
+  const CwLayout c = curtainLayout(f, m);
+  const bool unit = c.unit;
+  const double H = c.H, gt = c.gt, ug = c.ug;
+  const double gs = f.p("gs", unit ? 250 : 200);
+  const double hk = f.p("hk", 85), bk = f.p("bk", 0);  // hook top and anchor level above each floor
+  const bool brackets = f.p("br", 1) > 0.5, glass = f.p("glass", 1) > 0.5, mf = f.p("mf", 1) > 0.5;
   QVector<SkShape> lm, lt;
   QRectF bm, bt;
   QString e1, e2;
@@ -691,63 +934,60 @@ static Parts curtain(const Feature& f, const Model& m) {
   };
   turnAll(lm, bm, f.p("mrot"), f.p("mflip") > 0.5);
   turnAll(lt, bt, f.p("trot"), f.p("tflip") > 0.5);
-  const double wM = bm.width(), dM = bm.height(), wT = bt.width();
+  const double wM = bm.width(), dM = bm.height();
   QVector<SkShape> secM, secT;
   for (const SkShape& s : lm) secM.push_back(moved(s, -bm.center().x(), -bm.top()));  // front face on the line
   for (const SkShape& s : lt) secT.push_back(moved(s, -bt.center().x(), -bt.top()));
-  QVector<double> trs;
-  for (double z : nums(f.s("tr", "1200")))
-    if (z > wT && z < H - wT) trs.push_back(z);
-  std::sort(trs.begin(), trs.end());
-  QVector<double> levels;
-  for (double z = 0; z < H - 1; z += fh) levels.push_back(z);
   const gp_Dir Z = f.pl.n;
-  auto P3 = [&](QPointF q, double z) { return f.pl.at(q.x(), q.y()).Translated(gp_Vec(Z) * z); };
+  const double side = f.p("side", 1) >= 0 ? 1 : -1;
+  const double gOut = 15 + gt;
 
   QVector<TopoDS_Shape> frame, panes, brk;
   // a hollow box tube between two heights, at a point along the facade
   auto tube = [&](const gp_Pnt& base, const gp_Dir& dd, const gp_Dir& nn, double xc, double w, double d, double z0, double z1, double t) {
-    gp_Pnt c = base.Translated(gp_Vec(dd) * (xc - w / 2) + gp_Vec(Z) * z0);
-    TopoDS_Shape o = block(c, dd, nn, Z, w, d, z1 - z0);
-    TopoDS_Shape i = block(c.Translated(gp_Vec(dd) * t + gp_Vec(nn) * t + gp_Vec(Z) * -1), dd, nn, Z, w - 2 * t, d - 2 * t, z1 - z0 + 2);
-    if (o.IsNull()) return o;
-    if (i.IsNull()) return o;
+    gp_Pnt c0 = base.Translated(gp_Vec(dd) * (xc - w / 2) + gp_Vec(Z) * z0);
+    TopoDS_Shape o = block(c0, dd, nn, Z, w, d, z1 - z0);
+    TopoDS_Shape i = block(c0.Translated(gp_Vec(dd) * t + gp_Vec(nn) * t + gp_Vec(Z) * -1), dd, nn, Z, w - 2 * t, d - 2 * t, z1 - z0 + 2);
+    if (o.IsNull() || i.IsNull()) return o;
     BRepAlgoAPI_Cut op(o, i);
     return op.HasErrors() ? o : op.Shape();
   };
   auto boxAt = [&](const gp_Pnt& base, const gp_Dir& dd, const gp_Dir& nn, double s0, double s1, double y0, double y1, double z0, double z1) {
     return block(base.Translated(gp_Vec(dd) * s0 + gp_Vec(nn) * y0 + gp_Vec(Z) * z0), dd, nn, Z, s1 - s0, y1 - y0, z1 - z0);
   };
+  // a flat piece in the facade (glass): corners given as (s, z), y0..y1 across
+  auto quad = [&](const gp_Pnt& base, const gp_Dir& dd, const gp_Dir& nn, const QVector<QPointF>& sz, double y0, double y1) {
+    BRepBuilderAPI_MakePolygon mp;
+    for (const QPointF& q : sz) mp.Add(base.Translated(gp_Vec(dd) * q.x() + gp_Vec(Z) * q.y() + gp_Vec(nn) * y0));
+    mp.Close();
+    if (!mp.IsDone()) return TopoDS_Shape();
+    BRepBuilderAPI_MakeFace mk(mp.Wire(), Standard_True);
+    if (!mk.IsDone()) return TopoDS_Shape();
+    return BRepPrimAPI_MakePrism(mk.Face(), gp_Vec(nn) * (y1 - y0)).Shape();
+  };
 
-  for (int i = 0; i + 1 < f.pts.size(); ++i) {
-    QPointF a = f.pts[i], b = f.pts[i + 1];
-    gp_Pnt A = P3(a, 0), B = P3(b, 0);
-    double L = A.Distance(B);
-    if (L < 1) continue;
-    gp_Dir dd(gp_Vec(A, B));
-    gp_Dir nn(gp_Vec(Z).Crossed(gp_Vec(dd)) * side);  // towards the building
-    // bays: a set number or as many as the spacing needs; the last bay may have its own width,
-    // the others share the rest equally
-    const int want = std::max(0, int(std::lround(f.p("nb", 0))));
-    const double last = f.p("last", 0);
-    int nb;
-    QVector<double> pos;
-    if (last > 1 && last < L - 1 && want != 1) {
-      nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((L - last) / sp - 1e-9)));
-      const double bay = (L - last) / (nb - 1);
-      for (int k = 0; k < nb; ++k) pos.push_back(k * bay);
-      pos.push_back(L);
-    } else {
-      nb = want >= 1 ? want : std::max(1, int(std::ceil(L / sp - 1e-9)));
-      const double bay = L / nb;
-      for (int k = 0; k <= nb; ++k) pos.push_back(k * bay);
+  for (int i = 0; i < c.sides.size(); ++i) {
+    const CwSide& S = c.sides[i];
+    if (S.pos.size() < 2) continue;
+    const gp_Pnt A = S.A;
+    const gp_Dir dd = S.d, nn = S.n;
+    const int nb = S.pos.size() - 1;
+    const gp_Dir xM = side > 0 ? dd : gp_Dir(-gp_Vec(dd));
+    const gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
+    // ---- a corner post (square tube, its outer faces flush with the glass)
+    if (S.c0 && c.corner == 2) {
+      const double a0 = -gOut, a1 = c.cs - gOut, t = 3;
+      TopoDS_Shape o = boxAt(A, dd, nn, a0, a1, a0, a1, 0, H);
+      TopoDS_Shape in = boxAt(A, dd, nn, a0 + t, a1 - t, a0 + t, a1 - t, -1, H + 1);
+      if (!o.IsNull() && !in.IsNull()) {
+        BRepAlgoAPI_Cut op(o, in);
+        frame.push_back(op.HasErrors() ? o : op.Shape());
+      }
     }
-    gp_Dir xM = side > 0 ? dd : gp_Dir(-gp_Vec(dd));
-    gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
     // ---- mullions
     for (int k = 0; k <= nb; ++k) {
-      if (k == 0 && i > 0) continue;  // the corner mullion was made with the previous side
-      gp_Pnt at = A.Translated(gp_Vec(dd) * pos[k]);
+      if (!S.mull[k]) continue;
+      const gp_Pnt at = A.Translated(gp_Vec(dd) * S.pos[k]);
       if (!unit) {
         Plane3 pl;
         pl.o = at;
@@ -756,97 +996,121 @@ static Parts curtain(const Feature& f, const Model& m) {
         TopoDS_Shape face = sectionFace(secM, pl);
         if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * H).Shape());
       } else {
-        // each unit has its own half mullion; the halves meet with a gap
-        double hw = (wM - ug) / 2, t = std::max(2.0, std::min(4.0, hw / 8));
-        for (int bnd = 0; bnd < levels.size(); ++bnd) {
-          double z0 = levels[bnd] + ug / 2, z1 = (bnd + 1 < levels.size() ? levels[bnd + 1] : H) - ug / 2;
-          if (k > 0) frame.push_back(tube(at, dd, nn, -(ug / 2 + hw / 2), hw, dM, z0, z1, t));
-          if (k < nb || (i + 2 < f.pts.size())) frame.push_back(tube(at, dd, nn, ug / 2 + hw / 2, hw, dM, z0, z1, t));
+        // each unit has its own half mullion: the left unit's is male (a fin into the joint), the right unit's
+        // female (two lips the fin slides between); the halves meet with a gap
+        const double hw = (wM - ug) / 2, t = std::max(2.0, std::min(4.0, hw / 8));
+        const bool left = k > 0, right = k < nb || (S.c1 && c.corner == 0);
+        for (int bnd = 0; bnd < c.levels.size(); ++bnd) {
+          const double z0 = c.levels[bnd] + ug / 2, z1 = (bnd + 1 < c.levels.size() ? c.levels[bnd + 1] : H) - ug / 2;
+          if (left) {
+            frame.push_back(tube(at, dd, nn, -(ug / 2 + hw / 2), hw, dM, z0, z1, t));
+            if (mf) frame.push_back(boxAt(at, dd, nn, -ug / 2, ug / 2 - 1, dM / 2 - 3, dM / 2 + 3, z0, z1));  // male fin
+          }
+          if (right) {
+            frame.push_back(tube(at, dd, nn, ug / 2 + hw / 2, hw, dM, z0, z1, t));
+            if (mf)
+              for (double y : {dM / 2 - 8, dM / 2 + 4})  // female lips either side of the fin
+                frame.push_back(boxAt(at, dd, nn, -ug / 2 + 2, ug / 2, y, y + 4, z0, z1));
+          }
         }
       }
       // ---- supports at each floor
-      if (brackets)
-        for (double zl : levels) {
-          if (!unit) {
-            double ta = 8;
-            for (int sd : {-1, 1}) {
-              double s0 = sd > 0 ? wM / 2 : -wM / 2 - ta, s1 = s0 + ta;
-              double h0 = sd > 0 ? wM / 2 : -wM / 2 - 100, h1 = h0 + 100;
-              brk.push_back(boxAt(at, dd, nn, s0, s1, dM * 0.35, gs + 150, zl, zl + 150));  // leg on the mullion side
-              brk.push_back(boxAt(at, dd, nn, h0, h1, gs, gs + 150, zl, zl + ta));          // leg on the slab
-              // anchor bolt M12 into the slab, with a washer and nut on the leg
-              const gp_Pnt ab = at.Translated(gp_Vec(dd) * (h0 + 50) + gp_Vec(nn) * (gs + 100) + gp_Vec(Z) * (zl - 90));
-              brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab, Z), 6, 90 + ta + 14).Shape());
-              brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab.Translated(gp_Vec(Z) * (90 + ta)), Z), 12, 9).Shape());
-            }
-            gp_Pnt bc = at.Translated(gp_Vec(dd) * (-wM / 2 - 25) + gp_Vec(nn) * ((dM * 0.35 + dM) / 2) + gp_Vec(Z) * (zl + 75));
-            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc, dd), 6, wM + 50).Shape());
+      if (brackets && !unit)
+        for (double zl : c.levels) {
+          const double ta = 8, z0 = zl + bk;
+          for (int sd : {-1, 1}) {
+            double s0 = sd > 0 ? wM / 2 : -wM / 2 - ta, s1 = s0 + ta;
+            double h0 = sd > 0 ? wM / 2 : -wM / 2 - 100, h1 = h0 + 100;
+            brk.push_back(boxAt(at, dd, nn, s0, s1, dM * 0.35, gs + 150, z0, z0 + 150));  // leg on the mullion side
+            brk.push_back(boxAt(at, dd, nn, h0, h1, gs, gs + 150, z0, z0 + ta));          // leg on the slab
+            // anchor bolt M12 into the slab, with a washer and nut on the leg
+            const gp_Pnt ab = at.Translated(gp_Vec(dd) * (h0 + 50) + gp_Vec(nn) * (gs + 100) + gp_Vec(Z) * (z0 - 90));
+            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab, Z), 6, 90 + ta + 14).Shape());
+            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab.Translated(gp_Vec(Z) * (90 + ta)), Z), 12, 9).Shape());
           }
+          gp_Pnt bc = at.Translated(gp_Vec(dd) * (-wM / 2 - 25) + gp_Vec(nn) * ((dM * 0.35 + dM) / 2) + gp_Vec(Z) * (z0 + 75));
+          brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc, dd), 6, wM + 50).Shape());
         }
       if (brackets && unit) {
-        QVector<double> hang = levels.mid(1);
+        QVector<double> hang = c.levels.mid(1);
         hang.push_back(H);
+        const double hw = (wM - ug) / 2;
         for (double zl : hang) {
-          // anchor on the slab edge (steel)
-          brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 10, gs + 160, zl, zl + 10));
-          brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 20, gs + 32, zl, zl + 70));
-          // two anchor bolts M12 through the plate into the slab
+          // anchor on the slab edge (steel) at the bracket level, two anchor bolts M12 into the slab
+          const double za = zl + bk;
+          brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 10, gs + 160, za, za + 10));
+          brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 20, gs + 32, za, za + 70));
           for (double sx : {-50.0, 50.0}) {
-            const gp_Pnt ab = at.Translated(gp_Vec(dd) * sx + gp_Vec(nn) * (gs + 115) + gp_Vec(Z) * (zl - 90));
+            const gp_Pnt ab = at.Translated(gp_Vec(dd) * sx + gp_Vec(nn) * (gs + 115) + gp_Vec(Z) * (za - 90));
             brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab, Z), 6, 90 + 10 + 14).Shape());
             brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab.Translated(gp_Vec(Z) * 100), Z), 12, 9).Shape());
           }
-          // hooks on each half mullion, hooked over the anchor (aluminium, part of the units)
-          double hw = (wM - ug) / 2;
+          // hooks on each half mullion of the unit above, hooked over the anchor at the hook level
+          const double zh = zl + hk;
           for (int sd : {-1, 1}) {
-            if ((sd < 0 && k == 0) || (sd > 0 && k == nb && i + 2 >= f.pts.size())) continue;
-            double c = sd * (ug / 2 + hw / 2);
-            frame.push_back(boxAt(at, dd, nn, c - 30, c + 30, dM, dM + 10, zl - ug / 2 - 150, zl + 85));
-            frame.push_back(boxAt(at, dd, nn, c - 30, c + 30, dM, gs + 50, zl + 73, zl + 85));
-            frame.push_back(boxAt(at, dd, nn, c - 30, c + 30, gs + 38, gs + 50, zl + 40, zl + 85));
+            if ((sd < 0 && k == 0) || (sd > 0 && k == nb && !(S.c1 && c.corner == 0))) continue;
+            const double cc = sd * (ug / 2 + hw / 2);
+            frame.push_back(boxAt(at, dd, nn, cc - 30, cc + 30, dM, dM + 10, std::min(zh - 150, zl - ug / 2 - 150), zh));
+            frame.push_back(boxAt(at, dd, nn, cc - 30, cc + 30, dM, gs + 50, zh - 12, zh));
+            frame.push_back(boxAt(at, dd, nn, cc - 30, cc + 30, gs + 38, gs + 50, zh - 45, zh));
           }
         }
       }
     }
-    // ---- transoms and glass, bay by bay
+    // ---- horizontal members and glass, bay by bay (and unit by unit)
     for (int k = 0; k < nb; ++k) {
-      double s0 = pos[k], s1 = pos[k + 1];
-      QVector<QPair<double, double>> bands;  // glass bands between transom centres
-      auto transom = [&](double zc) {
+      const double s0 = S.pos[k], s1 = S.pos[k + 1];
+      const double m0 = s0 + wM / 2, m1 = s1 - wM / 2;  // clear span between the mullions
+      if (m1 - m0 < 1) continue;
+      // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
+      auto member = [&](const CwCut& cut) {
+        const double slope = (cut.zR - cut.zL) / (s1 - s0);
+        const double za = cut.zL + slope * (m0 - s0), zb = cut.zL + slope * (m1 - s0);
+        if (cut.kind == 2 || cut.kind == 3) {  // unit sill / gutter (stack joint)
+          const double z0 = cut.zL - cut.half, z1 = cut.zL + cut.half;
+          frame.push_back(boxAt(A, dd, nn, m0, m1, 0, dM * 0.8, z0, z1));
+          if (cut.kind == 2) {
+            frame.push_back(boxAt(A, dd, nn, m0, m1, dM * 0.33, dM * 0.33 + 5, z0 - 15, z0));  // leg down into the gutter below
+          } else {
+            for (double y : {dM * 0.15, dM * 0.55}) frame.push_back(boxAt(A, dd, nn, m0, m1, y, y + 4, z1, z1 + 15));  // gutter lips
+          }
+          return;
+        }
+        const gp_Pnt p0 = A.Translated(gp_Vec(dd) * m0 + gp_Vec(Z) * za), p1 = A.Translated(gp_Vec(dd) * m1 + gp_Vec(Z) * zb);
+        const gp_Vec run(p0, p1);
+        if (run.Magnitude() < 1) return;
+        const gp_Dir ax(run);
+        gp_Vec xv = gp_Vec(xT) - gp_Vec(ax) * gp_Vec(xT).Dot(gp_Vec(ax));
+        if (xv.Magnitude() < 1e-9) return;
         Plane3 pl;
-        pl.o = A.Translated(gp_Vec(dd) * (s0 + wM / 2) + gp_Vec(Z) * zc);
-        pl.n = dd;
-        pl.x = xT;
+        pl.o = p0;
+        pl.n = ax;
+        pl.x = gp_Dir(xv);
         TopoDS_Shape face = sectionFace(secT, pl);
-        if (!face.IsNull() && s1 - s0 - wM > 1) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(dd) * (s1 - s0 - wM)).Shape());
+        if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, run).Shape());
       };
-      QVector<double> zs;
-      if (!unit) {
-        zs.push_back(wT / 2);
-        zs += trs;
-        zs.push_back(H - wT / 2);
-      } else {
-        for (int bnd = 0; bnd < levels.size(); ++bnd) {
-          double zb = levels[bnd], zt = bnd + 1 < levels.size() ? levels[bnd + 1] : H;
-          QVector<double> u{zb + ug / 2 + wT / 2};
-          for (double z : trs)
-            if (z > zb + wT && z < zt - wT) u.push_back(z);
-          u.push_back(zt - ug / 2 - wT / 2);
-          for (double z : u) transom(z);
-          for (int j = 0; j + 1 < u.size(); ++j) bands.push_back({u[j], u[j + 1]});
+      for (int bnd = 0; bnd < c.bands(); ++bnd) {
+        const QVector<CwCut> cuts = c.cuts(i, k, unit ? bnd : -1);
+        for (const CwCut& cut : cuts) member(cut);
+        if (!glass) continue;
+        double g0 = unit ? s0 + ug / 2 + 6 : s0 + 10, g1 = unit ? s1 - ug / 2 - 6 : s1 - 10;
+        if (k == 0 && i == 0) g0 = s0 - (unit ? 0 : wM / 2 - 10);
+        if (k == nb - 1 && i + 1 == c.sides.size()) g1 = s1 + (unit ? 0 : wM / 2 - 10);
+        // at a corner: glass to glass (two mullions), up to the post, or as before (one mullion)
+        if (k == 0 && S.c0 && c.corner == 1) g0 = S.convex0 ? -gOut * S.k0 : 15 * S.k0;
+        if (k == nb - 1 && S.c1 && c.corner == 1) g1 = S.convex1 ? S.L + 15 * S.k1 - 2 : S.L - gOut * S.k1;
+        if (k == 0 && S.c0 && c.corner == 2) g0 = s0 + 5;
+        if (k == nb - 1 && S.c1 && c.corner == 2) g1 = s1 - 5;
+        auto zAt = [&](const CwCut& cut, double s) { return cut.zL + (cut.zR - cut.zL) * (s - s0) / (s1 - s0); };
+        for (int j = 0; j + 1 < cuts.size(); ++j) {
+          const CwCut &lo = cuts[j], &hi = cuts[j + 1];
+          // the glass reaches to 10 mm past the members' centre lines (held at the front)
+          const double bl = zAt(lo, g0) + 10, br = zAt(lo, g1) + 10;
+          const double tl = zAt(hi, g0) - 10, tr = zAt(hi, g1) - 10;
+          if (tl - bl < 20 || tr - br < 20) continue;
+          panes.push_back(quad(A, dd, nn, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, -gOut, -15));
         }
       }
-      if (!unit) {
-        for (double z : zs) transom(z);
-        for (int j = 0; j + 1 < zs.size(); ++j) bands.push_back({zs[j], zs[j + 1]});
-      }
-      if (glass)
-        for (const auto& bd : bands) {
-          double g0 = unit ? s0 + ug / 2 + 6 : s0 + 10, g1 = unit ? s1 - ug / 2 - 6 : s1 - 10;
-          if (k == 0 && i == 0) g0 = s0 - (unit ? 0 : wM / 2 - 10);
-          if (k == nb - 1 && i + 2 == f.pts.size()) g1 = s1 + (unit ? 0 : wM / 2 - 10);
-          panes.push_back(boxAt(A, dd, nn, g0, g1, -(15 + gt), -15, bd.first + 10, bd.second - 10));
-        }
     }
   }
   out.a = compound(frame);

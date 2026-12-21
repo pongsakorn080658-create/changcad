@@ -55,6 +55,44 @@ TopoDS_Shape lineCutTool(const Feature& f, const TopoDS_Shape& target);
 QVector<Feature> cutPlan(const Model& m, const Feature& base, int clicked, QVector<int> cand, double gap, QString* err = nullptr);
 bool writeFlatDxf(const QString& path, const QVector<QPair<QString, Flat>>& flats, bool acp, QString* err);
 
+// ---- curtain wall layout (shared by the 3D wall, the cut list, the glass list and the wind check)
+struct CwCut {
+  double zL = 0, zR = 0;  // centre height at the bay's left and right line (different = sloped)
+  double half = 0;        // half the member's height
+  int kind = 0;           // 0 transom, 1 drawn / sloped transom, 2 unit sill, 3 unit gutter (stack joint)
+};
+struct CwSide {
+  gp_Pnt A;
+  gp_Dir d{1, 0, 0}, n{0, 1, 0};  // along the side, towards the building
+  double L = 0, s = 0;             // length, where it starts along the whole wall
+  QVector<double> pos;             // bay lines along the side
+  QVector<bool> mull;              // a mullion of this side stands on the line
+  bool c0 = false, c1 = false;     // a corner at the start / the end
+  bool convex0 = true, convex1 = true;
+  double k0 = 0, k1 = 0;           // tan(half the turn) at those corners
+};
+struct CwLayout {
+  bool unit = false;
+  double H = 0, wM = 65, dM = 150, wT = 65, gt = 10, ug = 12, sillH = 70, gutH = 90;
+  QVector<double> levels, trs;
+  QVector<CwSide> sides;
+  QVector<QVector<double>> lines;  // drawn transoms: s0, z0, s1, z1 along the whole wall
+  int corner = 0;                  // 0 one mullion, 1 two mullions, 2 corner post
+  double cs = 100;
+  int mullions() const;            // mullion lines (unitized: each is two halves)
+  int posts() const;
+  // the horizontal members of one bay (and one unit band for unitized walls), bottom to top
+  QVector<CwCut> cuts(int side, int bay, int band = -1) const;
+  int bands() const { return unit ? levels.size() : 1; }
+};
+CwLayout curtainLayout(const Feature& f, const Model& m);
+QStringList cornerKinds();
+// a drawn transom line added / removed (s along the whole wall, z up); returns false when nothing matched
+bool addTransomLine(Feature& f, double s0, double z0, double s1, double z1);
+bool removeTransomNear(Feature& f, const Model& m, double s, double z, double tol);
+// where a point of the wall lies: side, s along the whole wall, height
+bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z);
+
 // ---- generated parts of a step (no dependence on earlier steps)
 struct Parts {
   TopoDS_Shape a, b, c, env;
