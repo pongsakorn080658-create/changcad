@@ -92,6 +92,9 @@ Viewer::Viewer(QWidget* parent) : QWidget(parent) {
   setFocusPolicy(Qt::StrongFocus);
   setMinimumSize(320, 240);
   SetLockOrbitZUp(true);
+  // orbit around the part (or ground point) under the mouse, not the middle of the whole model
+  SetRotationMode(AIS_RotationMode_PickLast);
+  SetShowRotateCenter(true);
   SetAllowHighlight(false);
   SetAllowDragging(false);
   ChangeMouseSelectionSchemes().Clear();
