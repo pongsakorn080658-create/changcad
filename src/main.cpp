@@ -1058,16 +1058,16 @@ static int selftest(const QString& outDir) {
       r.based = true;
       r.bx = 100, r.by = 50;
       r.ox = 1000, r.oy = 2000, r.z = 500;
-      auto near = [](const gp_Pnt& a, const gp_Pnt& b) { return a.Distance(b) < 1e-6; };
-      check(near(pm.planToWorld(r, {100, 50}), gp_Pnt(1000, 2000, 500)) && near(pm.planToWorld(r, {1100, 50}), gp_Pnt(2000, 2000, 500)) &&
-                near(pm.planToWorld(r, {100, 1050}), gp_Pnt(1000, 2000, 1500)),
+      auto same = [](const gp_Pnt& a, const gp_Pnt& b) { return a.Distance(b) < 1e-6; };
+      check(same(pm.planToWorld(r, {100, 50}), gp_Pnt(1000, 2000, 500)) && same(pm.planToWorld(r, {1100, 50}), gp_Pnt(2000, 2000, 500)) &&
+                same(pm.planToWorld(r, {100, 1050}), gp_Pnt(1000, 2000, 1500)),
             "section standing along X: drawing x -> X, drawing y -> up");
       r.ang = 90;
-      check(near(pm.planToWorld(r, {1100, 50}), gp_Pnt(1000, 3000, 500)), "section standing along Y");
+      check(same(pm.planToWorld(r, {1100, 50}), gp_Pnt(1000, 3000, 500)), "section standing along Y");
       const QPointF back = pm.worldToPlan(r, gp_Pnt(1000, 3000, 900));
       check(std::abs(back.x() - 1100) < 1e-6 && std::abs(back.y() - 450) < 1e-6, "back from the model onto the drawing");
       r.kind = 0;
-      check(near(pm.planToWorld(r, {100, 1050}), gp_Pnt(0, 2000, 500)), "plan turned 90 degrees");
+      check(same(pm.planToWorld(r, {100, 1050}), gp_Pnt(0, 2000, 500)), "plan turned 90 degrees");
       pm.plans.push_back(r);
       auto blob = std::make_shared<PlanBlob>();
       blob->dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1000\n21\n0\n0\nENDSEC\n0\nEOF\n";

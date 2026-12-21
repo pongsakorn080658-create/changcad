@@ -899,16 +899,16 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
         for (int id : is.value()) segIds.insert(id);
     }
   // crossings of nearby lines (grid lines meet at the columns)
-  QVector<int> near;
+  QVector<int> nearIds;
   for (int id : segIds) {
     QPointF n = nearestOnSeg(ix.segs[id], q);
-    if (QLineF(n, q).length() <= r) near.push_back(id);
+    if (QLineF(n, q).length() <= r) nearIds.push_back(id);
   }
-  if (near.size() > 80) near.resize(80);
-  for (int a = 0; a < near.size(); ++a)
-    for (int b = a + 1; b < near.size(); ++b) {
-      const Seg& s1 = ix.segs[near[a]];
-      const Seg& s2 = ix.segs[near[b]];
+  if (nearIds.size() > 80) nearIds.resize(80);
+  for (int a = 0; a < nearIds.size(); ++a)
+    for (int b = a + 1; b < nearIds.size(); ++b) {
+      const Seg& s1 = ix.segs[nearIds[a]];
+      const Seg& s2 = ix.segs[nearIds[b]];
       if (s1.t != 'L' || s2.t != 'L') continue;
       QLineF l1(s1.a[0], s1.a[1], s1.a[2], s1.a[3]), l2(s2.a[0], s2.a[1], s2.a[2], s2.a[3]);
       QPointF x;
@@ -925,7 +925,7 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
     }
   if (best.k != PlanSnap::None) return best;
   // on a line
-  for (int id : near) {
+  for (int id : nearIds) {
     QPointF n = nearestOnSeg(ix.segs[id], q);
     double d = QLineF(n, q).length();
     if (d < bestD) {
