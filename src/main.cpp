@@ -184,6 +184,13 @@ static int selftest(const QString& outDir) {
   m.rebuild();
   check(ex.picks.size() == 1, "solid region of rectangle-with-hole sketch");
   check(m.shape.contains(ex.body), "extrude creates a body");
+  {
+    // deleting the part takes its drawing along (nothing is left showing)
+    Model dm = m;
+    dm.deleteBody(ex.body);
+    dm.rebuild();
+    check(dm.feats.isEmpty() && dm.bodies.isEmpty(), QString("delete a part with its sketch: %1 steps left").arg(dm.feats.size()));
+  }
   GProp_GProps g;
   BRepGProp::VolumeProperties(m.shape[ex.body], g);
   double expect = (80.0 * 60 - (4 - M_PI) * 25 - M_PI * 100) * 20;

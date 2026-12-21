@@ -273,8 +273,15 @@ void MainWindow::deleteBodies(QVector<int> ids, const QString& what) {
 }
 
 void MainWindow::deleteSelection() {
-  if (selMany.size() > 1) deleteBodies(selMany);
-  else if (selFeature) deleteFeature(selFeature);
+  if (selMany.size() > 1) {
+    deleteBodies(selMany);
+    return;
+  }
+  const Feature* f = selFeature ? model.feat(selFeature) : nullptr;
+  // without the step bar a step is never picked on purpose (it is just the last thing made):
+  // Delete takes away the whole part with every step of it, so nothing is left showing
+  if (f && !showSteps && f->type != FT::Sketch && f->body && model.body(f->body)) deleteBody(f->body);
+  else if (f) deleteFeature(selFeature);
   else if (selBody) deleteBody(selBody);
   else toast("คลิกเลือกชิ้นงานก่อน แล้วกด Delete");
 }

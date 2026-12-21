@@ -543,11 +543,30 @@ void Model::deleteBody(int id) {
     if (f.body2 == id) f.body2 = 0;  // e.g. delete the glass of a curtain wall: the frame stays
     if (f.body3 == id) f.body3 = 0;
   }
+  QSet<int> sketchesUsed;  // sketches the removed steps were made from
   for (int i = feats.size() - 1; i >= 0; --i) {
     const Feature& f = feats[i];
     bool mine = f.body == id && f.type != FT::Sketch;
     if (f.type == FT::Weld && f.src == 0) mine = true;
-    if (mine) feats.remove(i);
+    // a joint (cleats, screws) of this part with another one goes too
+    if (f.type == FT::Corner && (int(f.p("a")) == id || int(f.p("b")) == id)) mine = true;
+    if (mine) {
+      if ((f.type == FT::Extrude || f.type == FT::Revolve) && !f.fromFace && f.sketch) sketchesUsed.insert(f.sketch);
+      feats.remove(i);
+    }
+  }
+  // the drawing the part was pulled up from goes with it (unless another step still uses it),
+  // and so do drawings made on the part's faces
+  for (int i = feats.size() - 1; i >= 0; --i) {
+    const Feature& f = feats[i];
+    if (f.type != FT::Sketch) continue;
+    bool drop = f.host == id;
+    if (!drop && sketchesUsed.contains(f.id)) {
+      drop = true;
+      for (const Feature& g : feats)
+        if ((g.type == FT::Extrude || g.type == FT::Revolve) && !g.fromFace && g.sketch == f.id) drop = false;
+    }
+    if (drop) feats.remove(i);
   }
   for (int i = joints.size() - 1; i >= 0; --i)
     if (joints[i].body == id || joints[i].base == id) joints.remove(i);
