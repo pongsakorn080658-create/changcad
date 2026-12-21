@@ -952,13 +952,20 @@ void MainWindow::rebuildWorkspaceGroup() {
   const Ws& w = wsById(model.ws);
   for (const WsTool& t : w.tools) {
     QToolButton* b = toolButton(t.icon, QString::fromUtf8(t.label), t.tool, t.tool == Tool::Wall ? "W" : t.tool == Tool::Hole ? "H" : QString());
-    if (!t.ready || t.tool == Tool::Select) b->setToolTip(QString::fromUtf8(t.tip));
     if (!t.ready) {
-      // tools still to come are listed in the panel's menu only, not shown as dead buttons
-      b->setEnabled(false);
+      QString kind = QString::fromUtf8(t.icon);
+      QString tip = QString::fromUtf8(t.tip);
+      tip.replace(" · มาในรอบถัดไป", "").replace(" · มาในช่วงที่ 4", "").replace(" · มาพร้อมหน้าประกอบ", "");
+      b->setToolTip(QString("<table width=300><tr><td><b>%1</b><br>%2 · คลิกเพื่อวางทันทีแล้วปรับขนาดที่แผงขวา</td></tr></table>")
+                        .arg(QString::fromUtf8(t.label), tip));
       b->setCheckable(false);
-      b->setVisible(false);
+      b->disconnect(SIGNAL(clicked()));
+      connect(b, &QToolButton::clicked, this, [this, kind] {
+        if (kind == "safe") checkToySafety();
+        else quickPart(kind);
+      });
     } else {
+      if (t.tool == Tool::Select) b->setToolTip(QString::fromUtf8(t.tip));
       toolGroup->addButton(b);
     }
     wsTools->addWidget(b);
@@ -1126,6 +1133,38 @@ QWidget* MainWindow::buildCenter() {
   proj->addItems({"มุมมองขนาน", "มุมมองสมจริง"});
   connect(proj, &QComboBox::currentIndexChanged, this, [this](int i) { view->setProjection(i == 1); });
   bl->addWidget(proj);
+
+  QToolButton* btn2d = new QToolButton;
+  btn2d->setObjectName("ws");
+  btn2d->setText("โหมด 2D");
+  btn2d->setCheckable(true);
+  btn2d->setCursor(Qt::PointingHandCursor);
+  btn2d->setToolTip("สลับเข้าโหมดทำงาน 2D (มุมมองบนขนาน ล็อคการหมุน เลื่อนจอแบบ AutoCAD)");
+  connect(btn2d, &QToolButton::toggled, this, [this, proj](bool on) {
+    view->set2DMode(on);
+    if (on) proj->setCurrentIndex(0);
+    toast(on ? "เข้าสู่โหมดทำงาน 2D แล้ว · วาดเส้น/สี่เหลี่ยม/วงกลม และกดล้อลากเพื่อเลื่อนจอได้ทันที" : "กลับสู่โหมด 3D แล้ว");
+  });
+  bl->addWidget(btn2d);
+
+  QComboBox* secBox = new QComboBox;
+  secBox->addItems({"ปิดตัด Section", "ตัดนอน (แกน Z)", "ตัดตั้ง (แกน X)", "ตัดตั้ง (แกน Y)"});
+  secBox->setToolTip("ตัดผ่าดูภายในชิ้นงาน (Section Cut) ทั้งแนวตั้งและแนวนอน");
+  QSlider* secSlider = new QSlider(Qt::Horizontal);
+  secSlider->setRange(0, 100);
+  secSlider->setValue(50);
+  secSlider->setFixedWidth(100);
+  secSlider->setVisible(false);
+  secSlider->setToolTip("เลื่อนตำแหน่งระนาบตัด Section");
+  connect(secBox, &QComboBox::currentIndexChanged, this, [this, secSlider](int idx) {
+    secSlider->setVisible(idx > 0);
+    view->setSectionCut(idx, secSlider->value() / 100.0);
+  });
+  connect(secSlider, &QSlider::valueChanged, this, [this, secBox](int val) {
+    view->setSectionCut(secBox->currentIndex(), val / 100.0);
+  });
+  bl->addWidget(secBox);
+  bl->addWidget(secSlider);
   bl->addStretch(1);
   QLabel* nav = new QLabel("Shift + กดล้อลาก = หมุน · กดล้อลาก = เลื่อน · หมุนล้อ = ซูม · คลิกขวา = เมนู");
   nav->setObjectName("muted");

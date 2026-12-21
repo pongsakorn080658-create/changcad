@@ -64,7 +64,10 @@ enum class FT {
   Cut,      // opening cut into a part from one of its faces: wall, aluminium, ACP (P depth; through: reach tf/tb)
   Stair,    // stairs: straight, L, U or spiral, with parapet or railing
   Opening,  // door / window set: hole in the wall (src) + frame, sashes, glass, door leaves
-  Clad      // composite (ACP) panels wrapped round a part (src), any shape: curved, sloped
+  Clad,     // composite (ACP) panels wrapped round a part (src), any shape: curved, sloped
+  Boolean,  // union / subtract / intersect two bodies
+  Pattern,  // linear / circular / helical pattern of a body
+  Part      // parametric quick parts (shaft, bolt, bearing, spring, handle, lid, loft, divider, wheel, joint, snap, pip, text)
 };
 enum Mode { M_AUTO = 0, M_ADD = 1, M_CUT = 2, M_NEW = 3 };
 
