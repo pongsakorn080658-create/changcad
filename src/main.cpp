@@ -952,6 +952,33 @@ static int selftest(const QString& outDir) {
     QString rep;
     QVector<Feature> auto4 = Alu::autoCorners(r, "miter", true, &rep);
     check(auto4.size() == 6, QString("corners found automatically: %1 (%2)").arg(auto4.size()).arg(rep));
+    {
+      // a wall drawn along its face: the wall lies left of the line, the face is on the line
+      auto wallBox = [&](double just) {
+        Model wm2;
+        Feature w;
+        w.type = FT::Wall;
+        w.pts = {{0, 0}, {1000, 0}, {1000, 1000}};
+        w.th = 200;
+        w.h = 1000;
+        if (just != 0) w.P["just"] = just;
+        w.body = wm2.addBody("wall", "plaster");
+        w.id = wm2.newId();
+        wm2.feats.push_back(w);
+        wm2.rebuild();
+        Bnd_Box bb;
+        if (!wm2.shape[w.body].IsNull()) BRepBndLib::Add(wm2.shape[w.body], bb);
+        return bb;
+      };
+      Bnd_Box c = wallBox(0), l = wallBox(1), r = wallBox(-1);
+      double x0, y0, z0, x1, y1, z1;
+      c.Get(x0, y0, z0, x1, y1, z1);
+      check(std::abs(x1 - 1100) < 1 && std::abs(y0 + 100) < 1, QString("centre-line wall %1 %2").arg(x1).arg(y0));
+      l.Get(x0, y0, z0, x1, y1, z1);
+      check(std::abs(x1 - 1000) < 1 && std::abs(y0) < 1 && std::abs(y1 - 1100) < 1, QString("wall left of its face line %1 %2 %3").arg(x1).arg(y0).arg(y1));
+      r.Get(x0, y0, z0, x1, y1, z1);
+      check(std::abs(x1 - 1200) < 1 && std::abs(y0 + 200) < 1, QString("wall right of its face line %1 %2").arg(x1).arg(y0));
+    }
     // a window frame divided into bays
     Feature op;
     op.type = FT::Opening;

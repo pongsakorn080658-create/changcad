@@ -2185,7 +2185,7 @@ void MainWindow::fillProps() {
     form->addRow(label, cb);
   };
 
-  const bool toolPanel = view->isBuildTool() || view->tool() == Tool::Measure || view->tool() == Tool::Cut;
+  const bool toolPanel = view->isBuildTool() || view->tool() == Tool::Measure || view->tool() == Tool::Cut || view->tool() == Tool::Wall;
   if (toolPanel) fillToolSettings();
   // the value fields of one step (used when a step is picked, and right away when a part is clicked)
   auto fields = [&](const Feature* f) {
@@ -2300,10 +2300,14 @@ void MainWindow::fillProps() {
           num("ปุ่มแนว X", f->nx, 1, 16, 0, QString(), [](Feature& g, double v) { g.nx = int(v); });
           num("ปุ่มแนว Y", f->ny, 1, 16, 0, QString(), [](Feature& g, double v) { g.ny = int(v); });
           break;
-        case FT::Wall:
+        case FT::Wall: {
           num("ความหนา", f->th, 1, 1e4, 0, mm, [](Feature& g, double v) { g.th = v; });
           num("ความสูง", f->h, 1, 1e5, 0, mm, [](Feature& g, double v) { g.h = v; });
+          const double j = f->p("just", 0);
+          choice("แนวที่วาด", {"เซนเตอร์ (กึ่งกลางผนัง)", "ริม · ผนังอยู่ซ้ายของแนว", "ริม · ผนังอยู่ขวาของแนว"}, j > 0.5 ? 1 : j < -0.5 ? 2 : 0,
+                 [](Feature& g, int v) { g.P["just"] = v == 1 ? 1 : v == 2 ? -1 : 0; });
           break;
+        }
         case FT::Import:
           break;
         default:

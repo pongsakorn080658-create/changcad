@@ -234,6 +234,8 @@ public:
 
   // geometry helpers
   static TopoDS_Shape sketchShape(const Feature& f);
+  // a path moved sideways by off (+ = to the left of the direction of travel), corners kept sharp
+  static QVector<QPointF> offsetPath(const QVector<QPointF>& pts, double off);
   static QVector<TopoDS_Face> sketchRegions(const Feature& f);
   static TopoDS_Face resolveFace(const TopoDS_Shape& s, const FaceRef& r);
   static TopoDS_Edge resolveEdge(const TopoDS_Shape& s, const EdgeRef& r);

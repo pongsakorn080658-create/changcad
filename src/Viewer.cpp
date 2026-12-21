@@ -1437,7 +1437,23 @@ void Viewer::sketchMove(const QPoint& pos) {
         BRepBuilderAPI_MakePolygon mp;
         for (const QPointF& k : path) mp.Add(dPlane.at(k.x(), k.y()));
         mp.Add(dPlane.at(q.x(), q.y()));
-        if (mp.IsDone()) showPreview(mp.Wire(), false, rgb(BLUE));
+        if (cur == Tool::Wall && mp.IsDone()) {
+          // the two faces of the wall around the drawn line (centre or one face)
+          QVector<QPointF> pts = path;
+          pts << q;
+          const double t = std::max(1.0, vWallTh), o = tp.value("wall.just") * t / 2;
+          QVector<QPointF> l = Model::offsetPath(pts, o + t / 2), r = Model::offsetPath(pts, o - t / 2);
+          BRepBuilderAPI_MakePolygon ol;
+          for (const QPointF& k : l) ol.Add(dPlane.at(k.x(), k.y()));
+          for (int i = r.size() - 1; i >= 0; --i) ol.Add(dPlane.at(r[i].x(), r[i].y()));
+          ol.Close();
+          BRep_Builder bb;
+          TopoDS_Compound cc;
+          bb.MakeCompound(cc);
+          bb.Add(cc, mp.Wire());
+          if (ol.IsDone()) bb.Add(cc, ol.Wire());
+          showPreview(cc, false, rgb(BLUE));
+        } else if (mp.IsDone()) showPreview(mp.Wire(), false, rgb(BLUE));
         setStatus(QString("ยาว %1 มม.").arg(fmt(QLineF(path.last(), q).length())));
       }
     }
@@ -1548,6 +1564,7 @@ void Viewer::finishPath(bool closed) {
       f.pts = path;
       f.th = vWallTh;
       f.h = vWallH;
+      if (tp.value("wall.just") != 0) f.P["just"] = tp.value("wall.just");
       emit commit(f);
     }
   } else if (closed && path.size() >= 3) {

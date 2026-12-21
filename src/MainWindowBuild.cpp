@@ -910,7 +910,7 @@ void MainWindow::fillToolSettings() {
                                              {Tool::Glass, "กระจก"}, {Tool::Panel, "แผ่นคอมโพสิต (ACP)"}, {Tool::Sheet, "แผ่นชีทอลูมิเนียม"},
                                              {Tool::Stair, "บันได"}, {Tool::Spiral, "บันไดวน"}, {Tool::DoorWin, "ชุดประตูหน้าต่าง"},
                                              {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"},
-                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}};
+                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}};
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
@@ -1148,6 +1148,32 @@ void MainWindow::fillToolSettings() {
       tcheck("รูอยู่กึ่งกลางหน้า", "drill.mid");
       tnum("ลึก (0 = ทะลุทั้งชิ้น)", "drill.depth", 0, 500, 1, mm);
       break;
+    case Tool::Wall: {
+      auto wnum = [&](const QString& label, double* v, double lo, double hi) {
+        QDoubleSpinBox* sb = new QDoubleSpinBox;
+        sb->setRange(lo, hi);
+        sb->setDecimals(0);
+        sb->setValue(*v);
+        sb->setSuffix(mm);
+        sb->setKeyboardTracking(false);
+        connect(sb, &QDoubleSpinBox::valueChanged, this, [v, changed](double x) {
+          *v = x;
+          changed();
+        });
+        form->addRow(label, sb);
+      };
+      wnum("ความหนา", &view->vWallTh, 1, 1e4);
+      wnum("ความสูง", &view->vWallH, 1, 1e5);
+      tchoice("แนวที่คลิก", "wall.just", {"เซนเตอร์ (กึ่งกลางผนัง)", "ริม · ผนังอยู่ซ้ายของแนว", "ริม · ผนังอยู่ขวาของแนว"}, {0, 1, -1});
+      QLabel* i = new QLabel("คลิกจุดต่อกันเป็นแนวผนัง กด Enter หรือดับเบิลคลิกเพื่อจบ · เส้นฟ้าบอกผิวผนังทั้งสองด้านก่อนวาง · "
+                             "เลือก <b>ริม</b> เมื่อคลิกตามผิวผนังในแปลน (ผิวที่คลิกจะตรงเส้นพอดี ไม่ว่าผนังหนาเท่าไร)");
+      i->setWordWrap(true);
+      i->setObjectName("muted");
+      propsLay->addLayout(form);
+      form = nullptr;
+      propsLay->addWidget(i);
+      break;
+    }
     case Tool::Column:
       tsec("หน้าตัด", "col.sec", "concrete");
       tnum("ความสูง", "col.h", 10, 1e6, 0, mm);

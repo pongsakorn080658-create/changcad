@@ -819,8 +819,10 @@ TopoDS_Shape Model::tool(Feature& f) {
       if (f.pts.size() < 2) { f.err = "ผนังต้องมีอย่างน้อย 2 จุด"; return TopoDS_Shape(); }
       TopoDS_Shape out;
       double t = std::max(1.0, f.th);
-      for (int i = 0; i + 1 < f.pts.size(); ++i) {
-        QPointF a = f.pts[i], b = f.pts[i + 1];
+      // the drawn line is the middle of the wall, or one face of it (just = +1: the wall lies left of the line)
+      const QVector<QPointF> mid = offsetPath(f.pts, f.p("just", 0) * t / 2);
+      for (int i = 0; i + 1 < mid.size(); ++i) {
+        QPointF a = mid[i], b = mid[i + 1];
         QPointF d = b - a;
         double len = std::hypot(d.x(), d.y());
         if (len < 1e-6) continue;
@@ -838,6 +840,28 @@ TopoDS_Shape Model::tool(Feature& f) {
     default:
       return TopoDS_Shape();
   }
+}
+
+QVector<QPointF> Model::offsetPath(const QVector<QPointF>& pts, double off) {
+  if (std::abs(off) < 1e-9 || pts.size() < 2) return pts;
+  auto nrmOf = [&](int i) {
+    QPointF d = pts[i + 1] - pts[i];
+    const double l = std::hypot(d.x(), d.y());
+    return l < 1e-9 ? QPointF() : QPointF(-d.y() / l, d.x() / l);
+  };
+  QVector<QPointF> out;
+  const int n = pts.size();
+  for (int i = 0; i < n; ++i) {
+    QPointF n0 = i > 0 ? nrmOf(i - 1) : nrmOf(0), n1 = i + 1 < n ? nrmOf(i) : nrmOf(n - 2);
+    if (n0.isNull()) n0 = n1;
+    if (n1.isNull()) n1 = n0;
+    QPointF m = n0 + n1;
+    const double c = QPointF::dotProduct(m, n1);
+    // the corner moves along the bisector so that both sides stay off away (capped for very sharp corners)
+    if (std::abs(c) < 1e-6 || QPointF::dotProduct(n0, n1) < -0.95) out << pts[i] + n1 * off;
+    else out << pts[i] + m * (off / c);
+  }
+  return out;
 }
 
 void Model::combine(Feature& f, int mode, const TopoDS_Shape& t) {
