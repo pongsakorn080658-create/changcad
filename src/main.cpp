@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include "Materials.h"
 #include "IconArt.h"
+#include "Kits.h"
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QImage>
@@ -762,6 +763,102 @@ static int selftest(const QString& outDir) {
     b2.rebuild();
     check(b2.shape.contains(cp.body) && !b2.shape.contains(col.body), "delete original, copy stays");
   }
+  {
+    // kits: stairs (straight / L / U / spiral), a sliding window set in a wall, composite cladding round a parapet
+    Model k;
+    auto addK = [&](Feature f) {
+      f.id = k.newId();
+      k.feats.push_back(f);
+      return f.id;
+    };
+    auto kvol = [&](int body) {
+      GProp_GProps g;
+      if (body && k.shape.contains(body)) BRepGProp::VolumeProperties(k.shape[body], g);
+      return std::abs(g.Mass());
+    };
+    auto kbox = [&](int body, double& z0, double& z1) {
+      Bnd_Box bb;
+      if (body && k.shape.contains(body)) BRepBndLib::Add(k.shape[body], bb);
+      if (bb.IsVoid()) return false;
+      double x0, y0, x1, y1;
+      bb.Get(x0, y0, z0, x1, y1, z1);
+      return true;
+    };
+    QVector<int> stairs;
+    for (int kind = 0; kind < 4; ++kind) {
+      Feature st;
+      st.type = FT::Stair;
+      st.pl.o = gp_Pnt(kind * 5000, 10000, 0);
+      st.P["kind"] = kind;
+      st.P["H"] = 3000;
+      st.P["par"] = kind == 2 ? 2 : 1;
+      st.body = k.addBody("stair", "concrete");
+      st.body2 = k.addBody("guard", "plaster");
+      if (kind == 3) st.body3 = k.addBody("pole", "steel");
+      stairs.push_back(addK(st));
+    }
+    Feature w;
+    w.type = FT::Wall;
+    w.pts = {{0, 0}, {4000, 0}};
+    w.th = 200;
+    w.h = 2800;
+    w.body = k.addBody("wall", "plaster");
+    addK(w);
+    k.rebuild();
+    const double wall0 = kvol(w.body);
+    const char* names[] = {"straight", "L", "U", "spiral"};
+    for (int i = 0; i < 4; ++i) {
+      const Feature* st = k.feat(stairs[i]);
+      double z0 = 0, z1 = 0;
+      bool ok = st && kbox(st->body, z0, z1);
+      check(ok && st->err.isEmpty() && std::abs(z1 - 3000) < 1 && z0 > -200, QString("%1 stair steps reach +3000 (%2 .. %3) %4").arg(names[i]).arg(z0).arg(z1).arg(st ? st->err : ""));
+      double g0 = 0, g1 = 0;
+      check(st && kbox(st->body2, g0, g1) && g0 > -1e-3 && g1 > 3000 + 500, QString("%1 stair guard above the top step, not below the floor (%2 .. %3)").arg(names[i]).arg(g0).arg(g1));
+    }
+    const Feature* sp = k.feat(stairs[3]);
+    check(sp && kvol(sp->body3) > 0, "spiral stair centre pole");
+    Feature op;
+    op.type = FT::Opening;
+    op.src = w.body;
+    op.pl.o = gp_Pnt(2000, -100, 900);
+    op.pl.n = gp_Dir(0, -1, 0);
+    op.pl.x = gp_Dir(1, 0, 0);
+    op.P["kind"] = 3;
+    op.P["w"] = 1200;
+    op.P["h"] = 1100;
+    op.P["wt"] = Build::thicknessAt(k.shape[w.body], gp_Pnt(500, -100, 1500), gp_Dir(0, -1, 0));
+    check(std::abs(op.P["wt"] - 200) < 1e-3, QString("wall thickness under the click %1").arg(op.P["wt"]));
+    op.body = k.addBody("frame", "alu_white");
+    op.body2 = k.addBody("glass", "glass_clear");
+    op.body3 = k.addBody("leaf", "teak");
+    addK(op);
+    // cladding round the U stair's parapet (with the half-round end)
+    Feature cl;
+    cl.type = FT::Clad;
+    cl.src = k.feat(stairs[2])->body2;
+    cl.P["t"] = 4;
+    cl.P["pw"] = 1220;
+    cl.body = k.addBody("acp", "acp_silver");
+    addK(cl);
+    k.rebuild();
+    for (const Feature& f : k.feats) check(f.err.isEmpty(), QString("kit step %1 %2").arg(Model::featureTitle(f), f.err));
+    check(std::abs(wall0 - kvol(w.body) - 1200.0 * 1100 * 200) < 1, QString("window hole in the wall %1").arg(wall0 - kvol(w.body)));
+    check(kvol(op.body) > 1e5 && kvol(op.body2) > 1e5, QString("window frame %1 and glass %2").arg(kvol(op.body)).arg(kvol(op.body2)));
+    int panels = 0;
+    if (k.shape.contains(cl.body))
+      for (TopExp_Explorer ex(k.shape[cl.body], TopAbs_SOLID); ex.More(); ex.Next()) ++panels;
+    check(kvol(cl.body) > 1e5 && panels >= 2, QString("composite cladding round the parapet: %1 panels, %2 cm3").arg(panels).arg(kvol(cl.body) / 1000));
+    QVector<Build::CutRow> rows = Build::cutList(k);
+    check(rows.size() >= 3, QString("cut list rows %1").arg(rows.size()));
+    check(Build::barsNeeded({2500, 2500, 3000, 1000}, 6000, 5) == 2, "bars needed for the cut list");
+    QByteArray js = QJsonDocument(k.toJson()).toJson();
+    Model k2;
+    check(k2.fromJson(QJsonDocument::fromJson(js).object(), &err), "load kits model");
+    k2.rebuild();
+    GProp_GProps g1;
+    if (k2.shape.contains(w.body)) BRepGProp::VolumeProperties(k2.shape[w.body], g1);
+    check(std::abs(std::abs(g1.Mass()) - kvol(w.body)) < 1, "kits round trip");
+  }
   out << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   log << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   return fails ? 1 : 0;
@@ -916,7 +1013,7 @@ int main(int argc, char** argv) {
   int ti = args.indexOf("--tool");
   if (ti >= 0 && ti + 1 < args.size()) {
     int t = args[ti + 1].toInt();
-    QTimer::singleShot(400, &w, [&w, t] { w.viewer()->setTool(Tool(t)); });
+    QTimer::singleShot(400, &w, [&w, t] { w.chooseTool(Tool(t)); });
   }
   int ai = args.indexOf("--asm");
   if (ai >= 0) {

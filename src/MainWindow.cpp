@@ -259,13 +259,22 @@ const QVector<Ws>& workspaces() {
         {"weld", "เชื่อม", Tool::Weld, true, ""},
         {"slab", "พื้น", Tool::Slab, true, ""},
         {"drop", "ดรอปพื้น", Tool::Drop, true, ""},
-        {"wall", "ผนัง", Tool::Wall, true, ""}}},
+        {"wall", "ผนัง", Tool::Wall, true, ""},
+        {"stair", "บันได", Tool::Stair, true, ""},
+        {"spiral", "บันไดวน", Tool::Spiral, true, ""},
+        {"doorset", "ประตูหน้าต่าง", Tool::DoorWin, true, ""},
+        {"clad", "หุ้มคอมโพสิต", Tool::Clad, true, ""}}},
       {"alu", "อลูมิเนียม", "ws_alu", "alu_white", 10, 1500, 1,
        {{"profile", "โปรไฟล์", Tool::AluProfile, true, ""},
         {"curtain", "Curtain wall", Tool::Curtain, true, ""},
         {"glass", "กระจก", Tool::Glass, true, ""},
         {"acp", "คอมโพสิต", Tool::Panel, true, ""},
         {"sheet", "แผ่นชีท", Tool::Sheet, true, ""},
+        {"clad", "หุ้มคอมโพสิต", Tool::Clad, true, ""},
+        {"doorset", "ชุดประตูหน้าต่าง", Tool::DoorWin, true, ""},
+        {"notch", "บาก", Tool::Notch, true, ""},
+        {"drill", "เจาะรู", Tool::Drill, true, ""},
+        {"cutlist", "รายการตัด", Tool::CutList, true, ""},
         {"plate", "เพลท", Tool::Plate, true, ""}}},
       {"mech", "เครื่องกล", "gear", "alu_raw", 10, 200, 1,
        {{"gear", "เฟือง", Tool::Gear, true, "วางเฟืองฟันอินโวลูต แก้จำนวนฟันและโมดูลในแผงค่า"},
@@ -1632,6 +1641,10 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 
 // ---------------------------------------------------------------- viewer events
 void MainWindow::setTool(Tool t) {
+  if (t == Tool::CutList) {
+    QTimer::singleShot(0, this, [this] { showCutList(); });
+    t = Tool::Select;
+  }
   // assembly edits work on the parts at rest: stop the motion and gather exploded parts first
   if (asmStage && t != Tool::Select && t != Tool::Paint && (playT != 0 || explodeSlider->value() != 0)) resetMotion();
   for (QAbstractButton* b : toolGroup->buttons()) b->setChecked(Tool(b->property("tool").toInt()) == t && b->isEnabled());
@@ -1970,7 +1983,8 @@ void MainWindow::fillTimeline() {
                                         {FT::Gear, "gear"},       {FT::Brick, "brick"}, {FT::Wall, "wall"},
                                         {FT::Member, "sbeam"},    {FT::Plate, "plate"}, {FT::Weld, "weld"},
                                         {FT::Slab, "slab"},       {FT::Drop, "drop"},   {FT::Curtain, "curtain"},
-                                        {FT::Panel, "acp"},       {FT::Move, "move"},   {FT::Copy, "copy"}};
+                                        {FT::Panel, "acp"},       {FT::Move, "move"},   {FT::Copy, "copy"},
+                                        {FT::Stair, "stair"},     {FT::Opening, "doorset"}, {FT::Clad, "clad"}, {FT::Cut, "cutout"}};
   int i = 0;
   for (const Feature& f : model.feats) {
     ++i;
@@ -2023,19 +2037,21 @@ void MainWindow::fillProps() {
     fillAsmProps();
     return;
   }
-  while (QLayoutItem* it = propsLay->takeAt(0)) {
-    if (it->widget()) it->widget()->deleteLater();
-    else if (it->layout()) {
-      QLayout* sub = it->layout();
-      while (sub->count() > 0) {
-        QLayoutItem* c = sub->takeAt(0);
-        if (!c) break;
-        if (c->widget()) c->widget()->deleteLater();
-        delete c;
+  // hide at once: the old rows must not show through the new ones until Qt gets round to deleting them
+  std::function<void(QLayout*)> clearLay = [&](QLayout* lay) {
+    while (QLayoutItem* it = lay->takeAt(0)) {
+      if (QWidget* w = it->widget()) {
+        w->hide();
+        w->deleteLater();
+      } else if (QLayout* sub = it->layout()) {
+        clearLay(sub);
+        delete it;  // the item is the layout itself
+        continue;
       }
+      delete it;
     }
-    delete it;
-  }
+  };
+  clearLay(propsLay);
   auto title = [&](const QString& t, const QString& sub = QString()) {
     QLabel* l = new QLabel(t);
     l->setObjectName("h2");
@@ -2781,6 +2797,71 @@ void MainWindow::loadDemo(const QString& which) {
         pn.body = mk(QString("แผ่นคอมโพสิต %1").arg(k + 1), k == 1 ? "acp_champagne" : "acp_grey", "แผ่นคอมโพสิต");
         add(pn);
       }
+    }
+    filePath.clear();
+  }
+  if (which == "kits") {
+    // stairs, a spiral stair, composite cladding round a U stair's parapet, door and window sets in a wall
+    model.reset();
+    model.ws = "arch";
+    auto mk = [&](const QString& name, const QString& mat, const QString& layer) {
+      int id = model.addBody(name, mat);
+      model.body(id)->layer = layer;
+      return id;
+    };
+    Feature us;
+    us.type = FT::Stair;
+    us.P["kind"] = 2;
+    us.P["w"] = 1100;
+    us.P["gap"] = 200;
+    us.P["par"] = 2;
+    us.body = mk("บันได 1", "concrete", "บันได");
+    us.body2 = mk("ผนังราวบันได 1", "plaster", "บันได");
+    add(us);
+    Feature cl;
+    cl.type = FT::Clad;
+    cl.src = us.body2;
+    cl.P["t"] = 4;
+    cl.P["gap"] = 20;
+    cl.P["pw"] = 1220;
+    cl.body = mk("หุ้มคอมโพสิต 1", "acp_champagne", "แผ่นคอมโพสิต");
+    add(cl);
+    Feature sp;
+    sp.type = FT::Stair;
+    sp.pl.o = gp_Pnt(7000, 1200, 0);
+    sp.P["kind"] = 3;
+    sp.P["R"] = 900;
+    sp.P["sweep"] = 330;
+    sp.P["style"] = 1;
+    sp.P["par"] = 1;
+    sp.body = mk("บันไดวน 1", "steel_primer", "บันได");
+    sp.body2 = mk("ราวบันไดวน 1", "ss_hairline", "บันได");
+    sp.body3 = mk("เสากลางบันไดวน 1", "steel_primer", "บันได");
+    add(sp);
+    Feature w;
+    w.type = FT::Wall;
+    w.pts = {{-1000, -2500}, {9000, -2500}};
+    w.th = 200;
+    w.h = 2800;
+    w.body = mk("ผนัง 1", "plaster", "ผนัง");
+    add(w);
+    const double xs[] = {0, 2600, 5200, 7600}, ws[] = {900, 1800, 1200, 1000}, hs[] = {2100, 1200, 1200, 600}, sill[] = {0, 900, 900, 1500};
+    const int kinds[] = {0, 3, 4, 6};
+    for (int i = 0; i < 4; ++i) {
+      Feature op;
+      op.type = FT::Opening;
+      op.src = w.body;
+      op.pl.o = gp_Pnt(xs[i], -2600, sill[i]);
+      op.pl.n = gp_Dir(0, -1, 0);
+      op.pl.x = gp_Dir(1, 0, 0);
+      op.P["kind"] = kinds[i];
+      op.P["w"] = ws[i];
+      op.P["h"] = hs[i];
+      op.P["wt"] = 200;
+      op.body = mk(QString("วงกบ %1").arg(i + 1), "alu_black", "ประตูหน้าต่าง");
+      op.body2 = mk(QString("กระจก %1").arg(i + 1), "glass_tint", "กระจก");
+      if (kinds[i] <= 1) op.body3 = mk(QString("บานประตู %1").arg(i + 1), "teak", "ประตูหน้าต่าง");
+      add(op);
     }
     filePath.clear();
   }

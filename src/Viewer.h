@@ -31,7 +31,9 @@ enum class Tool {
   // architecture: small concrete column inside a brick wall
   TieCol,
   // every page: cut an opening or a hole into walls, aluminium, panels (ตัดเจาะ)
-  Cut
+  Cut,
+  // kits: stairs, spiral stairs, door / window sets, composite cladding, aluminium notch and drill, cut list
+  Stair, Spiral, DoorWin, Clad, Notch, Drill, CutList
 };
 
 class BodyPrs;
@@ -180,6 +182,12 @@ private:
   void showPath3(const QVector<gp_Pnt>& pts, const gp_Pnt* cur, bool closed);
   // building tools
   bool buildPress(const Hit& h, const QPoint& pos);
+  // kits (ViewerKits.cpp)
+  bool kitTool() const;
+  bool kitPress(const Hit& h, const QPoint& pos);
+  void kitMove(const QPoint& pos);
+  QString kitHint() const;
+  Feature stairFeature(const gp_Pnt& o, const gp_Dir& d) const;
   void buildMove(const QPoint& pos, Qt::KeyboardModifiers mods);
   void finishBuild(bool closed);
   bool pathTool() const;

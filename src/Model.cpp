@@ -1,5 +1,6 @@
 // ChangCAD - parametric model implementation (OpenCascade).
 #include "Model.h"
+#include "Kits.h"
 #include "Plan.h"
 
 #include <QJsonArray>
@@ -434,6 +435,12 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Weld: return "เชื่อมต่อชิ้น";
     case FT::Slab: return QString("พื้น หนา %1").arg(num(f.th));
     case FT::Drop: return QString("ดรอปพื้น %1").arg(num(f.p("d", 50)));
+    case FT::Stair: {
+      static const char* k[] = {"บันไดตรง", "บันไดหักฉาก", "บันไดตัวยู", "บันไดวน"};
+      return QString("%1 สูง %2").arg(k[std::clamp(int(f.p("kind")), 0, 3)], num(f.p("H", 3000)));
+    }
+    case FT::Opening: return QString("%1 %2×%3").arg(Build::openingKinds().value(int(f.p("kind"))), num(f.p("w", 900)), num(f.p("h", 2000)));
+    case FT::Clad: return QString("หุ้มคอมโพสิต %1 มม.").arg(num(f.p("t", 4)));
     case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
     case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
     case FT::Cut: {
@@ -935,6 +942,9 @@ static const char* ftName(FT t) {
     case FT::Move: return "move";
     case FT::Copy: return "copy";
     case FT::Cut: return "cut";
+    case FT::Stair: return "stair";
+    case FT::Opening: return "opening";
+    case FT::Clad: return "clad";
   }
   return "sketch";
 }
@@ -945,7 +955,8 @@ static bool ftFrom(const QString& s, FT& t) {
                                    {"brick", FT::Brick},   {"wall", FT::Wall},      {"member", FT::Member},
                                    {"plate", FT::Plate},   {"weld", FT::Weld},      {"slab", FT::Slab},
                                    {"drop", FT::Drop},     {"curtain", FT::Curtain}, {"panel", FT::Panel},
-                                   {"move", FT::Move},     {"copy", FT::Copy},       {"cut", FT::Cut}};
+                                   {"move", FT::Move},     {"copy", FT::Copy},       {"cut", FT::Cut},
+                                   {"stair", FT::Stair},   {"opening", FT::Opening}, {"clad", FT::Clad}};
   if (!m.contains(s)) return false;
   t = m[s];
   return true;

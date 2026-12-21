@@ -32,11 +32,13 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Quaternion.hxx>
 
 #include <algorithm>
 #include <cmath>
 
 #include "Plan.h"
+#include "Kits.h"
 
 namespace Build {
 
@@ -1428,6 +1430,8 @@ Parts make(const Feature& f, const Model& m) {
     case FT::Slab: return slab(f);
     case FT::Curtain: return curtain(f, m);
     case FT::Panel: return panel(f);
+    case FT::Stair: return stair(f);
+    case FT::Opening: return opening(f);
     default: return Parts();
   }
 }
@@ -1441,7 +1445,9 @@ bool Model::applyBuild(Feature& f) {
     case FT::Plate:
     case FT::Slab:
     case FT::Curtain:
-    case FT::Panel: {
+    case FT::Panel:
+    case FT::Stair:
+    case FT::Opening: {
       QByteArray key = genKey(f);
       Gen g;
       auto it = genCache.find(key);
@@ -1471,6 +1477,50 @@ bool Model::applyBuild(Feature& f) {
       if (f.body3 && !g.c.IsNull()) {
         shape[f.body3] = g.c;
         bodyOwner[f.body3] = f.id;
+      }
+      // a door / window set makes its hole in the wall it was put in
+      if (f.type == FT::Opening && f.src && shape.contains(f.src)) {
+        TopoDS_Shape cutter = Build::openingCutter(f);
+        if (!cutter.IsNull()) {
+          BRepAlgoAPI_Cut op(shape[f.src], cutter);
+          if (!op.HasErrors()) {
+            shape[f.src] = op.Shape();
+            bodyOwner[f.src] = f.id;
+          } else if (f.err.isEmpty()) {
+            f.err = "เจาะช่องในผนังไม่สำเร็จ";
+          }
+        }
+      }
+      return true;
+    }
+    case FT::Clad: {
+      if (!f.src || !shape.contains(f.src)) {
+        f.err = "ไม่พบชิ้นที่จะหุ้ม";
+        return true;
+      }
+      // the result depends on the part's current shape: same settings + same shape = reuse
+      const TopoDS_Shape& tg = shape[f.src];
+      QByteArray key = genKey(f) + QByteArray::number(quintptr(tg.TShape().get()));
+      {
+        const gp_Trsf lt = tg.Location().Transformation();
+        const gp_Quaternion q = lt.GetRotation();
+        for (double v : {lt.TranslationPart().X(), lt.TranslationPart().Y(), lt.TranslationPart().Z(), q.X(), q.Y(), q.Z(), q.W()})
+          key += "," + QByteArray::number(v, 'g', 12);
+      }
+      Gen g;
+      auto it = genCache.find(key);
+      if (it != genCache.end()) {
+        g = it.value();
+      } else {
+        Build::Parts p = Build::clad(f, tg);
+        g.a = p.a;
+        g.err = p.err;
+        genCache.insert(key, g);
+      }
+      f.err = g.err;
+      if (!g.a.IsNull() && f.body) {
+        shape[f.body] = g.a;
+        bodyOwner[f.body] = f.id;
       }
       return true;
     }

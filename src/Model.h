@@ -61,7 +61,10 @@ enum class FT {
   Panel,    // folded sheet: aluminium composite (ACP) or aluminium sheet, unfolds to a flat pattern
   Move,     // move / rotate a part
   Copy,     // copy of a part
-  Cut       // opening cut into a part from one of its faces: wall, aluminium, ACP (P depth; through: reach tf/tb)
+  Cut,      // opening cut into a part from one of its faces: wall, aluminium, ACP (P depth; through: reach tf/tb)
+  Stair,    // stairs: straight, L, U or spiral, with parapet or railing
+  Opening,  // door / window set: hole in the wall (src) + frame, sashes, glass, door leaves
+  Clad      // composite (ACP) panels wrapped round a part (src), any shape: curved, sloped
 };
 enum Mode { M_AUTO = 0, M_ADD = 1, M_CUT = 2, M_NEW = 3 };
 

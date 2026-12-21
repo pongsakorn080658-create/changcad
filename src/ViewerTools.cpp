@@ -914,6 +914,12 @@ bool Viewer::buildTool() const {
     case Tool::Glass:
     case Tool::Panel:
     case Tool::Sheet: return true;
+    case Tool::Stair:
+    case Tool::Spiral:
+    case Tool::DoorWin:
+    case Tool::Clad:
+    case Tool::Notch:
+    case Tool::Drill: return true;
     case Tool::Move:
     case Tool::Rotate:
     case Tool::Mirror: return !asmMode;
@@ -1018,7 +1024,7 @@ QString Viewer::toolHintBuild() const {
     case Tool::Sheet:
       return QString("คลิกบนหน้าชิ้นงาน หรือบนพื้น ได้แผ่นชีทอลูมิเนียม %1×%2×%3 พับ %4 · ดูแผ่นคลี่ในแผงค่า")
           .arg(T("sheet.w", 300), T("sheet.h", 1000), T("sheet.t", 1.5), S("sheet.e", "20, 10"));
-    default: return QString();
+    default: return kitHint();
   }
 }
 
@@ -1051,6 +1057,7 @@ static gp_Pnt faceMiddle(const TopoDS_Face& f) {
 }
 
 bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
+  if (kitTool()) return kitPress(h, pos);
   if (cur == Tool::Rotate || cur == Tool::Mirror) {
     if (rtStage == 0) {
       if (!h.body) return false;
@@ -1432,6 +1439,10 @@ void Viewer::finishBuild(bool closed) {
 
 // mouse moved while a moving / building tool is on
 void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
+  if (kitTool()) {
+    kitMove(pos);
+    return;
+  }
   if (mods & Qt::ShiftModifier) {
     if (shiftAxis < 0 && lastAxis >= 0) shiftAxis = lastAxis;
   } else {
@@ -1630,7 +1641,16 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5},
-        {"cut.depth", 0}, {"cut.stack", 1}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90}};
+        {"cut.depth", 0}, {"cut.stack", 1}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},
+        // kits
+        {"st.kind", 2}, {"st.w", 1100}, {"st.H", 3000}, {"st.rh", 175}, {"st.g", 250}, {"st.t", 150}, {"st.turn", 1}, {"st.gap", 200},
+        {"st.par", 2}, {"st.hp", 900}, {"st.pt", 100}, {"st.style", 0}, {"st.z0", 0},
+        {"sp.R", 900}, {"sp.rp", 60}, {"sp.sweep", 330}, {"sp.land", 90}, {"sp.H", 3000}, {"sp.rh", 190}, {"sp.turn", 1},
+        {"sp.par", 1}, {"sp.hp", 900}, {"sp.style", 1}, {"sp.z0", 0}, {"sp.rot", 0},
+        {"dw.kind", 3}, {"dw.w", 1800}, {"dw.h", 1200}, {"dw.sill", 900}, {"dw.fw", 50}, {"dw.fd", 100}, {"dw.gl", 6}, {"dw.pos", 0},
+        {"clad.t", 4}, {"clad.gap", 20}, {"clad.jw", 10}, {"clad.pw", 1220}, {"clad.ph", 2440}, {"clad.top", 1}, {"clad.bot", 0},
+        {"notch.l", 50}, {"notch.d", 20}, {"notch.w", 0}, {"notch.both", 0},
+        {"drill.d", 8}, {"drill.e", 50}, {"drill.s", 300}, {"drill.mode", 0}, {"drill.depth", 0}, {"drill.mid", 1}};
   ts = {{"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
         {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
         {"cw.ms", "MUL 65x150x2.5"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"}};

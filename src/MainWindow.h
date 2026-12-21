@@ -40,6 +40,7 @@ public:
   // open the assembly page at a moment of the motion (used for screenshots and the tests)
   void showAssembly(double seconds, double explode, bool play);
   Viewer* viewer() const { return view; }
+  void chooseTool(Tool t) { setTool(t); }
   Model& doc() { return model; }
   ~MainWindow() override;
   // work saved automatically by a run that ended without closing (crash, power cut): offer to open it
@@ -158,6 +159,7 @@ private:
   QToolButton* wsLabel = nullptr;   // the trade panel's name, opens a menu of all its tools
   bool showToolNames = false;        // option: names under the tool icons
   void applyToolNames();
+  void showCutList();
   QTreeWidget* tree = nullptr;
   QLabel* treeSub = nullptr;
   QLabel* hintTitle = nullptr;
