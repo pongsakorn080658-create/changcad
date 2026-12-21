@@ -95,7 +95,12 @@ CwLayout curtainLayout(const Feature& f, const Model& m);
 QStringList cornerKinds();
 // a drawn transom line added / removed (s along the whole wall, z up); returns false when nothing matched
 bool addTransomLine(Feature& f, double s0, double z0, double s1, double z1);
-bool removeTransomNear(Feature& f, const Model& m, double s, double z, double tol);
+bool removeTransomNear(Feature& f, const Model& m, double s, double z, double tol, double* line = nullptr);
+// the divide tool on a curtain wall. mode 1: a transom through (s, z), across the whole wall or this bay only, level or at
+// an angle (degrees, rising to the right); mode 3: the nearest transom goes. The line added / taken away comes back in line.
+bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, double ang, bool bayOnly, double snap, double line[4], QString* what);
+// a strip along the wall from (s0, z0) to (s1, z1), for showing a transom before it is made
+TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0, double s1, double z1);
 // where a point of the wall lies: side, s along the whole wall, height
 bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z);
 

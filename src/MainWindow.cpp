@@ -398,6 +398,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(view, &Viewer::pickMany, this, &MainWindow::onPickMany);
   connect(view, &Viewer::contextAt, this, &MainWindow::viewMenu);
   connect(view, &Viewer::divideAt, this, &MainWindow::onDivide);
+  connect(view, &Viewer::editFeature, this, [this](Feature g, QString what) {
+    if (!model.feat(g.id)) return;
+    pushUndo();
+    *model.feat(g.id) = g;
+    rebuild();
+    const Feature* f = model.feat(g.id);
+    if (f && !f->err.isEmpty()) toast(f->err, true);
+    else toast(what + " · Ctrl+Z ย้อนได้");
+  });
   connect(view, &Viewer::stretchMember, this, &MainWindow::onStretch);
   connect(view, &Viewer::planMoved, this, &MainWindow::onPlanMoved);
   connect(view, &Viewer::addDim, this, [this](Dim d) {
@@ -3315,12 +3324,16 @@ void MainWindow::loadDemo(const QString& which) {
       op.body3 = mk(QString("บานและอุปกรณ์ %1").arg(i + 1), "alu_black", "ประตูหน้าต่าง");
       add(op);
     }
+    // round a corner on a corner post, with one transom drawn at a slope
     Feature cw;
     cw.type = FT::Curtain;
-    cw.pts = {{6400, 1500}, {10600, 1500}};
+    cw.pts = {{6400, 1500}, {10600, 1500}, {10600, 4300}};
     cw.h = 7000;
     cw.P["sp"] = 1400;
     cw.P["fh"] = 3500;
+    cw.P["corner"] = 2;
+    cw.P["cs"] = 120;
+    cw.S["tl"] = "0 5000 4200 5400";
     cw.body = mk("โครงผนังกระจก 1", "alu_silver", "อลูมิเนียม");
     cw.body2 = mk("กระจก ผนังกระจก", "glass_blue", "กระจก");
     cw.body3 = mk("เหล็กฉากยึด 1", "steel_galv", "ขายึดเหล็ก");

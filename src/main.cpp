@@ -606,6 +606,22 @@ static int selftest(const QString& outDir) {
           check(trap == 8, QString("sloped glass panes listed: %1").arg(trap));
         }
       }
+      {
+        // the divide tool on a curtain wall: a level transom, one in a bay only, one at an angle, then taking one away
+        Model dm;
+        Feature f = cwF(dm, 0, 0);
+        double line[4];
+        QString what;
+        bool ok1 = Build::curtainEdit(f, dm, 1, 500, 2400, 0, false, 10, line, &what) && f.s("tr") == "1200, 2400";
+        bool ok2 = !Build::curtainEdit(f, dm, 1, 500, 2410, 0, false, 10, line, &what);  // too near the one just added
+        bool ok3 = Build::curtainEdit(f, dm, 1, 2000, 600, 0, true, 10, line, &what) && std::abs(line[0] - 1500) < 1 && std::abs(line[2] - 3000) < 1;
+        bool ok4 = Build::curtainEdit(f, dm, 1, 3000, 3000, 5, false, 10, line, &what) && std::abs(line[3] - line[1] - std::tan(5 * M_PI / 180) * 6000) < 1;
+        Build::CwLayout L = Build::curtainLayout(f, dm);
+        const int panes = L.panes().size();  // 4 bays x 3 bands + 1 bay split again + sloped line in each bay
+        bool ok5 = Build::curtainEdit(f, dm, 3, 2000, 610, 0, false, 10, line, &what) && Build::curtainEdit(f, dm, 3, 100, 2400, 0, false, 10, line, &what) &&
+                   f.s("tr") == "1200";
+        check(ok1 && ok2 && ok3 && ok4 && ok5 && panes == 4 * 4 + 1, QString("curtain divide: %1 %2 %3 %4 %5 panes %6 · %7").arg(ok1).arg(ok2).arg(ok3).arg(ok4).arg(ok5).arg(panes).arg(f.s("tr")));
+      }
       Model um;
       Feature u = cwF(um, 0, 1);
       Build::CwLayout L = Build::curtainLayout(u, um);

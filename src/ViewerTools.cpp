@@ -1808,7 +1808,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"notch.l", 50}, {"notch.d", 20}, {"notch.w", 0}, {"notch.both", 0},
         {"drill.d", 8}, {"drill.e", 50}, {"drill.s", 300}, {"drill.mode", 0}, {"drill.depth", 0}, {"drill.mid", 1},
         // aluminium: corners, dividing frames, wind check, production lists
-        {"cor.kind", 0}, {"cor.cleat", 1}, {"div.mode", 0}, {"div.cell", 0}, {"div.equal", 0}, {"div.snap", 10},
+        {"cor.kind", 0}, {"cor.cleat", 1}, {"div.mode", 0}, {"div.cell", 0}, {"div.equal", 0}, {"div.snap", 10}, {"div.bay", 0}, {"div.ang", 0},
         {"wind.q", 150}, {"wind.lim", 0}, {"wind.fy", 110}, {"wind.trib", 1200}};
   ts = {{"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
         {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},

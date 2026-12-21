@@ -327,10 +327,29 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       return true;
     }
     case Tool::Divide: {
+      double cs = 0, cz = 0;
+      if (const int cf = curtainHit(pos, cs, cz)) {
+        const Feature* f = model->feat(cf);
+        Feature g;
+        double line[4];
+        QString what;
+        if (!curtainDivide(*f, cs, cz, g, line, what)) {
+          if (!what.isEmpty()) setStatus(what);
+          return true;
+        }
+        clearPreview();
+        if (what.isEmpty()) return true;  // the first point of a two-point transom
+        emit editFeature(g, what);
+        return true;
+      }
       const int fid = h.body ? Build::openingOf(*model, h.body) : 0;
       const Feature* f = fid ? model->feat(fid) : nullptr;
       if (!f || !h.hasP) {
         setStatus("คลิกบนวงกบหรือกระจกของชุดประตูหน้าต่าง ตรงที่จะแบ่งช่อง");
+        return true;
+      }
+      if (std::lround(tp.value("div.mode")) == 4) {
+        setStatus("ลากทรานซัม 2 จุด ใช้กับผนังกระจก · กรอบประตูหน้าต่างใช้ เพิ่มคานกลาง");
         return true;
       }
       double x, y;
@@ -343,8 +362,89 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
   }
 }
 
+// the curtain wall under the mouse (its step id) and where on it: s along the wall, z up
+int Viewer::curtainHit(const QPoint& pos, double& s, double& z) {
+  Hit h = hitTest(pos);
+  if (!h.body || !h.hasP) return 0;
+  for (const Feature& f : model->feats)
+    if (f.type == FT::Curtain && !f.off && (f.body == h.body || f.body2 == h.body || f.body3 == h.body))
+      return Build::curtainPoint(f, h.p, s, z) ? f.id : 0;
+  return 0;
+}
+
+// what the divide tool does on a curtain wall at (s, z): the changed step and the transom line it adds or takes away.
+// what stays empty for the first click of a two-point transom
+bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, double line[4], QString& what) {
+  const int mode = int(std::lround(tp.value("div.mode")));
+  g = f;
+  what.clear();
+  if (mode == 0 || mode == 2) {
+    what = mode == 0 ? "ผนังกระจก: ตั้งระยะเสา / จำนวนช่องในแผงค่าของผนัง · คลิกผนังเพื่อแก้" : "ผนังกระจก: เลือกโหมด เพิ่มคานกลาง ลบเส้นแบ่ง หรือ ลากทรานซัม 2 จุด";
+    return false;
+  }
+  if (mode == 4) {
+    const double sn = tp.value("div.snap");
+    if (sn > 0.5) z = std::round(z / sn) * sn;
+    if (cwFid != f.id) {
+      cwFid = f.id, cwS = s, cwZ = z;
+      setStatus(QString("จุดแรกที่ +%1 · คลิกจุดที่สองของทรานซัม (เส้นตรงหรือเอียง) · Esc ยกเลิก").arg(n0(std::round(z))));
+      return true;
+    }
+    cwFid = 0;
+    if (!Build::addTransomLine(g, cwS, cwZ, s, z)) {
+      what = "สองจุดอยู่แนวตั้งเดียวกัน · คลิกจุดที่สองไปทางซ้ายหรือขวา";
+      return false;
+    }
+    line[0] = cwS, line[1] = cwZ, line[2] = s, line[3] = z;
+    const double ang = std::atan2(z - cwZ, s - cwS) * 180 / M_PI;
+    what = std::abs(ang) > 0.05 ? QString("เพิ่มทรานซัมเอียง %1°").arg(QString::number(std::abs(ang), 'f', 1)) : QString("เพิ่มทรานซัม");
+    return true;
+  }
+  return Build::curtainEdit(g, *model, mode, s, z, tp.value("div.ang"), tp.value("div.bay") > 0.5, tp.value("div.snap"), line, &what);
+}
+
 // the divide tool: what a click here would do, shown on the frame
 void Viewer::divideHover(const QPoint& pos) {
+  double cs = 0, cz = 0;
+  if (const int cf = curtainHit(pos, cs, cz)) {
+    const Feature* f = model->feat(cf);
+    const int mode = int(std::lround(tp.value("div.mode")));
+    double line[4];
+    if (mode == 4) {
+      const double sn = tp.value("div.snap");
+      const double z = sn > 0.5 ? std::round(cz / sn) * sn : cz;
+      if (cwFid == f->id) {
+        TopoDS_Shape st = Build::curtainStrip(*f, *model, cwS, cwZ, cs, z);
+        if (!st.IsNull()) showPreview(st, true, rgb(BLUE2));
+        const double ang = std::atan2(z - cwZ, cs - cwS) * 180 / M_PI;
+        setStatus(QString("ทรานซัมจาก +%1 ถึง +%2 · เอียง %3° · คลิกเพื่อทำ").arg(n0(std::round(cwZ)), n0(std::round(z)), QString::number(std::abs(ang), 'f', 1)));
+      } else {
+        clearPreview();
+        setStatus(QString("ผนังกระจก +%1 · คลิกจุดแรกของทรานซัม").arg(n0(std::round(z))));
+      }
+      return;
+    }
+    Feature g;
+    QString what;
+    Feature probe = *f;
+    // the hover must not start a two-point line: only modes 1 and 3 change the step here
+    if (mode != 1 && mode != 3) {
+      clearPreview();
+      curtainDivide(probe, cs, cz, g, line, what);
+      setStatus(what);
+      return;
+    }
+    if (!Build::curtainEdit(probe, *model, mode, cs, cz, tp.value("div.ang"), tp.value("div.bay") > 0.5, tp.value("div.snap"), line, &what)) {
+      clearPreview();
+      setStatus(what);
+      return;
+    }
+    TopoDS_Shape st = Build::curtainStrip(*f, *model, line[0], line[1], line[2], line[3]);
+    if (!st.IsNull()) showPreview(st, true, rgb(mode == 3 ? CUTC : BLUE2));
+    else clearPreview();
+    setStatus(what + " · คลิกเพื่อทำ");
+    return;
+  }
   Hit h = hitTest(pos);
   const int fid = h.body ? Build::openingOf(*model, h.body) : 0;
   const Feature* f = fid ? model->feat(fid) : nullptr;
@@ -355,6 +455,11 @@ void Viewer::divideHover(const QPoint& pos) {
   double x, y;
   Build::openingXY(*model, *f, h.body, h.p, x, y);
   const int mode = int(tp.value("div.mode"));
+  if (mode == 4) {
+    clearPreview();
+    setStatus("ลากทรานซัม 2 จุด ใช้กับผนังกระจก · กรอบประตูหน้าต่างใช้ เพิ่มคานกลาง");
+    return;
+  }
   const QString cell = Alu::cellCodes().value(int(tp.value("div.cell")), "F");
   if (mode == 2) {
     int r, c;

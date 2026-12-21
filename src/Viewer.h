@@ -140,6 +140,7 @@ signals:
   void sectionChanged(int axis, int percent);  // the cut moved by the section tool (for the bottom bar)
   void planMoved(int planId, gp_Vec by);  // a CAD drawing moved by two points  // stretch / shorten a member at one end to a new length
   void divideAt(int feat, double x, double y);  // a click on a door / window frame with the divide tool (mm from its bottom left)
+  void editFeature(Feature f, QString what);     // a step changed in place (as one undo step)
 
 protected:
   QPaintEngine* paintEngine() const override { return nullptr; }
@@ -263,6 +264,11 @@ private:
   bool clipFlip = false;
   // section tool: 0 waiting, 1 a face picked (the cut follows the mouse along its normal), 2 the first point of a line
   int secStage = 0;
+  // divide tool on a curtain wall: the first point of a two-point transom
+  int cwFid = 0;
+  double cwS = 0, cwZ = 0;
+  int curtainHit(const QPoint& pos, double& s, double& z);
+  bool curtainDivide(const Feature& f, double s, double z, Feature& g, double line[4], QString& what);
   gp_Pln secFace, secPln{gp_Pnt(0, 0, 0), gp_Dir(0, 0, -1)};
   gp_Pnt secA;
   double secOff = 0;

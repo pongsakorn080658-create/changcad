@@ -1003,6 +1003,7 @@ void Viewer::cancel() {
   strBody = 0;
   strEnd = -1;
   secStage = 0;
+  cwFid = 0;
   dropBody = 0;
   lockAxis = shiftAxis = -1;
   clearSnap();

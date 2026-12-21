@@ -896,7 +896,7 @@ bool addTransomLine(Feature& f, double s0, double z0, double s1, double z1) {
   return true;
 }
 
-bool removeTransomNear(Feature& f, const Model& m, double s, double z, double tol) {
+bool removeTransomNear(Feature& f, const Model& m, double s, double z, double tol, double* line) {
   // a drawn line first, then a level transom (every bay)
   QVector<QVector<double>> v = transomLines(f.s("tl"));
   int best = -1;
@@ -910,6 +910,8 @@ bool removeTransomNear(Feature& f, const Model& m, double s, double z, double to
     }
   }
   if (best >= 0) {
+    if (line)
+      for (int k = 0; k < 4; ++k) line[k] = v[best][k];
     v.remove(best);
     f.S["tl"] = transomText(v);
     return true;
@@ -920,6 +922,11 @@ bool removeTransomNear(Feature& f, const Model& m, double s, double z, double to
   for (double t : nums(f.s("tr", "1200"))) {
     if (!gone && std::abs(t - z) < tol) {
       gone = true;
+      if (line) {
+        double total = 0;
+        for (int i = 0; i + 1 < f.pts.size(); ++i) total += QLineF(f.pts[i], f.pts[i + 1]).length();
+        line[0] = 0, line[1] = t, line[2] = total, line[3] = t;
+      }
       continue;
     }
     keep.push_back(t);
@@ -929,6 +936,97 @@ bool removeTransomNear(Feature& f, const Model& m, double s, double z, double to
   for (double t : keep) parts << QString::number(t, 'f', 0);
   f.S["tr"] = parts.isEmpty() ? QString("0") : parts.join(", ");
   return true;
+}
+
+bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, double ang, bool bayOnly, double snap, double line[4], QString* what) {
+  const CwLayout c = curtainLayout(f, m);
+  if (c.sides.isEmpty()) return false;
+  const double total = c.sides.last().s + c.sides.last().L;
+  auto say = [&](const QString& t) {
+    if (what) *what = t;
+  };
+  if (mode == 3) {
+    if (!removeTransomNear(f, m, s, z, std::max(60.0, c.wT), line)) {
+      say("ไม่มีทรานซัมตรงนี้ · ชี้ที่ทรานซัมที่จะลบ");
+      return false;
+    }
+    say("ลบทรานซัม");
+    return true;
+  }
+  if (mode != 1) return false;
+  if (snap > 0.5) z = std::round(z / snap) * snap;
+  double s0 = 0, s1 = total;
+  if (bayOnly) {
+    bool found = false;
+    for (const CwSide& S : c.sides)
+      for (int k = 0; k + 1 < S.pos.size() && !found; ++k)
+        if (s >= S.s + S.pos[k] - 1 && s <= S.s + S.pos[k + 1] + 1) {
+          s0 = S.s + S.pos[k], s1 = S.s + S.pos[k + 1];
+          found = true;
+        }
+    if (!found) return false;
+  }
+  const double t = std::tan(std::clamp(ang, -75.0, 75.0) * M_PI / 180);
+  const double z0 = z + t * (s0 - s), z1 = z + t * (s1 - s);
+  if (std::min(z0, z1) < c.wT * 1.5 || std::max(z0, z1) > c.H - c.wT * 1.5) {
+    say("ทรานซัมเลยขอบผนัง · ลดมุมเอียง หรือคลิกให้ห่างขอบบน / ล่าง");
+    return false;
+  }
+  line[0] = s0, line[1] = z0, line[2] = s1, line[3] = z1;
+  const QString at = QString(" ที่ระดับ +%1").arg(QString::number(std::round(z)));
+  const QString sl = std::abs(ang) > 0.01 ? QString(" เอียง %1°").arg(QString::number(ang, 'g', 3)) : QString();
+  if (!bayOnly && std::abs(ang) < 0.01) {
+    QVector<double> trs = nums(f.s("tr", "1200"));
+    for (double q : trs)
+      if (std::abs(q - z) < c.wT) {
+        say("มีทรานซัมที่ระดับนี้แล้ว");
+        return false;
+      }
+    trs.push_back(z);
+    std::sort(trs.begin(), trs.end());
+    QStringList parts;
+    for (double q : trs)
+      if (q > 0.5) parts << QString::number(q, 'f', 0);
+    f.S["tr"] = parts.join(", ");
+    say("เพิ่มทรานซัมทั้งแนว" + at);
+    return true;
+  }
+  if (!addTransomLine(f, s0, z0, s1, z1)) return false;
+  say((bayOnly ? "เพิ่มทรานซัมช่องนี้" : "เพิ่มทรานซัมทั้งแนว") + sl + at);
+  return true;
+}
+
+TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0, double s1, double z1) {
+  const CwLayout c = curtainLayout(f, m);
+  if (s1 < s0) {
+    std::swap(s0, s1);
+    std::swap(z0, z1);
+  }
+  if (s1 - s0 < 1) return TopoDS_Shape();
+  const gp_Dir Z = f.pl.n;
+  const double w = std::max(20.0, c.wT), y0 = -(15 + c.gt) - 3, y1 = c.dM * 0.7;
+  BRep_Builder bb;
+  TopoDS_Compound comp;
+  bb.MakeCompound(comp);
+  int n = 0;
+  for (const CwSide& S : c.sides) {
+    const double a = std::max(s0, S.s), b = std::min(s1, S.s + S.L);
+    if (b - a < 1) continue;
+    auto zAt = [&](double q) { return z0 + (z1 - z0) * (q - s0) / (s1 - s0); };
+    auto P = [&](double q, double zz) { return S.A.Translated(gp_Vec(S.d) * (q - S.s) + gp_Vec(Z) * zz + gp_Vec(S.n) * y0); };
+    BRepBuilderAPI_MakePolygon mp;
+    mp.Add(P(a, zAt(a) - w / 2));
+    mp.Add(P(b, zAt(b) - w / 2));
+    mp.Add(P(b, zAt(b) + w / 2));
+    mp.Add(P(a, zAt(a) + w / 2));
+    mp.Close();
+    if (!mp.IsDone()) continue;
+    BRepBuilderAPI_MakeFace mk(mp.Wire(), Standard_True);
+    if (!mk.IsDone()) continue;
+    bb.Add(comp, BRepPrimAPI_MakePrism(mk.Face(), gp_Vec(S.n) * (y1 - y0)).Shape());
+    ++n;
+  }
+  return n ? TopoDS_Shape(comp) : TopoDS_Shape();
 }
 
 static Parts curtain(const Feature& f, const Model& m) {
