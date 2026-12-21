@@ -486,7 +486,8 @@ void Viewer::applyModes() {
     case Tool::Corner:
     case Tool::Divide:
     case Tool::ProfLib:
-    case Tool::Wind: whole = true; break;
+    case Tool::Wind:
+    case Tool::Stretch: whole = true; break;
     case Tool::Plate:
     case Tool::AluProfile:
     case Tool::Panel:
@@ -908,8 +909,8 @@ void Viewer::sayHint() {
                                 "ดรอปพื้น", "โปรไฟล์อลูมิเนียม", "ผนังกระจก (Curtain wall)", "กระจก", "แผ่นคอมโพสิต", "แผ่นชีทอลูมิเนียม",
                                 "หมุน", "สะท้อน (Mirror)", "เสาเอ็น", "ตัดเจาะ",
                                 "บันได", "บันไดวน", "ชุดประตูหน้าต่าง", "หุ้มคอมโพสิต", "บากอลูมิเนียม", "เจาะรูอลูมิเนียม", "รายการตัด",
-                                "ต่อมุมอลูมิเนียม", "แบ่งช่องกรอบ", "คลังหน้าตัด", "ตรวจแรงลม"};
-  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Wind) + 1, "a name for every tool");
+                                "ต่อมุมอลูมิเนียม", "แบ่งช่องกรอบ", "คลังหน้าตัด", "ตรวจแรงลม", "ยืด/หดชิ้นงาน"};
+  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Stretch) + 1, "a name for every tool");
   emit hint(QString::fromUtf8(names[int(cur)]), toolHint());
 }
 
@@ -931,6 +932,8 @@ void Viewer::cancel() {
   rtOk = false;
   bpath.clear();
   weldFirst = 0;
+  strBody = 0;
+  strEnd = -1;
   dropBody = 0;
   lockAxis = shiftAxis = -1;
   clearSnap();

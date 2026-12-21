@@ -344,6 +344,66 @@ Axis axisOf(const Model& m, int body, int before) {
   return a;
 }
 
+bool stretchPlan(const Model& m, int body, int end, double len, int& index, Feature& out, QString* what) {
+  auto fail = [&](const QString& w) {
+    if (what) *what = w;
+    return false;
+  };
+  const Axis a = axisOf(m, body);
+  if (!a.ok) return fail("ยืด/หดได้เฉพาะชิ้นที่วางเป็นท่อน (โปรไฟล์อลูมิเนียม เหล็ก เสา คาน)");
+  if (a.closed) return fail("กรอบที่ปิดรอบยืด/หดไม่ได้ · แก้ขนาดในแผงค่าแทน");
+  // the step that makes this part: the last member or copy on it
+  int k = -1;
+  for (int i = 0; i < m.feats.size(); ++i) {
+    const Feature& f = m.feats[i];
+    if (!f.off && f.body == body && (f.type == FT::Member || f.type == FT::Copy)) k = i;
+  }
+  if (k < 0) return fail("ไม่พบท่อนของชิ้นนี้");
+  if (m.feats[k].type == FT::Member) {
+    out = m.feats[k];
+  } else {
+    const Feature& c = m.feats[k];
+    if (c.trsf.IsNegative()) return fail("ชิ้นที่สะท้อนมายืด/หดไม่ได้ · ยืดที่ชิ้นต้นแบบแทน");
+    // the copy becomes a member of its own, where the copy put it: only when the original had nothing cut on it yet
+    int src = -1;
+    for (int i = 0; i < k; ++i) {
+      const Feature& f = m.feats[i];
+      if (!f.off && f.body == c.src && (f.type == FT::Member || f.type == FT::Copy)) src = i;
+    }
+    if (src < 0 || m.feats[src].type != FT::Member) return fail("ชิ้นนี้คัดลอกต่อกันมาหลายทอด · ยืดที่ชิ้นต้นแบบแทน");
+    for (int i = src + 1; i < k; ++i) {
+      const Feature& f = m.feats[i];
+      if (f.off) continue;
+      const bool touches = (f.body == c.src && f.type != FT::Move && f.type != FT::Copy) ||
+                           (f.type == FT::Corner && (int(f.p("a")) == c.src || int(f.p("b")) == c.src));
+      if (touches) return fail("ชิ้นนี้คัดลอกมาจากชิ้นที่บาก เจาะ หรือต่อมุมแล้ว · ยืดที่ชิ้นต้นแบบ แล้วค่อยคัดลอกใหม่");
+    }
+    const Axis at = axisOf(m, body, k + 1);
+    if (!at.ok) return fail("ไม่พบท่อนของชิ้นนี้");
+    out = m.feats[src];
+    out.id = c.id;
+    out.body = body;
+    out.p3 = at.path;
+  }
+  QVector<gp_Pnt>& p = out.p3;
+  if (p.size() < 2) return fail("ไม่พบท่อนของชิ้นนี้");
+  double total = 0;
+  for (int i = 0; i + 1 < p.size(); ++i) total += p[i].Distance(p[i + 1]);
+  if (len < 1) return fail("ความยาวต้องมากกว่า 0");
+  const double delta = len - total;
+  const int i0 = end == 0 ? 1 : p.size() - 2, i1 = end == 0 ? 0 : p.size() - 1;  // the end segment: fixed point, moving end
+  gp_Vec v(p[i0], p[i1]);
+  const double segLen = v.Magnitude();
+  if (segLen < 1e-9) return fail("ท่อนนี้ยาว 0");
+  if (segLen + delta < 1) return fail(QString("สั้นเกินไป · ท่อนปลายนี้ยาว %1 มม. หดได้ไม่เกินนั้น").arg(QString::number(segLen, 'f', 0)));
+  p[i1] = p[i0].Translated(v.Normalized() * (segLen + delta));
+  index = k;
+  if (what)
+    *what = QString("%1จาก %2 เป็น %3 มม.").arg(delta >= 0 ? "ยืด" : "หด", QString::number(total, 'f', 0), QString::number(len, 'f', 0)) +
+            (m.feats[k].type == FT::Copy ? " (ชิ้นนี้แยกเป็นท่อนของตัวเองแล้ว ไม่กระทบชิ้นต้นแบบ)" : "");
+  return true;
+}
+
 // ---------------------------------------------------------------- corners
 QStringList cornerKinds() { return {"ตัดชนมุม 45° (มุมเฉียง)", "ชนฉาก (ตัดตรง)", "บากตามรูปหน้าตัด"}; }
 QString cornerKindKey(int i) { return i == 1 ? "butt" : i == 2 ? "cope" : "miter"; }

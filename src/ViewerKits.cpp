@@ -7,6 +7,7 @@
 #include "ViewerPrs.h"
 
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -31,6 +32,7 @@ bool Viewer::kitTool() const {
     case Tool::Notch:
     case Tool::Drill:
     case Tool::Corner:
+    case Tool::Stretch:
     case Tool::Divide: return true;
     default: return false;
   }
@@ -239,6 +241,44 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
                          g.cleats ? QString(" · ฉากยึด %1 ตัว สกรู %2 ตัว").arg(g.cleats).arg(g.screws) : QString()));
       return true;
     }
+    case Tool::Stretch: {
+      if (strEnd >= 0) {
+        const int b = strBody, e = strEnd;
+        const double len = strLen;
+        strBody = 0;
+        strEnd = -1;
+        clearPreview();
+        clearPicks();
+        clearSnap();
+        if (std::abs(len - strLen0) < 0.05) {
+          setStatus("ความยาวเท่าเดิม · คลิกใกล้ปลายชิ้นอื่นได้");
+          return true;
+        }
+        emit stretchMember(b, e, len);
+        return true;
+      }
+      if (!h.body) return false;
+      const Alu::Axis a = Alu::axisOf(*model, h.body);
+      if (!a.ok || a.closed) {
+        setStatus(a.ok ? QString("กรอบที่ปิดรอบยืด/หดไม่ได้") : QString("ยืด/หดได้เฉพาะชิ้นที่วางเป็นท่อน (โปรไฟล์อลูมิเนียม เหล็ก เสา คาน)"));
+        return true;
+      }
+      const gp_Pnt at = h.hasP ? h.p : a.path.first();
+      strEnd = at.Distance(a.path.first()) <= at.Distance(a.path.last()) ? 0 : 1;
+      strBody = h.body;
+      const int seg = strEnd == 0 ? 0 : a.segs() - 1;
+      strP = strEnd == 0 ? a.path.first() : a.path.last();
+      strD = strEnd == 0 ? gp_Dir(-gp_Vec(a.d[seg])) : a.d[seg];
+      strX = a.xs[seg];
+      strY = a.ys[seg];
+      strEnv = a.env;
+      strLen0 = 0;
+      for (int i = 0; i < a.segs(); ++i) strLen0 += a.segLen(i);
+      strLen = strLen0;
+      showAsmPick(model->shape.value(h.body));
+      setStatus(QString("ยาว %1 มม. · เลื่อนเมาส์แล้วคลิกจุดใหม่ (สแนปได้) หรือพิมพ์ความยาวใหม่ / +ยืด / -หด แล้ว Enter").arg(n0(strLen0)));
+      return true;
+    }
     case Tool::Divide: {
       const int fid = h.body ? Build::openingOf(*model, h.body) : 0;
       const Feature* f = fid ? model->feat(fid) : nullptr;
@@ -341,7 +381,54 @@ void Viewer::kitMove(const QPoint& pos) {
     divideHover(pos);
     return;
   }
+  if (cur == Tool::Stretch && strEnd >= 0) {
+    stretchMove(pos);
+    return;
+  }
   hitTest(pos);
+}
+
+// the stretch tool while an end is picked: where the end goes (a snapped point, or along the member under the mouse)
+void Viewer::stretchMove(const QPoint& pos) {
+  double t = 0;
+  SnapPt s = snapAt(pos, nullptr, &strP, strBody);
+  if (s.k != SnapPt::None) {
+    t = gp_Vec(strP, s.p).Dot(gp_Vec(strD));
+    showSnap(s, &strP);
+  } else {
+    clearSnap();
+    gp_Pnt o;
+    gp_Dir d;
+    if (!ray(pos, o, d)) return;
+    // the point of the member's line nearest the mouse ray
+    gp_Vec a(strD), b(d), w0(o, strP);
+    const double ab = a.Dot(b), den = 1 - ab * ab;
+    if (den < 1e-9) return;
+    t = (ab * b.Dot(w0) - a.Dot(w0)) / den;
+  }
+  const double minT = 1 - strLen0;
+  t = std::max(t, minT);
+  if (tp.value("stretch.round", 1) > 0.5) t = std::round(t);
+  strLen = strLen0 + t;
+  // the piece added (blue) or taken off (red): the section's box from the old end to the new one
+  const gp_Pnt q = strP.Translated(gp_Vec(strD) * t);
+  BRep_Builder bb;
+  TopoDS_Compound cc;
+  bb.MakeCompound(cc);
+  auto corner = [&](const gp_Pnt& at, double x, double y) { return at.Translated(gp_Vec(strX) * x + gp_Vec(strY) * y); };
+  const QPointF cs[4] = {strEnv.topLeft(), strEnv.topRight(), strEnv.bottomRight(), strEnv.bottomLeft()};
+  for (const gp_Pnt& at : {strP, q}) {
+    BRepBuilderAPI_MakePolygon mp;
+    for (const QPointF& c : cs) mp.Add(corner(at, c.x(), c.y()));
+    mp.Close();
+    if (mp.IsDone()) bb.Add(cc, mp.Wire());
+  }
+  if (std::abs(t) > 0.5)
+    for (const QPointF& c : cs) bb.Add(cc, BRepBuilderAPI_MakeEdge(corner(strP, c.x(), c.y()), corner(q, c.x(), c.y())).Edge());
+  showPreview(cc, false, t >= 0 ? rgb(BLUE) : rgb(CUTC));
+  setStatus(QString("ยาว %1 มม. (เดิม %2 · %3%4) · คลิกเพื่อยืนยัน หรือพิมพ์ความยาว Enter · Esc ยกเลิก")
+                .arg(n0(strLen), n0(strLen0), t >= 0 ? "+" : "", n0(t)));
+  redraw(false);
 }
 
 QString Viewer::kitHint() const {
@@ -370,6 +457,9 @@ QString Viewer::kitHint() const {
     case Tool::Corner:
       return QString("คลิกชิ้นหลัก (ชิ้นที่วิ่งผ่าน) แล้วคลิกชิ้นที่มาชน · %1%2 · หรือกด 'ต่อมุมทุกจุดอัตโนมัติ' ในแผงค่า")
           .arg(Alu::cornerKinds().value(int(tp.value("cor.kind"))), tp.value("cor.cleat") > 0.5 ? QString(" + ฉากยึดและสกรู") : QString());
+    case Tool::Stretch:
+      return strEnd < 0 ? QString("คลิกชิ้นใกล้ปลายที่จะยืด/หด (เหล็ก อลูมิเนียม เสา คาน) · ปลายนั้นจะขยับตามแนวชิ้น ปลายอีกข้างอยู่กับที่")
+                        : QString("คลิกจุดใหม่ของปลาย (สแนปกับชิ้นอื่นได้) หรือพิมพ์ความยาวใหม่ เช่น 2400 / +200 / -150 แล้ว Enter");
     case Tool::Divide: {
       static const char* modes[] = {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง (แบ่งแนวนอน)", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง"};
       const int m = std::clamp(int(tp.value("div.mode")), 0, 3);

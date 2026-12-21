@@ -1320,6 +1320,22 @@ void MainWindow::onDivide(int feat, double x, double y) {
   toast(what + " · Ctrl+Z ย้อนได้");
 }
 
+void MainWindow::onStretch(int body, int end, double len) {
+  int idx = -1;
+  Feature nf;
+  QString what;
+  if (!Alu::stretchPlan(model, body, end, len, idx, nf, &what)) {
+    toast(what, true);
+    return;
+  }
+  pushUndo();
+  model.feats[idx] = nf;
+  rebuild();
+  const Feature* f = model.feat(nf.id);
+  if (f && !f->err.isEmpty()) toast(f->err, true);
+  else toast(what + " · Ctrl+Z ย้อนได้");
+}
+
 void MainWindow::autoCorners() {
   QString report;
   QApplication::setOverrideCursor(Qt::WaitCursor);

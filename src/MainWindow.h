@@ -167,6 +167,7 @@ private:
   void showProfileLibrary(int body);
   void showWindCheck();
   void onDivide(int feat, double x, double y);
+  void onStretch(int body, int end, double len);
   void autoCorners();
   QTreeWidget* tree = nullptr;
   QLabel* treeSub = nullptr;

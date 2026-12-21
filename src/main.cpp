@@ -979,6 +979,48 @@ static int selftest(const QString& outDir) {
       r.Get(x0, y0, z0, x1, y1, z1);
       check(std::abs(x1 - 1200) < 1 && std::abs(y0 + 200) < 1, QString("wall right of its face line %1 %2").arg(x1).arg(y0));
     }
+    {
+      // stretch a member at its end, then a copy of it at its start (the copy becomes a member of its own)
+      Model sm;
+      Feature mb;
+      mb.type = FT::Member;
+      mb.S["group"] = "alu";
+      mb.S["sec"] = "ALU 44.5x101.6x1.6";
+      mb.p3 = {gp_Pnt(0, 0, 0), gp_Pnt(1000, 0, 0)};
+      mb.body = sm.addBody("bar", "alu_white");
+      mb.id = sm.newId();
+      sm.feats.push_back(mb);
+      sm.rebuild();
+      int idx = -1;
+      Feature nf;
+      QString w;
+      check(Alu::stretchPlan(sm, mb.body, 1, 1500, idx, nf, &w) && idx == 0 && std::abs(nf.p3[1].X() - 1500) < 1e-6 && nf.p3[0].Distance(gp_Pnt(0, 0, 0)) < 1e-6,
+            "stretch the end: " + w);
+      sm.feats[idx] = nf;
+      Feature cp;
+      cp.type = FT::Copy;
+      cp.src = mb.body;
+      cp.trsf.SetTranslation(gp_Vec(0, 500, 0));
+      cp.body = sm.addBody("bar copy", "alu_white");
+      cp.id = sm.newId();
+      sm.feats.push_back(cp);
+      Feature mv;
+      mv.type = FT::Move;
+      mv.body = cp.body;
+      mv.trsf.SetTranslation(gp_Vec(0, 0, 300));
+      mv.id = sm.newId();
+      sm.feats.push_back(mv);
+      sm.rebuild();
+      check(Alu::stretchPlan(sm, cp.body, 0, 800, idx, nf, &w) && idx == 1 && nf.type == FT::Member && nf.body == cp.body &&
+                nf.p3[0].Distance(gp_Pnt(700, 500, 0)) < 1e-6 && nf.p3[1].Distance(gp_Pnt(1500, 500, 0)) < 1e-6,
+            "stretch a copy at its start: " + w);
+      sm.feats[idx] = nf;
+      sm.rebuild();
+      Alu::Axis ax = Alu::axisOf(sm, cp.body);
+      check(ax.ok && ax.path[0].Distance(gp_Pnt(700, 500, 300)) < 1e-6 && std::abs(vol(sm, cp.body) - vol(sm, mb.body) * 800 / 1500) < 1,
+            "the stretched copy keeps its later move and its section");
+      check(!Alu::stretchPlan(sm, cp.body, 0, 0.5, idx, nf, &w), "too short refused: " + w);
+    }
     // a window frame divided into bays
     Feature op;
     op.type = FT::Opening;

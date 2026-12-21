@@ -899,6 +899,7 @@ void Viewer::commitMove(int body, const gp_Trsf& t, bool copy) {
 // ---------------------------------------------------------------- building tools
 bool Viewer::buildTool() const {
   switch (cur) {
+    case Tool::Stretch:
     case Tool::Copy:
     case Tool::Column:
     case Tool::TieCol:
@@ -1523,6 +1524,21 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
 bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
   if (cur == Tool::Rotate || cur == Tool::Mirror) return rotMirTyped(n, text);
   const QString low = text.trimmed().toLower();
+  if (cur == Tool::Stretch) {
+    if (strEnd < 0) {
+      setStatus("คลิกใกล้ปลายชิ้นที่จะยืด/หดก่อน แล้วพิมพ์ความยาวใหม่");
+      return true;
+    }
+    // a plain number is the new length; +200 / -150 is how much longer / shorter
+    const double len = low.startsWith('+') || low.startsWith('-') ? strLen0 + n[0] : n[0];
+    const int b = strBody, e = strEnd;
+    strBody = 0;
+    strEnd = -1;
+    clearPreview();
+    clearPicks();
+    emit stretchMember(b, e, len);
+    return true;
+  }
   // move / copy: distance, vector, array, rotation
   if ((cur == Tool::Move || cur == Tool::Copy) && mvStage == 2 && dragBody) {
     if (low.startsWith('r') || low.startsWith("หมุน")) {
@@ -1639,7 +1655,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"beam.z", 3000}, {"sbeam.z", 3000}, {"plate.w", 300}, {"plate.h", 300}, {"plate.t", 12}, {"plate.e", 50},
         {"plate.bd", 16}, {"plate.bl", 300}, {"plate.nx", 2}, {"plate.ny", 2}, {"plate.rot", 0}, {"plate.bolts", 1},
         {"plate.center", 1}, {"slab.z", 3000}, {"slab.t", 150}, {"slab.bw", 0}, {"slab.bd", 0}, {"slab.auto", 1},
-        {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
+        {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5},

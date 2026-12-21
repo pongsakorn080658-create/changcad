@@ -644,6 +644,13 @@ const QHash<QString, Maker>& makers() {
                      "<path d='M4.6 14.4h5.2v1.1H5.7v4.1H4.6Z' fill='#8e9aa8' stroke='#47515c' stroke-width='.4'/>"
                      "<circle cx='17.1' cy='17' r='2.6' fill='#8e9aa8' stroke='#47515c' stroke-width='.4'/><circle cx='17.1' cy='17' r='1.6' fill='#fff'/>");
        }},
+      {"stretch", [] {
+         // a bar whose end slides out: the old end dashed, an arrow along the bar
+         return wrap("<rect x='2.5' y='9' width='11' height='6' rx='.6' fill='#8e9aa8' stroke='#47515c' stroke-width='.7'/>"
+                     "<rect x='13.5' y='9' width='6' height='6' fill='#cfe0fb' stroke='#2f6fe4' stroke-width='.7' stroke-dasharray='1.2 .8'/>"
+                     "<path d='M14.5 5.5h7M19 3.4l2.4 2.1L19 7.6' fill='none' stroke='#2f6fe4' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/>"
+                     "<path d='M2.5 17.6v3M19.5 17.6v3M2.5 19.1h17' stroke='#47515c' stroke-width='.7'/>");
+       }},
       {"wind", [] {
          // a mullion bending under wind
          return wrap("<path d='M15.5 2.5C18.3 8 18.3 16 15.5 21.5' fill='none' stroke='#8e9aa8' stroke-width='3.2' stroke-linecap='round'/>"

@@ -395,6 +395,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(view, &Viewer::pickMany, this, &MainWindow::onPickMany);
   connect(view, &Viewer::contextAt, this, &MainWindow::viewMenu);
   connect(view, &Viewer::divideAt, this, &MainWindow::onDivide);
+  connect(view, &Viewer::stretchMember, this, &MainWindow::onStretch);
   connect(view, &Viewer::addDim, this, [this](Dim d) {
     pushUndo();
     model.dims.push_back(d);
@@ -436,6 +437,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   sc(QKeySequence("L"), [this] { setTool(Tool::Line); });
   sc(QKeySequence("P"), [this] { setTool(Tool::Push); });
   sc(QKeySequence("F"), [this] { setTool(Tool::Fillet); });
+  sc(QKeySequence("S"), [this] { setTool(Tool::Stretch); });
   sc(QKeySequence(Qt::Key_F7), [this] {
     if (gridAct) gridAct->toggle();
   });
@@ -895,7 +897,8 @@ QWidget* MainWindow::buildRibbon() {
 
   {
     QFrame* g = group("แก้ไข", {toolButton("move", "ย้าย", Tool::Move, "M"), toolButton("copy", "คัดลอก", Tool::Copy, "Ctrl+C"),
-                                toolButton("rotate", "หมุน", Tool::Rotate, "Q"), toolButton("mirror", "สะท้อน", Tool::Mirror, "Shift+M")});
+                                toolButton("rotate", "หมุน", Tool::Rotate, "Q"), toolButton("mirror", "สะท้อน", Tool::Mirror, "Shift+M"),
+                                toolButton("stretch", "ยืด/หด", Tool::Stretch, "S")});
     QToolButton* del = new QToolButton;
     del->setObjectName("tb");
     del->setIcon(icon("trash", 28));

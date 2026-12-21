@@ -59,6 +59,9 @@ struct Axis {
   int segs() const { return closed ? path.size() : path.size() - 1; }
 };
 Axis axisOf(const Model& m, int body, int before = -1);  // before: only the steps before this index count
+// stretch or shorten a member at one end (0 = its start, 1 = its end) to a new total length: the step to change
+// (the member itself, or the copy that made the part, which then becomes a member of its own) · false + why
+bool stretchPlan(const Model& m, int body, int end, double len, int& index, Feature& out, QString* what);
 
 // ---------------------------------------------------------------- corner joints (FT::Corner)
 // f.P a, b: the two parts (a = the main one, b = the one that is cut to it) · f.S kind: miter | butt | cope ·

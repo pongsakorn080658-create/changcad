@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QMap>
+#include <QRectF>
 #include <QWidget>
 
 #include <functional>
@@ -36,7 +37,7 @@ enum class Tool {
   // kits: stairs, spiral stairs, door / window sets, composite cladding, aluminium notch and drill, cut list
   Stair, Spiral, DoorWin, Clad, Notch, Drill, CutList,
   // aluminium: corner joints, dividing a frame into bays, the profile library, the wind check
-  Corner, Divide, ProfLib, Wind
+  Corner, Divide, ProfLib, Wind, Stretch
 };
 
 class BodyPrs;
@@ -128,6 +129,7 @@ signals:
   void addDim(Dim d);                     // a dimension line to keep in the work
   void pickMany(QVector<int> ids, int mode);   // parts picked by a box or a click with Ctrl / Shift: 0 replace, 1 add, 2 toggle
   void contextAt(int body, QPoint global);    // right click (no drag) on a part or on empty space
+  void stretchMember(int body, int end, double len);  // stretch / shorten a member at one end to a new length
   void divideAt(int feat, double x, double y);  // a click on a door / window frame with the divide tool (mm from its bottom left)
 
 protected:
@@ -197,6 +199,13 @@ private:
   void kitMove(const QPoint& pos);
   QString kitHint() const;
   void divideHover(const QPoint& pos);
+  void stretchMove(const QPoint& pos);
+  // stretch tool: the part, which end, that end now (world), outward along the member, length now / new
+  int strBody = 0, strEnd = -1;
+  gp_Pnt strP;
+  gp_Dir strD = gp_Dir(1, 0, 0), strX = gp_Dir(0, 1, 0), strY = gp_Dir(0, 0, 1);
+  QRectF strEnv;
+  double strLen0 = 0, strLen = 0;
   Feature stairFeature(const gp_Pnt& o, const gp_Dir& d) const;
   void buildMove(const QPoint& pos, Qt::KeyboardModifiers mods);
   void finishBuild(bool closed);
