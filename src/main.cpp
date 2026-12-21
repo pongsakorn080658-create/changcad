@@ -20,6 +20,7 @@
 
 #include "Build.h"
 #include "FileIO.h"
+#include "MeshImport.h"
 #include "Plan.h"
 #include "MainWindow.h"
 #include <OSD.hxx>
@@ -1140,6 +1141,92 @@ static int selftest(const QString& outDir) {
     check(a2.fromJson(QJsonDocument::fromJson(js).object(), &err), "load alu model");
     a2.rebuild();
     check(std::abs(vol(a2, m2) - vol(a, m2)) < 1, "corners round trip");
+  }
+  {
+    // SketchUp exports: COLLADA in inches with loose faces, a placed component and a group; OBJ with two groups
+    const QString dae = QDir(outDir).filePath("su.dae");
+    QFile fd(dae);
+    if (fd.open(QIODevice::WriteOnly)) {
+      fd.write(R"(<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+ <asset><unit meter="0.0254" name="inch"/><up_axis>Z_UP</up_axis></asset>
+ <library_effects><effect id="fx"><profile_COMMON><technique sid="c"><lambert><diffuse><color>0.8 0.1 0.1 1</color></diffuse></lambert></technique></profile_COMMON></effect></library_effects>
+ <library_materials><material id="red" name="red"><instance_effect url="#fx"/></material></library_materials>
+ <library_geometries>
+  <geometry id="cube"><mesh>
+   <source id="cube-pos"><float_array id="cube-arr" count="24">0 0 0 10 0 0 10 10 0 0 10 0 0 0 10 10 0 10 10 10 10 0 10 10</float_array>
+    <technique_common><accessor source="#cube-arr" count="8" stride="3"/></technique_common></source>
+   <vertices id="cube-v"><input semantic="POSITION" source="#cube-pos"/></vertices>
+   <polylist count="6" material="m"><input semantic="VERTEX" source="#cube-v" offset="0"/>
+    <vcount>4 4 4 4 4 4</vcount><p>0 3 2 1 4 5 6 7 0 1 5 4 1 2 6 5 2 3 7 6 3 0 4 7</p></polylist>
+  </mesh></geometry>
+  <geometry id="quad"><mesh>
+   <source id="quad-pos"><float_array id="quad-arr" count="12">0 0 0 100 0 0 100 100 0 0 100 0</float_array>
+    <technique_common><accessor source="#quad-arr" count="4" stride="3"/></technique_common></source>
+   <vertices id="quad-v"><input semantic="POSITION" source="#quad-pos"/></vertices>
+   <triangles count="4"><input semantic="VERTEX" source="#quad-v" offset="0"/><p>0 1 2 0 2 3 0 2 1 0 3 2</p></triangles>
+  </mesh></geometry>
+ </library_geometries>
+ <library_nodes><node id="comp" name="Box"><instance_geometry url="#cube"><bind_material><technique_common>
+   <instance_material symbol="m" target="#red"/></technique_common></bind_material></instance_geometry></node></library_nodes>
+ <library_visual_scenes><visual_scene id="scene">
+  <node name="SketchUp">
+   <instance_geometry url="#quad"/>
+   <node name="instance_0"><matrix>1 0 0 50 0 1 0 0 0 0 1 20 0 0 0 1</matrix><instance_node url="#comp"/></node>
+   <node name="Group A"><translate>0 0 100</translate><instance_geometry url="#cube"/></node>
+  </node>
+ </visual_scene></library_visual_scenes>
+ <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>
+)");
+      fd.close();
+    }
+    QVector<MeshImport::Mesh> ms;
+    QString e;
+    const bool okDae = MeshImport::readDae(dae, ms, &e);
+    check(okDae && ms.size() == 3, QString("SketchUp DAE gives 3 parts (loose faces, component, group): %1 %2").arg(ms.size()).arg(e));
+    if (okDae && ms.size() == 3) {
+      const MeshImport::Mesh& loose = ms[0];
+      check(loose.tris.size() == 2, QString("two-sided face kept once: %1 triangles").arg(loose.tris.size()));
+      const MeshImport::Mesh& box = ms[1];
+      check(box.name == "Box" && box.color.isValid() && box.color.red() > 150, "component named and coloured from its material: " + box.name);
+      double zmin = 1e9, xmin = 1e9;
+      for (const gp_Pnt& p : box.pts) {
+        zmin = std::min(zmin, p.Z());
+        xmin = std::min(xmin, p.X());
+      }
+      check(std::abs(xmin - 50 * 25.4) < 1e-3 && std::abs(zmin - 20 * 25.4) < 1e-3, QString("inches to mm with the placement: x %1 z %2").arg(xmin).arg(zmin));
+      check(box.pts.size() == 8 && box.tris.size() == 12, QString("cube welded: %1 points %2 triangles").arg(box.pts.size()).arg(box.tris.size()));
+      TopoDS_Shape sb = FileIO::meshShape(box, &e);
+      int solids = 0, shells = 0;
+      for (TopExp_Explorer ex(sb, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
+      GProp_GProps g;
+      if (solids) BRepGProp::VolumeProperties(sb, g);
+      const double v = std::pow(10 * 25.4, 3);
+      check(solids == 1 && std::abs(std::abs(g.Mass()) - v) < v * 1e-6, QString("closed SketchUp box is a solid, volume %1").arg(g.Mass()));
+      TopoDS_Shape sq = FileIO::meshShape(loose, &e);
+      solids = 0;
+      for (TopExp_Explorer ex(sq, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
+      for (TopExp_Explorer ex(sq, TopAbs_SHELL); ex.More(); ex.Next()) ++shells;
+      check(solids == 0 && shells == 1, "an open SketchUp face stays a skin");
+    }
+    const QString obj = QDir(outDir).filePath("su.obj");
+    QFile fo(obj);
+    if (fo.open(QIODevice::WriteOnly)) {
+      fo.write("# test\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\ng Floor\nf 1 2 3 4\n"
+               "v 0 0 0\nv 0 2 0\nv 0 2 -1\ng Wall\nf 5 6 7\n");
+      fo.close();
+    }
+    double dx = 0, dy = 0, dz = 0;
+    check(MeshImport::objExtent(obj, dx, dy, dz, &e) && std::abs(dy - 2) < 1e-9, "OBJ size in its own units");
+    ms.clear();
+    const bool okObj = MeshImport::readObj(obj, 1000, true, ms, &e);
+    check(okObj && ms.size() == 2 && ms[0].name == "Floor" && ms[1].name == "Wall", QString("OBJ groups become parts: %1").arg(ms.size()));
+    if (okObj && ms.size() == 2) {
+      double ztop = -1e9;
+      for (const gp_Pnt& p : ms[1].pts) ztop = std::max(ztop, p.Z());
+      check(std::abs(ztop - 2000) < 1e-6, QString("OBJ in metres with Y up stands up: top %1").arg(ztop));
+    }
   }
   out << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   log << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";

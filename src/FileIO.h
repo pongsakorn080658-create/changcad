@@ -6,6 +6,7 @@
 
 #include <TopoDS_Shape.hxx>
 
+#include "MeshImport.h"
 #include "Model.h"
 
 namespace FileIO {
@@ -17,6 +18,9 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
 
 // Import a solid from STEP / IGES / STL / BREP.
 bool importShape(const QString& path, TopoDS_Shape& out, QString* err);
+
+// One mesh (from SketchUp DAE / OBJ) as faces: a solid when it is closed, else an open skin.
+TopoDS_Shape meshShape(const MeshImport::Mesh& m, QString* err);
 
 // Read closed outlines from a DXF file (centred on the origin). Units are converted to mm.
 struct DxfResult {

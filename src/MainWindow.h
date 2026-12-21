@@ -76,6 +76,8 @@ private:
   void newDoc();
   void open();
   void importFile();
+  void importPath(const QString& path);
+  bool importSketchUp(const QString& path);
   void exportFile(const QString& fmt, bool selectedOnly = false);
   void saveImage();
   void setTitle();

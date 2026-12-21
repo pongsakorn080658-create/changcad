@@ -700,7 +700,7 @@ QWidget* MainWindow::buildHeader() {
   m->addAction("บันทึก", this, [this] { save(false); }, QKeySequence::Save);
   m->addAction("บันทึกเป็น…", this, [this] { save(true); }, QKeySequence("Ctrl+Shift+S"));
   m->addSeparator();
-  m->addAction("นำเข้า DXF / STEP / IGES / STL…", this, [this] { importFile(); }, QKeySequence("Ctrl+I"));
+  m->addAction("นำเข้า DXF / STEP / IGES / STL / SketchUp…", this, [this] { importFile(); }, QKeySequence("Ctrl+I"));
   m->addAction("นำเข้าแปลน CAD (DXF) เป็นเส้นช่วยวาด…", this, [this] {
     QString path = QFileDialog::getOpenFileName(this, "นำเข้าแปลน", QString(), "DXF (*.dxf)");
     if (!path.isEmpty()) importPlan(path);
@@ -793,7 +793,7 @@ QWidget* MainWindow::buildHeader() {
   impBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   impBtn->setText("นำเข้า");
   impBtn->setCursor(Qt::PointingHandCursor);
-  impBtn->setToolTip("นำเข้า DXF / STEP / IGES / STL (Ctrl+I)");
+  impBtn->setToolTip("นำเข้า DXF / STEP / IGES / STL / SketchUp (.dae .obj) (Ctrl+I)");
   connect(impBtn, &QToolButton::clicked, this, [this] { importFile(); });
   l->addWidget(impBtn);
   l->addSpacing(6);
@@ -1700,8 +1700,18 @@ void MainWindow::newDoc() {
 void MainWindow::open() {
   if (!maybeSave()) return;
   QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-  QString path = QFileDialog::getOpenFileName(this, "เปิดงาน", dir, "งานช่างแคด (*.ccad)");
-  if (!path.isEmpty()) openFile(path);
+  QString path = QFileDialog::getOpenFileName(this, "เปิดงาน", dir,
+                                              "งานช่างแคด (*.ccad);;SketchUp (*.skp *.dae *.obj);;"
+                                              "ไฟล์ 3D อื่น (*.step *.stp *.iges *.igs *.stl *.brep *.dae *.obj)");
+  if (path.isEmpty()) return;
+  if (QFileInfo(path).suffix().toLower() == "ccad") {
+    openFile(path);
+    return;
+  }
+  // a model from another program opens as a new job holding it
+  dirty = false;
+  newDoc();
+  importPath(path);
 }
 
 bool MainWindow::openFile(const QString& path) {
@@ -1731,12 +1741,141 @@ bool MainWindow::openFile(const QString& path) {
 }
 
 void MainWindow::importFile() {
-  QString path = QFileDialog::getOpenFileName(this, "นำเข้าไฟล์", QString(),
-                                              "ไฟล์ที่รองรับ (*.dxf *.step *.stp *.iges *.igs *.stl *.brep);;DXF (*.dxf);;STEP (*.step *.stp);;IGES (*.iges *.igs);;STL (*.stl)");
-  if (path.isEmpty()) return;
+  QString path = QFileDialog::getOpenFileName(
+      this, "นำเข้าไฟล์", QString(),
+      "ไฟล์ที่รองรับ (*.dxf *.step *.stp *.iges *.igs *.stl *.brep *.dae *.obj *.skp);;SketchUp (*.skp *.dae *.obj);;DXF (*.dxf);;"
+      "STEP (*.step *.stp);;IGES (*.iges *.igs);;STL (*.stl);;COLLADA (*.dae);;OBJ (*.obj)");
+  if (!path.isEmpty()) importPath(path);
+}
+
+// the library material closest to a colour from another program (glass when it is see-through)
+static QString nearestMat(const QColor& c, const QString& fallback) {
+  if (!c.isValid()) return fallback;
+  const bool see = c.alphaF() < 0.9;
+  double best = 1e18;
+  QString id = fallback;
+  for (const Mat& m : MatLib::get().mats) {
+    if (!m.tex.isEmpty() || see != (m.alpha < 0.95)) continue;
+    const double dr = m.color.redF() - c.redF(), dg = m.color.greenF() - c.greenF(), db = m.color.blueF() - c.blueF();
+    const double d = 0.3 * dr * dr + 0.59 * dg * dg + 0.11 * db * db;
+    if (d < best) {
+      best = d;
+      id = m.id;
+    }
+  }
+  return id;
+}
+
+// SketchUp: .skp is a closed format, so explain the export; .dae / .obj come in one part per group
+bool MainWindow::importSketchUp(const QString& path) {
+  const QString ext = QFileInfo(path).suffix().toLower();
+  if (ext == "skp") {
+    QMessageBox::information(
+        this, "ไฟล์ SketchUp (.skp)",
+        "ไฟล์ .skp เป็นรูปแบบปิดของ SketchUp โปรแกรมอื่นอ่านตรงๆ ไม่ได้\n\n"
+        "ให้ส่งออกจาก SketchUp ก่อน แล้วนำเข้าไฟล์นั้น (ได้ทีละกลุ่ม/คอมโพเนนต์ แยกเป็นชิ้น):\n"
+        "• SketchUp Pro / Make: ไฟล์ › ส่งออก › โมเดล 3D › COLLADA (.dae)  (แนะนำ หน่วยถูกเอง)\n"
+        "   หรือ OBJ (.obj)\n"
+        "• SketchUp เว็บ (ฟรี): ดาวน์โหลด › STL\n\n"
+        "จากนั้นกด นำเข้า (Ctrl+I) แล้วเลือกไฟล์ .dae / .obj / .stl");
+    return false;
+  }
+  QVector<MeshImport::Mesh> meshes;
+  QString err;
+  if (ext == "obj") {
+    double dx = 0, dy = 0, dz = 0;
+    if (!MeshImport::objExtent(path, dx, dy, dz, &err)) {
+      QMessageBox::warning(this, "นำเข้า OBJ", err);
+      return false;
+    }
+    // OBJ carries no units: choose them, seeing the size each one gives
+    QDialog dlg(this);
+    dlg.setWindowTitle("นำเข้า OBJ");
+    QVBoxLayout* v = new QVBoxLayout(&dlg);
+    v->addWidget(new QLabel("ไฟล์ OBJ ไม่บอกหน่วย · เลือกหน่วยที่ใช้ตอนส่งออก (ดูขนาดที่จะได้)"));
+    QComboBox* unit = new QComboBox;
+    const double sc[] = {1, 10, 1000, 25.4, 304.8};
+    const char* nm[] = {"มิลลิเมตร", "เซนติเมตร", "เมตร", "นิ้ว", "ฟุต"};
+    const double big = std::max({dx, dy, dz});
+    int guess = big < 300 ? 2 : big < 3000 ? 1 : 0;
+    for (int i = 0; i < 5; ++i)
+      unit->addItem(QString("%1  →  %2 × %3 × %4 มม.").arg(QString::fromUtf8(nm[i]), QString::number(dx * sc[i], 'f', 0),
+                                                         QString::number(dy * sc[i], 'f', 0), QString::number(dz * sc[i], 'f', 0)));
+    unit->setCurrentIndex(guess);
+    v->addWidget(unit);
+    QCheckBox* yUp = new QCheckBox("แกน Y ชี้ขึ้น (ค่าปกติของ SketchUp 'Swap YZ' และโปรแกรมส่วนใหญ่)");
+    yUp->setChecked(true);
+    v->addWidget(yUp);
+    QDialogButtonBox* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    v->addWidget(bb);
+    if (dlg.exec() != QDialog::Accepted) return false;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = MeshImport::readObj(path, sc[unit->currentIndex()], yUp->isChecked(), meshes, &err);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+      QMessageBox::warning(this, "นำเข้า OBJ", err);
+      return false;
+    }
+  } else {
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = MeshImport::readDae(path, meshes, &err);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+      QMessageBox::warning(this, "นำเข้า COLLADA", err);
+      return false;
+    }
+  }
+  qint64 tris = 0;
+  for (const auto& m : meshes) tris += m.tris.size();
+  if (tris > 600000) {
+    QMessageBox::warning(this, "นำเข้า",
+                         QString("โมเดลมี %L1 สามเหลี่ยม มากเกินไป (เกิน 600,000) · ลบของตกแต่งหรือต้นไม้/คนใน SketchUp ก่อนส่งออก").arg(tris));
+    return false;
+  }
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  pushUndo();
+  int added = 0, skipped = 0;
+  for (const auto& m : meshes) {
+    QString e;
+    TopoDS_Shape s = FileIO::meshShape(m, &e);
+    if (s.IsNull()) {
+      ++skipped;
+      continue;
+    }
+    Feature f;
+    f.type = FT::Import;
+    f.id = model.newId();
+    f.name = m.name;
+    f.data = Model::shapeToText(s);
+    f.mode = M_NEW;
+    f.body = model.addBody(m.name, nearestMat(m.color, defaultMat()));
+    model.feats.push_back(f);
+    ++added;
+  }
+  rebuild();
+  view->fitAll();
+  QApplication::restoreOverrideCursor();
+  if (!added) {
+    QMessageBox::warning(this, "นำเข้า", "ไม่ได้ชิ้นงานจากไฟล์นี้");
+    return false;
+  }
+  toast(QString("นำเข้า %1 ชิ้น (%L2 สามเหลี่ยม)%3 · แต่ละกลุ่ม/คอมโพเนนต์เป็น 1 ชิ้น ย้าย หมุน ใส่วัสดุ ตัด Section ได้")
+            .arg(added)
+            .arg(tris)
+            .arg(skipped ? QString(" · ข้าม %1 กลุ่มที่ไม่มีผิว").arg(skipped) : QString()));
+  return true;
+}
+
+void MainWindow::importPath(const QString& path) {
   QString ext = QFileInfo(path).suffix().toLower();
   if (ext == "dxf") {
     importDxf(path);
+    return;
+  }
+  if (ext == "skp" || ext == "dae" || ext == "obj") {
+    importSketchUp(path);
     return;
   }
   TopoDS_Shape s;

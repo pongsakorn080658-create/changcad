@@ -214,6 +214,7 @@ static TopoDS_Shape meshToSolid(const Handle(Poly_Triangulation)& tri, QString* 
   TopoDS_Shell shell;
   b.MakeShell(shell);
   int faces = 0;
+  QHash<quint64, int> uses;  // a closed solid uses every edge twice
   for (int t = 1; t <= tri->NbTriangles(); ++t) {
     int i1, i2, i3;
     tri->Triangle(t).Get(i1, i2, i3);
@@ -229,11 +230,18 @@ static TopoDS_Shape meshToSolid(const Handle(Poly_Triangulation)& tri, QString* 
     if (!mf.IsDone()) continue;
     b.Add(shell, mf.Face());
     ++faces;
+    for (auto [a, c] : {std::pair{i1, i2}, std::pair{i2, i3}, std::pair{i3, i1}})
+      ++uses[(quint64(std::min(a, c)) << 32) | quint64(std::max(a, c))];
   }
   if (faces == 0) {
     if (err) *err = "ไม่พบสามเหลี่ยมที่ใช้ได้ในไฟล์";
     return TopoDS_Shape();
   }
+  bool closed = true;
+  for (int u : uses)
+    if (u != 2) closed = false;
+  if (!closed) return shell;  // open surfaces (a SketchUp wall, a single face) stay a skin, not a fake solid
+  shell.Closed(Standard_True);
   BRepBuilderAPI_MakeSolid ms(shell);
   if (ms.IsDone()) {
     TopoDS_Solid so = ms.Solid();
@@ -241,6 +249,22 @@ static TopoDS_Shape meshToSolid(const Handle(Poly_Triangulation)& tri, QString* 
     return so;
   }
   return shell;
+}
+
+TopoDS_Shape meshShape(const MeshImport::Mesh& m, QString* err) {
+  if (m.pts.isEmpty() || m.tris.isEmpty()) {
+    if (err) *err = "ไม่มีผิวในชิ้นนี้";
+    return TopoDS_Shape();
+  }
+  Handle(Poly_Triangulation) tri = new Poly_Triangulation(int(m.pts.size()), int(m.tris.size()), Standard_False);
+  for (int i = 0; i < m.pts.size(); ++i) tri->SetNode(i + 1, m.pts[i]);
+  for (int i = 0; i < m.tris.size(); ++i) tri->SetTriangle(i + 1, Poly_Triangle(m.tris[i][0] + 1, m.tris[i][1] + 1, m.tris[i][2] + 1));
+  try {
+    return meshToSolid(tri, err);
+  } catch (Standard_Failure& e) {
+    if (err) *err = QString("สร้างผิวไม่สำเร็จ: %1").arg(e.GetMessageString());
+  }
+  return TopoDS_Shape();
 }
 
 bool importShape(const QString& path, TopoDS_Shape& out, QString* err) {
