@@ -882,7 +882,7 @@ void Viewer::keepCopying(const QPoint& pos) {
 }
 
 bool Viewer::busy() const {
-  return stage >= 1 || !bpath.isEmpty() || mvStage == 2 || dragOn || pushActive || weldFirst || dropBody || rtStage >= 2 ||
+  return stage >= 1 || !bpath.isEmpty() || mvStage == 2 || dragOn || pushActive || weldFirst || dropBody || rtStage >= 2 || secStage > 0 ||
          !measure.isEmpty();
 }
 
@@ -1003,6 +1003,7 @@ void Viewer::commitMove(int body, const gp_Trsf& t, bool copy) {
 bool Viewer::buildTool() const {
   switch (cur) {
     case Tool::Stretch:
+    case Tool::Section:
     case Tool::Copy:
     case Tool::Column:
     case Tool::TieCol:
@@ -1640,6 +1641,25 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
 bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
   if (cur == Tool::Rotate || cur == Tool::Mirror) return rotMirTyped(n, text);
   const QString low = text.trimmed().toLower();
+  if (cur == Tool::Section) {
+    if (secStage == 1) {  // depth from the picked face
+      const gp_Dir fn = secFace.Axis().Direction();
+      secPln = gp_Pln(secFace.Location().Translated(gp_Vec(fn) * -n[0]), fn);
+      secStage = 0;
+      clearPreview();
+      clearSnap();
+      setCustomSection(gp_Pln(secPln.Location(), fn.Reversed()), false);  // keep the inside of the part
+      setStatus(QString("ตัดลึกจากหน้า %1 มม. แล้ว").arg(fmt(n[0])));
+      return true;
+    }
+    if (secStage == 0) {  // a height: a plan cut, keeping what is below
+      setCustomSection(gp_Pln(gp_Pnt(0, 0, n[0]), gp_Dir(0, 0, -1)), false);
+      setStatus(QString("ตัดนอนที่ระดับ +%1 แล้ว (ดูแบบแปลน) · กด 'มุมบน' เพื่อมองลงมา").arg(fmt(n[0])));
+      return true;
+    }
+    setStatus("คลิกจุดที่สองของแนวตัด");
+    return true;
+  }
   if (cur == Tool::Stretch) {
     if (strEnd < 0) {
       setStatus("คลิกใกล้ปลายชิ้นที่จะยืด/หดก่อน แล้วพิมพ์ความยาวใหม่");

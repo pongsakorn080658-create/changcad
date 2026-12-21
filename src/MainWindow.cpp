@@ -442,6 +442,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   sc(QKeySequence("P"), [this] { setTool(Tool::Push); });
   sc(QKeySequence("F"), [this] { setTool(Tool::Fillet); });
   sc(QKeySequence("S"), [this] { setTool(Tool::Stretch); });
+  sc(QKeySequence("Shift+X"), [this] { setTool(Tool::Section); });
   sc(QKeySequence(Qt::Key_F7), [this] {
     if (gridAct) gridAct->toggle();
   });
@@ -1003,7 +1004,7 @@ QWidget* MainWindow::buildRibbon() {
     static_cast<QHBoxLayout*>(static_cast<QVBoxLayout*>(g->layout())->itemAt(0)->layout())->addWidget(del);
   }
   group("วัสดุ", {toolButton("paint", "ใส่วัสดุ", Tool::Paint, "B")});
-  group("ตรวจสอบ", {toolButton("measure", "วัดระยะ", Tool::Measure, "D")});
+  group("ตรวจสอบ", {toolButton("measure", "วัดระยะ", Tool::Measure, "D"), toolButton("section", "ตัด Section", Tool::Section, "Shift+X")});
   l->addStretch(1);
 
   // assembly page toolbar
@@ -1270,7 +1271,7 @@ QWidget* MainWindow::buildCenter() {
   bl->addWidget(btn2d);
 
   QComboBox* secBox = new QComboBox;
-  secBox->addItems({"ปิดตัด Section", "ตัดนอน (แกน Z)", "ตัดตั้ง (แกน X)", "ตัดตั้ง (แกน Y)"});
+  secBox->addItems({"ปิดตัด Section", "ตัดนอน (แกน Z)", "ตัดตั้ง (แกน X)", "ตัดตั้ง (แกน Y)", "ตัดตามที่คลิก"});
   secBox->setToolTip("ตัดผ่าดูภายในชิ้นงาน (Section Cut) ทั้งแนวตั้งและแนวนอน");
   QSlider* secSlider = new QSlider(Qt::Horizontal);
   secSlider->setRange(0, 100);
@@ -1298,6 +1299,13 @@ QWidget* MainWindow::buildCenter() {
 
   view = new Viewer;
   l->addWidget(view, 1);
+  // the section tool moves the cut: show it here, so the slider then slides that cut
+  connect(view, &Viewer::sectionChanged, this, [secBox, secSlider](int axis, int percent) {
+    QSignalBlocker b1(secBox), b2(secSlider);
+    secBox->setCurrentIndex(axis);
+    secSlider->setValue(percent);
+    secSlider->setVisible(axis > 0);
+  });
 
   QWidget* hb = new QWidget;
   hb->setObjectName("hintbar");

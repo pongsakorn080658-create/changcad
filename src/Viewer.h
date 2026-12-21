@@ -37,7 +37,9 @@ enum class Tool {
   // kits: stairs, spiral stairs, door / window sets, composite cladding, aluminium notch and drill, cut list
   Stair, Spiral, DoorWin, Clad, Notch, Drill, CutList,
   // aluminium: corner joints, dividing a frame into bays, the profile library, the wind check
-  Corner, Divide, ProfLib, Wind, Stretch
+  Corner, Divide, ProfLib, Wind, Stretch,
+  // every page: a section plane put where it is clicked (a face, or a line of two points)
+  Section
 };
 
 class BodyPrs;
@@ -74,7 +76,11 @@ public:
   void setViewDir(int which);             // 0 iso, 1 top, 2 front, 3 right, 4 left, 5 back
   void setStyle(int s);                   // 0 shaded + edges, 1 shaded, 2 wireframe
   void setProjection(bool perspective);
-  void setSectionCut(int axis, double ratio);  // 0=off, 1=Z(ตัดนอน), 2=X(ตัดตั้ง X), 3=Y(ตัดตั้ง Y)
+  void setSectionCut(int axis, double ratio);  // 0=off, 1=Z(ตัดนอน), 2=X(ตัดตั้ง X), 3=Y(ตัดตั้ง Y), 4=ตามที่คลิก
+  void flipSection();                          // keep the other side of the cut
+  void setCustomSection(const gp_Pln& pln, bool awayFromEye);  // cut along any plane (the section tool)
+  int sectionAxis() const { return clipAxis; }
+  bool sectionFlipped() const { return clipFlip; }
   void set2DMode(bool on);
   bool is2DMode() const { return mode2D; }
   void setPaintMaterial(const QString& id) { paintMat = id; }
@@ -131,6 +137,7 @@ signals:
   void pickMany(QVector<int> ids, int mode);   // parts picked by a box or a click with Ctrl / Shift: 0 replace, 1 add, 2 toggle
   void contextAt(int body, QPoint global);    // right click (no drag) on a part or on empty space
   void stretchMember(int body, int end, double len);
+  void sectionChanged(int axis, int percent);  // the cut moved by the section tool (for the bottom bar)
   void planMoved(int planId, gp_Vec by);  // a CAD drawing moved by two points  // stretch / shorten a member at one end to a new length
   void divideAt(int feat, double x, double y);  // a click on a door / window frame with the divide tool (mm from its bottom left)
 
@@ -253,6 +260,15 @@ private:
   Handle(Graphic3d_ClipPlane) clipPlane;
   int clipAxis = 0;
   double clipRatio = 0.5;
+  bool clipFlip = false;
+  // section tool: 0 waiting, 1 a face picked (the cut follows the mouse along its normal), 2 the first point of a line
+  int secStage = 0;
+  gp_Pln secFace, secPln{gp_Pnt(0, 0, 0), gp_Dir(0, 0, -1)};
+  gp_Pnt secA;
+  double secOff = 0;
+  void sectionMove(const QPoint& pos);
+  bool sectionRange(const gp_Dir& n, double& d0, double& d1, gp_Pnt* centre = nullptr, double* size = nullptr) const;
+  void showSectionPlane(const gp_Pln& pln);
   bool mode2D = false;
   Handle(AIS_ViewCube) cube;
   QVector<Handle(AIS_InteractiveObject)> gridObjs;

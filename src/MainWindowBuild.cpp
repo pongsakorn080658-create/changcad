@@ -105,6 +105,7 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Drill, "เจาะรูอลูมิเนียม: คลิกหน้าโปรไฟล์ ได้รูเรียงตามยาวตามระยะที่ตั้ง หรือรูเดียวตรงจุดคลิก · ทะลุทั้งชิ้นหรือแค่ผนังเดียว"},
       {Tool::CutList, "รายการผลิต: รายการตัดทุกท่อนพร้อมมุมตัดและรู ผังตัดเส้น 6 ม. ผังวางแผ่น ACP อุปกรณ์และกระจก แบบผลิตรายชิ้น · ส่งออก PDF DXF CSV"},
       {Tool::Corner, "ต่อมุมอลูมิเนียม: คลิกชิ้นหลักแล้วคลิกชิ้นที่มาชน ตัดมุม 45° ชนฉาก หรือบากตามรูปหน้าตัด พร้อมฉากยึดและสกรู · กดต่อมุมทุกจุดอัตโนมัติได้"},
+      {Tool::Section, "ตัด Section (Shift+X): คลิกหน้าชิ้นงานแล้วเลื่อนเข้าไป หรือคลิก 2 จุดเป็นแนวตัด หรือพิมพ์ความสูงเพื่อตัดนอนดูแปลน"},
       {Tool::Stretch, "ยืด/หด (S): คลิกชิ้นเหล็ก / อลูมิเนียม / เสา / คาน ใกล้ปลายที่จะยืด แล้วคลิกจุดใหม่ หรือพิมพ์ความยาว"},
       {Tool::Divide, "แบ่งช่องกรอบ: คลิกบนกรอบประตูหน้าต่างเพื่อเพิ่มเสากลาง คานกลาง แล้วเลือกแต่ละช่องเป็น ช่องแสง บานเลื่อน บานเปิด บานกระทุ้ง หรือประตู"},
       {Tool::ProfLib, "คลังหน้าตัด: กล่อง มัลเลียน ทรานซัม ซีรีส์บานเลื่อน บานเปิด ประตู ฉาก ราง ท่อ พร้อมน้ำหนัก กก./ม. และค่า Ix Iy · กดใช้กับชิ้นที่เลือก"},
@@ -1030,7 +1031,7 @@ void MainWindow::fillToolSettings() {
                                              {Tool::Glass, "กระจก"}, {Tool::Panel, "แผ่นคอมโพสิต (ACP)"}, {Tool::Sheet, "แผ่นชีทอลูมิเนียม"},
                                              {Tool::Stair, "บันได"}, {Tool::Spiral, "บันไดวน"}, {Tool::DoorWin, "ชุดประตูหน้าต่าง"},
                                              {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"},
-                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}};
+                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}};
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
@@ -1457,6 +1458,43 @@ void MainWindow::fillToolSettings() {
                              "หรือพิมพ์ <b>2400</b> = ยาวใหม่ · <b>+200</b> = ยืดอีก · <b>-150</b> = หดลง แล้ว Enter<br><br>"
                              "ใช้ได้กับโปรไฟล์อลูมิเนียม เหล็กรูปพรรณ เสา คาน (ทั้งชิ้นที่ย้ายหรือคัดลอกมา) · "
                              "มุมที่ต่อไว้ ระยะในรายการตัด และแบบผลิตเปลี่ยนตามให้เอง");
+      i->setWordWrap(true);
+      i->setObjectName("muted");
+      propsLay->addWidget(i);
+      break;
+    }
+    case Tool::Section: {
+      sub->setText("ตัดผ่าดูข้างใน ตรงไหนก็ได้ · งานจริงไม่ถูกตัด แค่ซ่อนส่วนหน้าแนวตัด");
+      if (form) {
+        propsLay->addLayout(form);
+        form = nullptr;
+      }
+      QHBoxLayout* row = new QHBoxLayout;
+      QPushButton* flip = new QPushButton("กลับด้าน");
+      flip->setToolTip("ดูอีกฝั่งของแนวตัด");
+      connect(flip, &QPushButton::clicked, this, [this] { view->flipSection(); });
+      QPushButton* off = new QPushButton("ปิดการตัด");
+      connect(off, &QPushButton::clicked, this, [this] {
+        view->setSectionCut(0, 0.5);
+        emit view->sectionChanged(0, 50);
+      });
+      row->addWidget(flip);
+      row->addWidget(off);
+      propsLay->addLayout(row);
+      QHBoxLayout* lv = new QHBoxLayout;
+      for (int z : {1200, 3000 + 1200, 6000 + 1200}) {
+        QPushButton* b = new QPushButton(QString("ตัดนอน +%1").arg(z));
+        b->setToolTip("ตัดนอนที่ระดับนี้ (ดูแบบแปลนชั้นนั้น)");
+        connect(b, &QPushButton::clicked, this, [this, z] { view->setCustomSection(gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, -1)), false); });
+        lv->addWidget(b);
+      }
+      propsLay->addLayout(lv);
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>"
+                             "<b>ตัดจากหน้า</b> คลิกหน้าผนัง/พื้น/เสา แล้วเลื่อนเมาส์เข้าไปในชิ้นงานแล้วคลิก (หรือพิมพ์ระยะลึก เช่น 500)<br>"
+                             "<b>ตัดตามเส้น</b> คลิก 2 จุดบนพื้นหรือแปลน ได้รูปตัดตั้งตามเส้นนั้น (สแนปกับแปลนได้)<br>"
+                             "<b>ตัดนอน</b> พิมพ์ความสูง เช่น 1200 แล้ว Enter ได้แปลนที่ระดับนั้น<br><br>"
+                             "จะเห็นฝั่งที่อยู่ไกลตาเสมอ · กด 'กลับด้าน' ดูอีกฝั่ง · เลื่อนแนวตัดต่อได้ที่แถบล่าง (ตัดตามที่คลิก + แถบเลื่อน) · "
+                             "การตัดยังอยู่หลังเปลี่ยนเครื่องมือ จนกด 'ปิดการตัด'");
       i->setWordWrap(true);
       i->setObjectName("muted");
       propsLay->addWidget(i);

@@ -461,7 +461,8 @@ void Viewer::applyModes() {
     case Tool::Cut:
     case Tool::DoorWin:
     case Tool::Notch:
-    case Tool::Drill: faces = true; break;
+    case Tool::Drill:
+    case Tool::Section: faces = true; break;
     case Tool::Clad: whole = true; break;
     case Tool::Move:
     case Tool::JFix:
@@ -593,29 +594,22 @@ void Viewer::setSectionCut(int axis, double ratio) {
       view->RemoveClipPlane(clipPlane);
       clipPlane.Nullify();
     }
+    clipFlip = false;
     redraw();
     return;
   }
-  Bnd_Box bb;
-  if (model) {
-    for (const Body& b : model->bodies) {
-      if (model->bodyShown(b) && model->shape.contains(b.id) && !model->shape[b.id].IsNull())
-        BRepBndLib::Add(model->placedShape(b.id), bb);
-    }
+  // the cut's normal points to the side that is kept; the slider runs it across the parts
+  const gp_Dir n = clipAxis == 1 ? gp_Dir(0, 0, -1) : clipAxis == 2 ? gp_Dir(-1, 0, 0) : clipAxis == 3 ? gp_Dir(0, -1, 0) : secPln.Axis().Direction();
+  double d0 = 0, d1 = 0;
+  gp_Pnt c;
+  if (!sectionRange(n, d0, d1, &c)) {
+    d0 = -100;
+    d1 = 100;
   }
-  double x0 = -100, y0 = -100, z0 = 0, x1 = 100, y1 = 100, z1 = 100;
-  if (!bb.IsVoid()) bb.Get(x0, y0, z0, x1, y1, z1);
-  gp_Pln pln;
-  if (clipAxis == 1) {
-    double z = z0 + (z1 - z0) * clipRatio;
-    pln = gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, -1));
-  } else if (clipAxis == 2) {
-    double x = x0 + (x1 - x0) * clipRatio;
-    pln = gp_Pln(gp_Pnt(x, 0, 0), gp_Dir(-1, 0, 0));
-  } else {
-    double y = y0 + (y1 - y0) * clipRatio;
-    pln = gp_Pln(gp_Pnt(0, y, 0), gp_Dir(0, -1, 0));
-  }
+  const double d = d0 + (d1 - d0) * clipRatio;
+  const gp_Pnt o = c.Translated(gp_Vec(n) * (d - gp_Vec(c.XYZ()).Dot(gp_Vec(n))));
+  gp_Pln pln(o, clipFlip ? n.Reversed() : n);
+  if (clipAxis == 4) secPln = gp_Pln(o, n);
   if (clipPlane.IsNull()) {
     clipPlane = new Graphic3d_ClipPlane(pln);
     clipPlane->SetCapping(Standard_True);
@@ -626,6 +620,73 @@ void Viewer::setSectionCut(int axis, double ratio) {
     clipPlane->SetOn(Standard_True);
   }
   redraw();
+}
+
+// how far the shown parts reach along a direction (and their middle and size), for placing a cut
+bool Viewer::sectionRange(const gp_Dir& n, double& d0, double& d1, gp_Pnt* centre, double* size) const {
+  Bnd_Box bb;
+  if (model) {
+    for (const Body& b : model->bodies)
+      if (model->bodyShown(b) && model->shape.contains(b.id) && !model->shape[b.id].IsNull()) BRepBndLib::Add(model->placedShape(b.id), bb);
+  }
+  if (bb.IsVoid()) {
+    if (centre) *centre = gp_Pnt(0, 0, 0);
+    if (size) *size = 2000;
+    return false;
+  }
+  double x0, y0, z0, x1, y1, z1;
+  bb.Get(x0, y0, z0, x1, y1, z1);
+  d0 = 1e300;
+  d1 = -1e300;
+  for (int i = 0; i < 8; ++i) {
+    const gp_Pnt p(i & 1 ? x1 : x0, i & 2 ? y1 : y0, i & 4 ? z1 : z0);
+    const double d = gp_Vec(p.XYZ()).Dot(gp_Vec(n));
+    d0 = std::min(d0, d);
+    d1 = std::max(d1, d);
+  }
+  if (centre) *centre = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  if (size) *size = std::max(1000.0, gp_Pnt(x0, y0, z0).Distance(gp_Pnt(x1, y1, z1)));
+  if (d1 - d0 < 1) {
+    d0 -= 50;
+    d1 += 50;
+  }
+  return true;
+}
+
+void Viewer::flipSection() {
+  if (clipAxis == 0) return;
+  clipFlip = !clipFlip;
+  setSectionCut(clipAxis, clipRatio);
+}
+
+// the section tool's cut: any plane, keeping the side away from the eye (so you look into the cut)
+void Viewer::setCustomSection(const gp_Pln& pln, bool awayFromEye) {
+  gp_Dir n = pln.Axis().Direction();
+  if (awayFromEye && !view.IsNull()) {
+    const gp_Pnt eye = view->Camera()->Eye();
+    if (gp_Vec(pln.Location(), eye).Dot(gp_Vec(n)) > 0) n.Reverse();
+  }
+  secPln = gp_Pln(pln.Location(), n);
+  clipFlip = false;
+  double d0 = 0, d1 = 0;
+  double r = 0.5;
+  if (sectionRange(n, d0, d1)) r = (gp_Vec(pln.Location().XYZ()).Dot(gp_Vec(n)) - d0) / (d1 - d0);
+  // a cut outside the parts would hide nothing or everything: keep it just inside
+  r = std::clamp(r, 0.0, 1.0);
+  clipAxis = 4;
+  clipRatio = r;
+  // put the plane through the clicked point exactly (the ratio only matters for the slider)
+  if (clipPlane.IsNull()) {
+    clipPlane = new Graphic3d_ClipPlane(secPln);
+    clipPlane->SetCapping(Standard_True);
+    clipPlane->SetOn(Standard_True);
+    if (!view.IsNull()) view->AddClipPlane(clipPlane);
+  } else {
+    clipPlane->SetEquation(secPln);
+    clipPlane->SetOn(Standard_True);
+  }
+  redraw();
+  emit sectionChanged(4, int(std::lround(r * 100)));
 }
 
 void Viewer::set2DMode(bool on) {
@@ -910,8 +971,8 @@ void Viewer::sayHint() {
                                 "ดรอปพื้น", "โปรไฟล์อลูมิเนียม", "ผนังกระจก (Curtain wall)", "กระจก", "แผ่นคอมโพสิต", "แผ่นชีทอลูมิเนียม",
                                 "หมุน", "สะท้อน (Mirror)", "เสาเอ็น", "ตัดเจาะ",
                                 "บันได", "บันไดวน", "ชุดประตูหน้าต่าง", "หุ้มคอมโพสิต", "บากอลูมิเนียม", "เจาะรูอลูมิเนียม", "รายการตัด",
-                                "ต่อมุมอลูมิเนียม", "แบ่งช่องกรอบ", "คลังหน้าตัด", "ตรวจแรงลม", "ยืด/หดชิ้นงาน"};
-  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Stretch) + 1, "a name for every tool");
+                                "ต่อมุมอลูมิเนียม", "แบ่งช่องกรอบ", "คลังหน้าตัด", "ตรวจแรงลม", "ยืด/หดชิ้นงาน", "ตัด Section"};
+  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Section) + 1, "a name for every tool");
   emit hint(QString::fromUtf8(names[int(cur)]), toolHint());
 }
 
@@ -941,6 +1002,7 @@ void Viewer::cancel() {
   weldFirst = 0;
   strBody = 0;
   strEnd = -1;
+  secStage = 0;
   dropBody = 0;
   lockAxis = shiftAxis = -1;
   clearSnap();

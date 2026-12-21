@@ -7,6 +7,8 @@
 #include "ViewerPrs.h"
 
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <gp_Ax3.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRep_Builder.hxx>
@@ -33,6 +35,7 @@ bool Viewer::kitTool() const {
     case Tool::Drill:
     case Tool::Corner:
     case Tool::Stretch:
+    case Tool::Section:
     case Tool::Divide: return true;
     default: return false;
   }
@@ -279,6 +282,50 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       setStatus(QString("ยาว %1 มม. · เลื่อนเมาส์แล้วคลิกจุดใหม่ (สแนปได้) หรือพิมพ์ความยาวใหม่ / +ยืด / -หด แล้ว Enter").arg(n0(strLen0)));
       return true;
     }
+    case Tool::Section: {
+      if (secStage == 1) {  // the depth along the face is chosen
+        secStage = 0;
+        clearPreview();
+        clearSnap();
+        // keep the inside of the part (behind the face), so the cut opens it towards you
+        setCustomSection(gp_Pln(secPln.Location(), secPln.Axis().Direction().Reversed()), false);
+        setStatus("ตัดแล้ว · คลิกหน้าอื่นเพื่อตัดใหม่ · 'กลับด้าน' ในแผงค่าถ้าอยากเห็นอีกฝั่ง · 'ปิดการตัด' เมื่อเสร็จ");
+        return true;
+      }
+      if (secStage == 2) {  // the second point of a section line drawn on the ground
+        const Plane3 lv = levelPlane(secA.Z());
+        SnapPt s = snapAt(pos, &lv, &secA, 0);
+        gp_Vec d(secA, s.p);
+        d.SetZ(0);
+        if (d.Magnitude() < 1) {
+          setStatus("คลิกจุดที่สองให้ห่างจากจุดแรก");
+          return true;
+        }
+        secStage = 0;
+        clearPreview();
+        clearSnap();
+        setCustomSection(gp_Pln(secA, gp_Dir(-d.Y(), d.X(), 0)), true);
+        setStatus("ตัดตามแนวเส้นแล้ว (เห็นฝั่งที่อยู่ไกลตา) · 'กลับด้าน' ในแผงค่าเพื่อดูอีกฝั่ง");
+        return true;
+      }
+      Plane3 fp;
+      if (h.k == Hit::Face && h.body && Model::facePlane(h.face, fp)) {
+        secFace = gp_Pln(h.hasP ? h.p : fp.o, fp.n);
+        secPln = secFace;
+        secOff = 0;
+        secStage = 1;
+        showSectionPlane(secPln);
+        setStatus("เลื่อนเมาส์เข้าไปในชิ้นงานแล้วคลิก หรือพิมพ์ระยะลึกจากหน้านี้ เช่น 500 แล้ว Enter · Esc ยกเลิก");
+        return true;
+      }
+      // not on a flat face: the first point of a section line (like a cut line on the plan)
+      const Plane3 lv = levelPlane(0);
+      SnapPt s = snapAt(pos, &lv, nullptr, 0);
+      secA = s.p;
+      secStage = 2;
+      setStatus("คลิกจุดที่สองของแนวตัด (ลากเส้นผ่านอาคาร) · ตัดตั้งตามเส้นนี้");
+      return true;
+    }
     case Tool::Divide: {
       const int fid = h.body ? Build::openingOf(*model, h.body) : 0;
       const Feature* f = fid ? model->feat(fid) : nullptr;
@@ -381,6 +428,10 @@ void Viewer::kitMove(const QPoint& pos) {
     divideHover(pos);
     return;
   }
+  if (cur == Tool::Section) {
+    sectionMove(pos);
+    return;
+  }
   if (cur == Tool::Stretch && strEnd >= 0) {
     stretchMove(pos);
     return;
@@ -460,6 +511,11 @@ QString Viewer::kitHint() const {
     case Tool::Stretch:
       return strEnd < 0 ? QString("คลิกชิ้นใกล้ปลายที่จะยืด/หด (เหล็ก อลูมิเนียม เสา คาน) · ปลายนั้นจะขยับตามแนวชิ้น ปลายอีกข้างอยู่กับที่")
                         : QString("คลิกจุดใหม่ของปลาย (สแนปกับชิ้นอื่นได้) หรือพิมพ์ความยาวใหม่ เช่น 2400 / +200 / -150 แล้ว Enter");
+    case Tool::Section:
+      return secStage == 1   ? QString("เลื่อนเมาส์เข้าไปในชิ้นงานแล้วคลิก หรือพิมพ์ระยะลึกจากหน้า แล้ว Enter")
+             : secStage == 2 ? QString("คลิกจุดที่สองของแนวตัด")
+                             : QString("คลิกหน้าชิ้นงาน (ผนัง พื้น เสา) แล้วเลื่อนเข้าไปตัด · หรือคลิก 2 จุดบนพื้นเป็นแนวตัดตั้ง · "
+                                       "หรือพิมพ์ความสูงเช่น 1200 แล้ว Enter = ตัดนอนดูแปลน");
     case Tool::Divide: {
       static const char* modes[] = {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง (แบ่งแนวนอน)", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง"};
       const int m = std::clamp(int(tp.value("div.mode")), 0, 3);
@@ -468,4 +524,66 @@ QString Viewer::kitHint() const {
     }
     default: return QString();
   }
+}
+
+// ---------------------------------------------------------------- section tool
+// the point of a line (base, a) nearest the mouse's ray
+static gp_Pnt nearestOnLine(const gp_Pnt& base, const gp_Dir& a, const gp_Pnt& o, const gp_Dir& v) {
+  const gp_Vec w0(o, base);
+  const double b = gp_Vec(a).Dot(gp_Vec(v)), d = gp_Vec(a).Dot(w0), e = gp_Vec(v).Dot(w0);
+  const double den = 1 - b * b;
+  if (den < 1e-9) return base;
+  return base.Translated(gp_Vec(a) * ((b * e - d) / den));
+}
+
+// a see-through square on the cut plane, big enough to cover the parts
+void Viewer::showSectionPlane(const gp_Pln& pln) {
+  const gp_Dir n = pln.Axis().Direction();
+  double d0 = 0, d1 = 0, size = 2000;
+  gp_Pnt c;
+  sectionRange(n, d0, d1, &c, &size);
+  // the square's middle: the parts' middle carried onto the plane
+  const gp_Pnt o = c.Translated(gp_Vec(n) * gp_Vec(c, pln.Location()).Dot(gp_Vec(n)));
+  const gp_Pln at(gp_Ax3(o, n, pln.Position().XDirection()));
+  const double h = size * 0.6;
+  TopoDS_Face f = BRepBuilderAPI_MakeFace(at, -h, h, -h, h).Face();
+  showPreview(f, true, rgb(BLUE));
+}
+
+void Viewer::sectionMove(const QPoint& pos) {
+  if (secStage == 1) {
+    // follow the mouse along the face's normal (stays on the face's own line through the clicked point)
+    const gp_Pnt base = secFace.Location();
+    const gp_Dir n = secFace.Axis().Direction();
+    gp_Pnt ro;
+    gp_Dir rv;
+    if (!ray(pos, ro, rv)) return;
+    double t = 0;
+    if (std::abs(gp_Vec(n).Dot(gp_Vec(rv))) < 0.995) {
+      const gp_Pnt q = nearestOnLine(base, n, ro, rv);
+      t = gp_Vec(base, q).Dot(gp_Vec(n));
+    }
+    const double gs = gridSnap();
+    if (gs > 0) t = std::round(t / gs) * gs;
+    secOff = -t;  // positive = into the part
+    secPln = gp_Pln(base.Translated(gp_Vec(n) * t), n);
+    showSectionPlane(secPln);
+    setStatus(QString("ลึกจากหน้า %1 มม. · คลิกเพื่อตัดตรงนี้ หรือพิมพ์ระยะแล้ว Enter").arg(n0(secOff)));
+    return;
+  }
+  if (secStage == 2) {
+    const Plane3 lv = levelPlane(secA.Z());
+    SnapPt s = snapAt(pos, &lv, &secA, 0);
+    showSnap(s, &secA);
+    gp_Vec d(secA, s.p);
+    d.SetZ(0);
+    if (d.Magnitude() < 1) return;
+    showSectionPlane(gp_Pln(gp_Ax3(secA, gp_Dir(-d.Y(), d.X(), 0), gp_Dir(d))));
+    setStatus(QString("แนวตัดยาว %1 มม. · คลิกจุดที่สอง").arg(n0(d.Magnitude())));
+    return;
+  }
+  // waiting: show the snap so the first point of a line lands on the plan
+  const Plane3 lv = levelPlane(0);
+  SnapPt s = snapAt(pos, &lv, nullptr, 0);
+  showSnap(s, nullptr);
 }

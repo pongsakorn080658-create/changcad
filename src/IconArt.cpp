@@ -651,6 +651,14 @@ const QHash<QString, Maker>& makers() {
                      "<path d='M14.5 5.5h7M19 3.4l2.4 2.1L19 7.6' fill='none' stroke='#2f6fe4' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/>"
                      "<path d='M2.5 17.6v3M19.5 17.6v3M2.5 19.1h17' stroke='#47515c' stroke-width='.7'/>");
        }},
+      {"section", [] {
+         // a block cut open by a blue plane: the cut face hatched, the plane's arrow showing the side kept
+         return wrap("<path d='M3 8.5l6-4h11v11l-6 4H3Z' fill='#cfd6de' stroke='#47515c' stroke-width='.7'/>"
+                     "<path d='M3 8.5h11v11M14 8.5l6-4' fill='none' stroke='#47515c' stroke-width='.7'/>"
+                     "<path d='M8.5 2.5l4-2.2v15.4l-4 2.6Z' fill='#5b9cec' fill-opacity='.55' stroke='#2f6fe4' stroke-width='.8'/>"
+                     "<path d='M4.5 11l3-2M4.5 14l3-2M4.5 17l3-2' stroke='#e0563b' stroke-width='.7'/>"
+                     "<path d='M13.5 21.5h7M18.6 19.6l2.1 1.9-2.1 1.9' fill='none' stroke='#2f6fe4' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/>");
+       }},
       {"wind", [] {
          // a mullion bending under wind
          return wrap("<path d='M15.5 2.5C18.3 8 18.3 16 15.5 21.5' fill='none' stroke='#8e9aa8' stroke-width='3.2' stroke-linecap='round'/>"
