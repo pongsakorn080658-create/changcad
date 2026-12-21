@@ -534,8 +534,18 @@ void MainWindow::importDxf(const QString& path) {
   double lastZ = 0;
   for (const PlanRef& p : model.plans) lastZ = std::max(lastZ, p.z + 3000);
   level->setValue(model.plans.isEmpty() ? 0 : lastZ);
+  QComboBox* placeBox = new QComboBox;
+  placeBox->addItem("แปลน · วางนอน", 0);
+  placeBox->addItem("รูปตัด / รูปด้าน · ตั้งตามแนวแกน X (มองจากด้านหน้า)", 1);
+  placeBox->addItem("รูปตัด / รูปด้าน · ตั้งตามแนวแกน Y (มองจากด้านข้าง)", 2);
+  placeBox->setToolTip("แปลนวางนอนที่ระดับที่ตั้ง · รูปตัด/รูปด้านวางตั้งขึ้น · วางแล้วคลิกขวาที่ชื่อแบบในแผงซ้าย "
+                       "เพื่อขยับด้วยการคลิก 2 จุดให้ตรงกับแปลน หรือแก้ตำแหน่ง/ระนาบได้ทุกเมื่อ");
+  connect(placeBox, &QComboBox::currentIndexChanged, &dlg, [level](int i) {
+    if (i > 0) level->setValue(0);
+  });
   QFormLayout* pf = new QFormLayout;
   pf->addRow("หน่วยในไฟล์", unitBox);
+  pf->addRow("วางแบบ", placeBox);
   pf->addRow("วางที่ระดับ", level);
   QRadioButton* asSolid = new QRadioButton("ขึ้นรูปรูปปิดเป็นชิ้นงานเลย หนา");
   QRadioButton* asSketch = new QRadioButton("วางรูปปิดเป็นภาพร่าง แล้วค่อยดึงเอง");
@@ -598,10 +608,19 @@ void MainWindow::importDxf(const QString& path) {
     ref.name = QFileInfo(path).completeBaseName();
     ref.unit = u;
     ref.z = level->value();
+    const int place = placeBox->currentData().toInt();
+    if (place > 0) {
+      // a section / elevation stands up; its own base point is its bottom left corner, put at the origin
+      ref.kind = 1;
+      ref.ang = place == 2 ? 90 : 0;
+      ref.based = true;
+      ref.bx = blob->data->bounds.left();
+      ref.by = blob->data->bounds.top();
+    }
     for (const PlanLayer& L : blob->data->layers)
       if (L.off) ref.hidden << L.name;
     // the first plan sets where the model origin is: keep the drawing's own origin when it is near
-    if (!model.planOrigin) {
+    if (!model.planOrigin && ref.kind == 0) {
       QRectF b = blob->data->bounds;
       if (std::abs(b.left()) < 100000 && std::abs(b.top()) < 100000) {
         model.planOx = model.planOy = 0;
@@ -617,7 +636,10 @@ void MainWindow::importDxf(const QString& path) {
     rebuild();
     view->plansChanged();
     view->fitAll();
-    toast(QString("วางแปลน %1 แล้ว · %2 เลเยอร์ อยู่ในแผงซ้าย · เลื่อนเมาส์บนเส้นแปลนจะสแนปจุดให้").arg(ref.name).arg(blob->data->layers.size()));
+    if (ref.kind == 1)
+      toast(QString("วางแบบ %1 ตั้งขึ้นแล้ว · คลิกขวาที่ชื่อแบบในแผงซ้าย → 'ขยับด้วยการคลิก 2 จุด' เพื่อให้ตรงกับแปลน").arg(ref.name));
+    else
+      toast(QString("วางแปลน %1 แล้ว · %2 เลเยอร์ อยู่ในแผงซ้าย · เลื่อนเมาส์บนเส้นแปลนจะสแนปจุดให้").arg(ref.name).arg(blob->data->layers.size()));
     return;
   }
   pushUndo();
@@ -654,12 +676,16 @@ void MainWindow::fillLayerTree() {
   top->setFont(0, bf);
   for (const PlanRef& r : model.plans) {
     PlanData* d = model.planData(r.id);
-    QTreeWidgetItem* pi = new QTreeWidgetItem(top, {QString("%1  · ระดับ %2").arg(r.name, num(r.z))});
+    const QString where = r.kind == 0 ? QString("แปลน ระดับ %1").arg(num(r.z))
+                          : std::abs(std::remainder(r.ang, 180)) < 1e-6 ? QString("ตั้งแนว X")
+                          : std::abs(std::remainder(r.ang - 90, 180)) < 1e-6 ? QString("ตั้งแนว Y")
+                                                                            : QString("ตั้ง %1°").arg(num(r.ang));
+    QTreeWidgetItem* pi = new QTreeWidgetItem(top, {QString("%1  · %2").arg(r.name, where)});
     pi->setIcon(0, mwIcon("planicon", 18));
     pi->setData(0, Qt::UserRole + 3, r.id);
     pi->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
     pi->setCheckState(0, r.visible ? Qt::Checked : Qt::Unchecked);
-    pi->setToolTip(0, "แปลนอ้างอิง · คลิกขวาเพื่อตั้งระดับ ซ่อน/แสดงเลเยอร์ หรือลบ");
+    pi->setToolTip(0, "แบบ CAD อ้างอิง · คลิกขวา: ขยับด้วย 2 จุด ตั้งตำแหน่ง/ระนาบ (แปลน รูปตัด รูปด้าน) ซ่อน/แสดงเลเยอร์ หรือลบ");
     if (!d) continue;
     for (const PlanLayer& L : d->layers) {
       QTreeWidgetItem* li = new QTreeWidgetItem(pi, {QString("%1 (%2)").arg(L.name).arg(L.count + L.texts.size())});
@@ -746,6 +772,14 @@ void MainWindow::planMenu(QTreeWidgetItem* it, const QPoint& gp) {
     fillTree();
   });
   m.addSeparator();
+  m.addAction("ขยับด้วยการคลิก 2 จุด (ให้ตรงกับแบบอื่น)…", [this, pid] { view->startPlanMove(pid); });
+  m.addAction("ตำแหน่งและระนาบ (แปลน / รูปตัด / รูปด้าน)…", [this, pid] { planPlaceDialog(pid); });
+  m.addAction("หมุน 90° รอบจุดฐาน", [this, pid] {
+    pushUndo();
+    if (PlanRef* p = model.plan(pid)) p->ang = std::fmod(p->ang + 90, 360);
+    view->plansChanged();
+    fillTree();
+  });
   m.addAction("ตั้งระดับแปลน…", [this, pid] {
     PlanRef* p = model.plan(pid);
     if (!p) return;
@@ -768,6 +802,84 @@ void MainWindow::planMenu(QTreeWidgetItem* it, const QPoint& gp) {
     toast("ลบแปลนแล้ว · กด Ctrl+Z เพื่อเอาคืน");
   });
   m.exec(gp);
+}
+
+// where a CAD drawing sits: lying flat or standing, turned, and where its base point is
+void MainWindow::planPlaceDialog(int pid) {
+  PlanRef* r = model.plan(pid);
+  if (!r) return;
+  QDialog dlg(this);
+  dlg.setWindowTitle("ตำแหน่งและระนาบของแบบ " + r->name);
+  QVBoxLayout* l = new QVBoxLayout(&dlg);
+  QFormLayout* f = new QFormLayout;
+  QComboBox* kind = new QComboBox;
+  kind->addItem("แปลน · วางนอน", 0);
+  kind->addItem("รูปตัด / รูปด้าน · ตั้งขึ้น", 1);
+  kind->setCurrentIndex(r->kind == 1 ? 1 : 0);
+  auto spin = [&](double v, double lo, double hi, const QString& suffix) {
+    QDoubleSpinBox* s = new QDoubleSpinBox;
+    s->setRange(lo, hi);
+    s->setDecimals(suffix == "°" ? 2 : 0);
+    s->setValue(v);
+    s->setSuffix(suffix == "°" ? suffix : " " + suffix);
+    return s;
+  };
+  QDoubleSpinBox* ang = spin(r->ang, -360, 360, "°");
+  QDoubleSpinBox* x = spin(r->ox, -1e7, 1e7, "มม.");
+  QDoubleSpinBox* y = spin(r->oy, -1e7, 1e7, "มม.");
+  QDoubleSpinBox* z = spin(r->z, -1e7, 1e7, "มม.");
+  f->addRow("วางแบบ", kind);
+  f->addRow("หมุน / แนวที่วาง", ang);
+  f->addRow("จุดฐานอยู่ที่ X", x);
+  f->addRow("จุดฐานอยู่ที่ Y", y);
+  f->addRow("ระดับ Z", z);
+  l->addLayout(f);
+  QLabel* help = new QLabel("<b>แปลน</b>: วางนอนที่ระดับ Z · หมุน = หมุนแปลนรอบจุดฐาน<br>"
+                            "<b>รูปตัด/รูปด้าน</b>: ตั้งขึ้น · 0° = ตามแนวแกน X (มองจากด้านหน้า) · 90° = ตามแนวแกน Y (มองจากด้านข้าง) · "
+                            "ระดับ Z = ระดับของจุดฐาน<br>จุดฐานของแบบ = จุด (0,0) ของไฟล์ หรือมุมล่างซ้ายของรูปตัด · "
+                            "ง่ายที่สุดคือคลิกขวา → 'ขยับด้วยการคลิก 2 จุด' แล้วคลิกจุดเดียวกันบนสองแบบ");
+  help->setWordWrap(true);
+  help->setObjectName("muted");
+  l->addWidget(help);
+  QHBoxLayout* quick = new QHBoxLayout;
+  QPushButton* qx = new QPushButton("ตั้งแนว X");
+  QPushButton* qy = new QPushButton("ตั้งแนว Y");
+  QPushButton* qp = new QPushButton("วางนอน");
+  connect(qx, &QPushButton::clicked, &dlg, [kind, ang] { kind->setCurrentIndex(1), ang->setValue(0); });
+  connect(qy, &QPushButton::clicked, &dlg, [kind, ang] { kind->setCurrentIndex(1), ang->setValue(90); });
+  connect(qp, &QPushButton::clicked, &dlg, [kind, ang] { kind->setCurrentIndex(0), ang->setValue(0); });
+  quick->addWidget(qx);
+  quick->addWidget(qy);
+  quick->addWidget(qp);
+  l->addLayout(quick);
+  QDialogButtonBox* bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+  connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+  l->addWidget(bb);
+  if (dlg.exec() != QDialog::Accepted) return;
+  pushUndo();
+  r = model.plan(pid);
+  if (!r) return;
+  r->kind = kind->currentData().toInt();
+  r->ang = ang->value();
+  r->ox = x->value();
+  r->oy = y->value();
+  r->z = z->value();
+  view->plansChanged();
+  fillTree();
+  toast("วางแบบ " + r->name + " ตามที่ตั้งแล้ว · Ctrl+Z ย้อนได้");
+}
+
+void MainWindow::onPlanMoved(int pid, gp_Vec by) {
+  if (!model.plan(pid)) return;
+  pushUndo();
+  PlanRef* r = model.plan(pid);
+  r->ox += by.X();
+  r->oy += by.Y();
+  r->z += by.Z();
+  view->plansChanged();
+  fillTree();
+  toast(QString("ขยับแบบ %1 แล้ว (X %2 Y %3 Z %4) · Ctrl+Z ย้อนได้").arg(r->name, num(by.X()), num(by.Y()), num(by.Z())));
 }
 
 // ---------------------------------------------------------------- flat pattern preview

@@ -168,6 +168,8 @@ private:
   void showWindCheck();
   void onDivide(int feat, double x, double y);
   void onStretch(int body, int end, double len);
+  void planPlaceDialog(int pid);
+  void onPlanMoved(int pid, gp_Vec by);
   void autoCorners();
   QTreeWidget* tree = nullptr;
   QLabel* treeSub = nullptr;

@@ -109,6 +109,7 @@ public:
   QMap<QString, QString> ts;
   double planLevel() const;               // level of the visible plan (tools measure heights from it)
   void plansChanged();                    // plans or their visible layers changed
+  void startPlanMove(int planId);         // move a CAD drawing: a point on it, then where that point goes
   void axisKey(int key);                  // arrow keys: lock to X (right), Y (left), Z (up); down unlocks
   bool busy() const;                      // in the middle of drawing / moving (Esc cancels)
   bool editingVertex() const { return false; }
@@ -129,7 +130,8 @@ signals:
   void addDim(Dim d);                     // a dimension line to keep in the work
   void pickMany(QVector<int> ids, int mode);   // parts picked by a box or a click with Ctrl / Shift: 0 replace, 1 add, 2 toggle
   void contextAt(int body, QPoint global);    // right click (no drag) on a part or on empty space
-  void stretchMember(int body, int end, double len);  // stretch / shorten a member at one end to a new length
+  void stretchMember(int body, int end, double len);
+  void planMoved(int planId, gp_Vec by);  // a CAD drawing moved by two points  // stretch / shorten a member at one end to a new length
   void divideAt(int feat, double x, double y);  // a click on a door / window frame with the divide tool (mm from its bottom left)
 
 protected:
@@ -200,6 +202,14 @@ private:
   QString kitHint() const;
   void divideHover(const QPoint& pos);
   void stretchMove(const QPoint& pos);
+  // moving a CAD drawing by two points: picked on it, then where it goes (it follows the mouse)
+  int planMoveId = 0, planMoveStage = 0;
+  gp_Pnt planMoveFrom;
+  gp_Trsf planMoveTrsf;
+  int snapOnlyPlan = 0, snapSkipPlan = 0;  // snapping on one drawing only / on all but one
+  bool planMovePoint(const QPoint& pos, gp_Pnt& p);
+  void planMovePress(const QPoint& pos);
+  void planMoveHover(const QPoint& pos);
   // stretch tool: the part, which end, that end now (world), outward along the member, length now / new
   int strBody = 0, strEnd = -1;
   gp_Pnt strP;

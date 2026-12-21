@@ -136,7 +136,7 @@ QStringList Viewer::planHidden(const PlanRef& r) const { return r.hidden; }
 double Viewer::planLevel() const {
   if (!model) return 0;
   for (const PlanRef& r : model->plans)
-    if (r.visible) return r.z;
+    if (r.visible && r.kind == 0) return r.z;
   return 0;
 }
 
@@ -177,6 +177,73 @@ void Viewer::plansChanged() {
   redraw();
 }
 
+// ---------------------------------------------------------------- moving a CAD drawing by two points
+void Viewer::startPlanMove(int planId) {
+  cancel();
+  setTool(Tool::Select);
+  planMoveId = planId;
+  planMoveStage = 1;
+  planMoveTrsf = gp_Trsf();
+  snapOnlyPlan = planId;
+  snapSkipPlan = 0;
+  setStatus("ขยับแบบ CAD: คลิกจุดอ้างอิงบนแบบนี้ (เช่น จุดตัดเส้นกริด มุมเสา ระดับ ±0.00) · Esc ยกเลิก");
+  redraw(false);
+}
+
+// the point under the mouse: a snapped point, else on the drawing's plane (first) or level with the first point
+bool Viewer::planMovePoint(const QPoint& pos, gp_Pnt& p) {
+  const PlanRef* r = model ? model->plan(planMoveId) : nullptr;
+  if (!r) return false;
+  SnapPt s = snapAt(pos, nullptr, planMoveStage == 2 ? &planMoveFrom : nullptr);
+  if (s.k != SnapPt::None) {
+    showSnap(s, planMoveStage == 2 ? &planMoveFrom : nullptr);
+    p = s.p;
+    return true;
+  }
+  clearSnap();
+  Plane3 pl = model->planPlane(*r);
+  if (planMoveStage == 2) {
+    pl = Plane3();
+    pl.o = gp_Pnt(0, 0, planMoveFrom.Z());
+  }
+  return rayPlane(pos, pl, p);
+}
+
+void Viewer::planMovePress(const QPoint& pos) {
+  gp_Pnt p;
+  if (!planMovePoint(pos, p)) return;
+  if (planMoveStage == 1) {
+    planMoveFrom = p;
+    planMoveStage = 2;
+    snapOnlyPlan = 0;
+    snapSkipPlan = planMoveId;
+    setStatus("คลิกจุดที่จะให้จุดนั้นไปอยู่ (เช่น จุดเดียวกันบนแปลนหรือบนชิ้นงาน) · แบบเลื่อนตามเมาส์ · Esc ยกเลิก");
+    return;
+  }
+  const int id = planMoveId;
+  const gp_Vec by(planMoveFrom, p);
+  planMoveId = planMoveStage = 0;
+  planMoveTrsf = gp_Trsf();
+  snapOnlyPlan = snapSkipPlan = 0;
+  clearSnap();
+  emit planMoved(id, by);
+}
+
+void Viewer::planMoveHover(const QPoint& pos) {
+  gp_Pnt p;
+  if (!planMovePoint(pos, p)) {
+    redraw(false);
+    return;
+  }
+  if (planMoveStage == 2) {
+    planMoveTrsf.SetTranslation(planMoveFrom, p);
+    const gp_Vec v(planMoveFrom, p);
+    setStatus(QString("ขยับ X %1  Y %2  Z %3 มม. · คลิกเพื่อวาง · Esc ยกเลิก").arg(fmt(v.X()), fmt(v.Y()), fmt(v.Z())));
+    showPlans();
+  }
+  redraw(false);
+}
+
 void Viewer::showPlans() {
   if (ctx.IsNull() || !model) return;
   static const bool timing = qEnvironmentVariableIsSet("CHANGCAD_TIMING");
@@ -196,11 +263,11 @@ void Viewer::showPlans() {
       if (!r.visible || !model->planStore.contains(r.id)) continue;
       std::shared_ptr<PlanData> d = model->planStore[r.id]->data;
       if (!d) continue;
-      QString sig = QString("%1|%2|%3|%4|%5|%6|%7")
+      const QPointF base = model->planBase(r);
+      QString sig = QString("%1|%2|%3|%4|%5|%6")
                         .arg(r.id)
-                        .arg(r.z)
-                        .arg(model->planOx)
-                        .arg(model->planOy)
+                        .arg(base.x())
+                        .arg(base.y())
                         .arg(r.hidden.join(QChar(1)))
                         .arg(quintptr(d.get()))
                         .arg(planOnDark);
@@ -213,13 +280,24 @@ void Viewer::showPlans() {
         found = new PlanPrs();
         found->data = d;
         found->hidden = r.hidden;
-        found->ox = model->planOx;
-        found->oy = model->planOy;
-        found->z = r.z;
+        // lines are made relative to the drawing's base point (small numbers for the float buffers);
+        // where the drawing sits (level, turn, standing up) is its location, changed without remaking it
+        found->ox = base.x();
+        found->oy = base.y();
+        found->z = 0;
         found->dark = planOnDark;
         found->sig = sig;
         found->planId = r.id;
         ctx->Display(found, 0, -1, Standard_False);
+        needFull = true;
+      }
+      gp_Trsf place = planMoveId == r.id ? planMoveTrsf * model->planPlace(r) : model->planPlace(r);
+      const gp_Trsf& now = found->LocalTransformation();
+      bool same = true;
+      for (int i = 1; i <= 3; ++i)
+        for (int j = 1; j <= 4; ++j) same = same && std::abs(now.Value(i, j) - place.Value(i, j)) < 1e-9;
+      if (!same) {
+        ctx->SetLocation(found, TopLoc_Location(place));
         needFull = true;
       }
       next.push_back(found);
@@ -241,7 +319,7 @@ bool Viewer::planLoop(const QPoint& pos, SkShape& out, double maxArea, double* a
   for (const PlanRef& r : model->plans) {
     if (!r.visible) continue;
     PlanData* d = model->planData(r.id);
-    if (!d) continue;
+    if (!d || r.kind != 0) continue;  // outlines to build on come from drawings lying flat
     // on a slab: the outline under the mouse on the slab's level, not the one hidden under the slab
     double z = r.z;
     if (plane && std::abs(plane->n.Z()) > 0.999) z = plane->o.Z();
@@ -250,15 +328,20 @@ bool Viewer::planLoop(const QPoint& pos, SkShape& out, double maxArea, double* a
     gp_Pnt hit;
     if (!rayPlane(pos, pp, hit)) continue;
     QVector<Seg> loop;
-    if (!d->loopAt(QPointF(hit.X() + model->planOx, hit.Y() + model->planOy), r.hidden, loop) || loop.isEmpty()) continue;
+    if (!d->loopAt(model->worldToPlan(r, hit), r.hidden, loop) || loop.isEmpty()) continue;
     double a = Plan::loopArea(loop);
     if (maxArea > 0 && a > maxArea) continue;
-    const double ox = model->planOx, oy = model->planOy;
+    // drawing point -> model X, Y (the drawing may be turned and moved)
+    auto W = [&](double x, double y) {
+      const gp_Pnt w = model->planToWorld(r, QPointF(x, y));
+      return QPointF(w.X(), w.Y());
+    };
     out = SkShape();
     if (loop.size() == 1 && loop[0].t == 'A' && loop[0].a[4] - loop[0].a[3] >= 2 * M_PI - 1e-6) {
       out.t = "circle";
-      out.v[0] = loop[0].a[0] - ox;
-      out.v[1] = loop[0].a[1] - oy;
+      const QPointF c = W(loop[0].a[0], loop[0].a[1]);
+      out.v[0] = c.x();
+      out.v[1] = c.y();
       out.v[2] = loop[0].a[2];
     } else {
       QVector<QPointF> pts = Plan::loopPoints(loop);
@@ -269,10 +352,11 @@ bool Viewer::planLoop(const QPoint& pos, SkShape& out, double maxArea, double* a
         if (QLineF(u, v).length() < 1e-6) continue;
         Seg g;
         g.t = 'L';
-        g.a[0] = u.x() - ox;
-        g.a[1] = u.y() - oy;
-        g.a[2] = v.x() - ox;
-        g.a[3] = v.y() - oy;
+        const QPointF wu = W(u.x(), u.y()), wv = W(v.x(), v.y());
+        g.a[0] = wu.x();
+        g.a[1] = wu.y();
+        g.a[2] = wv.x();
+        g.a[3] = wv.y();
         out.segs.push_back(g);
       }
       if (out.segs.size() < 3) continue;
@@ -286,7 +370,8 @@ bool Viewer::planLoop(const QPoint& pos, SkShape& out, double maxArea, double* a
         x1 = std::max(x1, q.x());
         y1 = std::max(y1, q.y());
       }
-      *centre = gp_Pnt((x0 + x1) / 2 - ox, (y0 + y1) / 2 - oy, r.z);
+      const QPointF c = W((x0 + x1) / 2, (y0 + y1) / 2);
+      *centre = gp_Pnt(c.x(), c.y(), r.z);
     }
     return true;
   }
@@ -487,20 +572,38 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
     if (!r.visible || asmMode) continue;
     PlanData* d = model->planData(r.id);
     if (!d) continue;
+    if (snapOnlyPlan && r.id != snapOnlyPlan) continue;
+    if (snapSkipPlan && r.id == snapSkipPlan) continue;
     // Drawing on a level above or below the plan (beams at +3000, a drop on a slab): the plan acts as a
     // guide on that level, so the point found is the one under the mouse, not one hidden under the slab.
-    double z = r.z;
-    if (plane && std::abs(plane->n.Z()) > 0.999) z = plane->o.Z();
-    Plane3 pp;
-    pp.o = gp_Pnt(0, 0, z);
+    // A standing drawing (section, elevation) is caught on its own plane.
+    Plane3 pp = model->planPlane(r);
+    if (planMoveId == r.id) {
+      pp.o.Transform(planMoveTrsf);
+      pp.x.Transform(planMoveTrsf);
+      pp.n.Transform(planMoveTrsf);
+    }
+    const bool lift = r.kind == 0 && plane && std::abs(plane->n.Z()) > 0.999;
+    const double z = lift ? plane->o.Z() : pp.o.Z();
+    if (lift) pp.o.SetZ(z);
     gp_Pnt hit;
     if (!rayPlane(pos, pp, hit)) continue;
-    QPointF h0 = proj(hit), h1 = proj(hit.Translated(gp_Vec(100, 0, 0))), h2 = proj(hit.Translated(gp_Vec(0, 100, 0)));
+    QPointF h0 = proj(hit), h1 = proj(hit.Translated(gp_Vec(pp.x) * 100)), h2 = proj(hit.Translated(gp_Vec(pp.y()) * 100));
     double ppm = std::max(QLineF(h0, h1).length(), QLineF(h0, h2).length()) / 100;  // pixels per mm
     if (ppm < 1e-12) continue;
-    PlanSnap ps = d->snap(QPointF(hit.X() + model->planOx, hit.Y() + model->planOy), tol / ppm, r.hidden);
+    gp_Trsf toWorld = model->planPlace(r);
+    if (planMoveId == r.id) toWorld = planMoveTrsf * toWorld;
+    const QPointF base = model->planBase(r);
+    gp_Pnt local = hit.Transformed(toWorld.Inverted());
+    if (lift) local.SetZ(0);
+    PlanSnap ps = d->snap(QPointF(local.X() + base.x(), local.Y() + base.y()), tol / ppm, r.hidden);
     if (ps.k == PlanSnap::None) continue;
-    gp_Pnt p(ps.p.x() - model->planOx, ps.p.y() - model->planOy, z);
+    auto onW = [&](const QPointF& q) {
+      gp_Pnt w = gp_Pnt(q.x() - base.x(), q.y() - base.y(), 0).Transformed(toWorld);
+      if (lift) w.SetZ(z);
+      return w;
+    };
+    gp_Pnt p = onW(ps.p);
     if (faceHit && depth(p) > depth(faceP) + 1.0) continue;
     SnapPt::K k = ps.k == PlanSnap::End      ? SnapPt::End
                   : ps.k == PlanSnap::Mid    ? SnapPt::Mid
@@ -511,8 +614,8 @@ SnapPt Viewer::snapAt(const QPoint& pos, const Plane3* plane, const gp_Pnt* base
     offer(k, p, pd, true, 0);
     if (ps.k == PlanSnap::Near && ps.line && pd < edgeD) {
       edgeD = pd;
-      edgeA = gp_Pnt(ps.s0.x() - model->planOx, ps.s0.y() - model->planOy, z);
-      edgeB = gp_Pnt(ps.s1.x() - model->planOx, ps.s1.y() - model->planOy, z);
+      edgeA = onW(ps.s0);
+      edgeB = onW(ps.s1);
       edgePlan = true;
     }
   }

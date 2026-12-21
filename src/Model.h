@@ -156,9 +156,16 @@ struct PlanRef {
   int id = 0;
   QString name;
   double unit = 1;                  // mm per drawing unit
-  double z = 0;                     // level (mm)
+  double z = 0;                     // level (mm) of its base point
   bool visible = true;
   QStringList hidden;               // DXF layers switched off
+  // where it sits: a plan lies flat, a section / elevation stands up. Each drawing has its own base point,
+  // put at (ox, oy, z) and turned by ang about the vertical, so drawings from different files line up.
+  int kind = 0;                     // 0 lying flat (plan) · 1 standing (section / elevation)
+  double ang = 0;                   // degrees: a plan turned, or the direction a standing drawing runs along
+  double ox = 0, oy = 0;            // where the base point sits (world X, Y)
+  bool based = false;               // bx, by set (else the shared plan origin planOx, planOy)
+  double bx = 0, by = 0;            // the drawing point that is the base point (drawing mm)
 };
 // A dimension kept in the work: the two measured points and where its line sits.
 struct Dim {
@@ -181,6 +188,12 @@ public:
   int stopAt = -1;                  // rollback marker: rebuild features [0, stopAt)
   QVector<ProfileDef> profiles;
   QVector<PlanRef> plans;
+  // placing a CAD drawing: its base point, drawing (x, y) less the base point -> world, and back
+  QPointF planBase(const PlanRef& r) const;
+  gp_Trsf planPlace(const PlanRef& r) const;
+  gp_Pnt planToWorld(const PlanRef& r, const QPointF& drawing) const;
+  QPointF worldToPlan(const PlanRef& r, const gp_Pnt& w) const;  // projected onto the drawing
+  Plane3 planPlane(const PlanRef& r) const;
   QVector<Dim> dims;                // dimension lines (measure tool)
   double planOx = 0, planOy = 0;    // drawing point that sits at the model origin
   bool planOrigin = false;

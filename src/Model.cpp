@@ -521,6 +521,37 @@ PlanRef* Model::plan(int id) {
   for (PlanRef& p : plans) if (p.id == id) return &p;
   return nullptr;
 }
+QPointF Model::planBase(const PlanRef& r) const { return r.based ? QPointF(r.bx, r.by) : QPointF(planOx, planOy); }
+
+Plane3 Model::planPlane(const PlanRef& r) const {
+  const double a = r.ang * M_PI / 180;
+  Plane3 p;
+  p.o = gp_Pnt(r.ox, r.oy, r.z);
+  p.x = gp_Dir(std::cos(a), std::sin(a), 0);
+  // standing: the drawing's y goes up, it faces the side its x runs left to right on
+  p.n = r.kind == 1 ? gp_Dir(std::sin(a), -std::cos(a), 0) : gp_Dir(0, 0, 1);
+  return p;
+}
+
+gp_Trsf Model::planPlace(const PlanRef& r) const {
+  const Plane3 p = planPlane(r);
+  const gp_Dir X = p.x, Y = p.y(), N = p.n;
+  gp_Trsf t;
+  t.SetValues(X.X(), Y.X(), N.X(), p.o.X(), X.Y(), Y.Y(), N.Y(), p.o.Y(), X.Z(), Y.Z(), N.Z(), p.o.Z());
+  return t;
+}
+
+gp_Pnt Model::planToWorld(const PlanRef& r, const QPointF& q) const {
+  const QPointF b = planBase(r);
+  return gp_Pnt(q.x() - b.x(), q.y() - b.y(), 0).Transformed(planPlace(r));
+}
+
+QPointF Model::worldToPlan(const PlanRef& r, const gp_Pnt& w) const {
+  const QPointF b = planBase(r);
+  const gp_Pnt l = w.Transformed(planPlace(r).Inverted());
+  return QPointF(l.X() + b.x(), l.Y() + b.y());
+}
+
 PlanData* Model::planData(int id) const {
   auto it = planStore.find(id);
   return it == planStore.end() || !it.value() ? nullptr : it.value()->data.get();
@@ -1159,6 +1190,10 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
     for (const PlanRef& p : plans) {
       QJsonObject j{{"id", p.id}, {"name", p.name}, {"unit", p.unit}, {"z", p.z}, {"visible", p.visible},
                     {"hidden", QJsonArray::fromStringList(p.hidden)}};
+      if (p.kind) j["kind"] = p.kind;
+      if (p.ang != 0) j["ang"] = p.ang;
+      if (p.ox != 0 || p.oy != 0) j["at"] = arr({p.ox, p.oy});
+      if (p.based) j["base"] = arr({p.bx, p.by});
       auto it = planStore.find(p.id);
       if (withPlanFiles && it != planStore.end() && it.value()) {
         const PlanBlob& b = *it.value();
@@ -1363,6 +1398,10 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     p.unit = j["unit"].toDouble(1);
     p.z = j["z"].toDouble(0);
     p.visible = j["visible"].toBool(true);
+    p.kind = j["kind"].toInt(0);
+    p.ang = j["ang"].toDouble(0);
+    if (j["at"].toArray().size() == 2) p.ox = j["at"].toArray()[0].toDouble(), p.oy = j["at"].toArray()[1].toDouble();
+    if (j["base"].toArray().size() == 2) p.based = true, p.bx = j["base"].toArray()[0].toDouble(), p.by = j["base"].toArray()[1].toDouble();
     for (const QJsonValue& h : j["hidden"].toArray()) p.hidden.push_back(h.toString());
     if (j.contains("dxf")) {
       auto blob = std::make_shared<PlanBlob>();

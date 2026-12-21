@@ -243,8 +243,10 @@ void Viewer::fitGrid(bool force) {
     for (const PlanRef& r : model->plans) {
       PlanData* d = r.visible ? model->planData(r.id) : nullptr;
       if (!d || d->bounds.isEmpty()) continue;
-      reach = std::max({reach, std::abs(d->bounds.left() - model->planOx), std::abs(d->bounds.right() - model->planOx),
-                        std::abs(d->bounds.top() - model->planOy), std::abs(d->bounds.bottom() - model->planOy)});
+      for (const QPointF& c : {d->bounds.topLeft(), d->bounds.topRight(), d->bounds.bottomLeft(), d->bounds.bottomRight()}) {
+        const gp_Pnt w = model->planToWorld(r, c);
+        reach = std::max({reach, std::abs(w.X()), std::abs(w.Y())});
+      }
     }
     for (const Body& b : model->bodies) {
       if (!model->bodyShown(b) || !model->shape.contains(b.id) || model->shape[b.id].IsNull()) continue;
@@ -543,8 +545,7 @@ void Viewer::fitAll() {
     for (const PlanRef& r : model->plans) {
       PlanData* d = r.visible ? model->planData(r.id) : nullptr;
       if (!d || d->bounds.isEmpty()) continue;
-      b.Update(d->bounds.left() - model->planOx, d->bounds.top() - model->planOy, r.z, d->bounds.right() - model->planOx,
-               d->bounds.bottom() - model->planOy, r.z + 1);
+      for (const QPointF& c : {d->bounds.topLeft(), d->bounds.topRight(), d->bounds.bottomLeft(), d->bounds.bottomRight()}) b.Add(model->planToWorld(r, c));
     }
     if (!b.IsVoid()) {
       view->FitAll(b, 0.05, Standard_False);
@@ -931,6 +932,12 @@ void Viewer::cancel() {
   if (rtStage >= 2) rtStage = 1;
   rtOk = false;
   bpath.clear();
+  if (planMoveId) {
+    planMoveId = planMoveStage = 0;
+    planMoveTrsf = gp_Trsf();
+    snapOnlyPlan = snapSkipPlan = 0;
+    showPlans();
+  }
   weldFirst = 0;
   strBody = 0;
   strEnd = -1;
@@ -973,6 +980,10 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     return;
   }
   if (!model || ctx.IsNull()) return;
+  if (planMoveId) {
+    planMovePress(pos);
+    return;
+  }
   Hit h = hitTest(pos);
   if (qEnvironmentVariableIsSet("CHANGCAD_DEBUG")) qDebug("press tool=%d hit=%d body=%d sketch=%d hasP=%d", int(cur), int(h.k), h.body, h.sketch, int(h.hasP));
   if (h.k == Hit::Cube) {
@@ -1310,6 +1321,10 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
     return;
   }
   if (!model || ctx.IsNull()) return;
+  if (planMoveId) {
+    planMoveHover(pos);
+    return;
+  }
 
   if (manipDrag) {
     manip->ProcessDragging(ctx, view, ctx->DetectedOwner(), Graphic3d_Vec2i(d.x(), d.y()), Graphic3d_Vec2i(d.x(), d.y()),

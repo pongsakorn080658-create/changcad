@@ -396,6 +396,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(view, &Viewer::contextAt, this, &MainWindow::viewMenu);
   connect(view, &Viewer::divideAt, this, &MainWindow::onDivide);
   connect(view, &Viewer::stretchMember, this, &MainWindow::onStretch);
+  connect(view, &Viewer::planMoved, this, &MainWindow::onPlanMoved);
   connect(view, &Viewer::addDim, this, [this](Dim d) {
     pushUndo();
     model.dims.push_back(d);
