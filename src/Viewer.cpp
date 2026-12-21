@@ -265,11 +265,21 @@ void Viewer::fitGrid(bool force) {
   buildGrid();
 }
 
+void Viewer::setGridShown(bool on) {
+  if (on == gridOn) return;
+  gridOn = on;
+  buildGrid();
+}
+
 void Viewer::buildGrid() {
   double step = gridStep, extent = gridExtent;
   if (ctx.IsNull()) return;
   for (auto& o : gridObjs) ctx->Remove(o, false);
   gridObjs.clear();
+  if (!gridOn) {
+    redraw();
+    return;
+  }
   BRep_Builder b;
   TopoDS_Compound minor, major, ax, ay;
   b.MakeCompound(minor);

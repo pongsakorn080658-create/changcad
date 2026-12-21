@@ -138,6 +138,7 @@ private:
 
   Model model;
   Viewer* view = nullptr;
+  QAction* gridAct = nullptr;  // menu: show the grid lines (F7)
   QString filePath;
   bool dirty = false;
   // automatic backup every 2 minutes while there is unsaved work

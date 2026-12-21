@@ -83,6 +83,8 @@ public:
   const QVector<int>& selectedBodies() const { return selMany; }
   QVector<int> groupOf(int body) const;   // what moves with this part: its set, or all picked parts
   void setGrid(double step, double extent, double snap);
+  void setGridShown(bool on);  // F7: show or hide the grid lines
+  bool gridShown() const { return gridOn; }
   void showSketch(int fid) { focusSketch = fid; }
   bool grab(QImage& out, int w, int h);
   QString toolHint() const;
@@ -303,6 +305,7 @@ private:
   QPoint rightFrom;
   int focusSketch = 0;
   double gridStep = 10, gridExtent = 200, snapStep = 1;
+  bool gridOn = true;
   double wsStep = 10, wsExtent = 200;   // the workspace's own grid, before it grows to fit the work
   void fitGrid(bool force);
   void buildGrid();

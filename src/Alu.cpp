@@ -445,7 +445,7 @@ CornerGeo cornerGeo(const Model& m, const Feature& f, int idx) {
   }
 
   // cuts: M is cut against O
-  auto cutIn = [&](const Axis& M, const gp_Dir& uM, const Axis& O, int segO, const gp_Pnt& XO, bool far, int end) {
+  auto cutIn = [&](const Axis& M, const gp_Dir& uM, const Axis& O, int segO, const gp_Pnt& XO, bool farSide, int end) {
     EndCut c;
     gp_Vec tO = gp_Vec(g.nn).Crossed(gp_Vec(O.d[segO]));
     tO.Normalize();
@@ -453,7 +453,7 @@ CornerGeo cornerGeo(const Model& m, const Feature& f, int idx) {
     auto [lo, hi] = extentAlong(O, segO, tO);
     c.kind = 1;
     c.end = end;
-    c.p = far ? XO.Translated(tO * lo) : XO.Translated(tO * hi);
+    c.p = farSide ? XO.Translated(tO * lo) : XO.Translated(tO * hi);
     c.n = gp_Dir(-tO);
     c.angle = sawAngle(c.n, uM);
     Q_UNUSED(M);
@@ -1529,21 +1529,21 @@ QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double 
         WindRow r;
         r.sec = QString("%1×%2").arg(n0(L.fw), n0(fd));
         r.I = I, r.c = cc;
-        double near = 0;
+        double nearW = 0;
         if (L.barVertical[k]) {
           r.what = "เสากลางประตูหน้าต่าง";
           r.L = b.height();
           for (const Bay& bay : L.bays)
             if (bay.clear.top() < b.bottom() && bay.clear.bottom() > b.top() && (std::abs(bay.clear.right() - b.left()) < 1 || std::abs(bay.clear.left() - b.right()) < 1))
-              near += bay.clear.width() / 2;
+              nearW += bay.clear.width() / 2;
         } else {
           r.what = "คานกลางประตูหน้าต่าง";
           r.L = b.width();
           for (const Bay& bay : L.bays)
-            if (std::abs(bay.clear.bottom() - b.top()) < 1 || std::abs(bay.clear.top() - b.bottom()) < 1) near = std::max(near, bay.clear.height() / 2);
-          near *= 2;
+            if (std::abs(bay.clear.bottom() - b.top()) < 1 || std::abs(bay.clear.top() - b.bottom()) < 1) nearW = std::max(nearW, bay.clear.height() / 2);
+          nearW *= 2;
         }
-        r.trib = std::max(near, 100.0);
+        r.trib = std::max(nearW, 100.0);
         check(r, "กล่อง (ท่อเหลี่ยม)");
       }
     } else if (f.type == FT::Member && f.s("group") == "alu" && f.p3.size() == 2) {

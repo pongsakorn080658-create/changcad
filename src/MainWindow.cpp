@@ -436,6 +436,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   sc(QKeySequence("L"), [this] { setTool(Tool::Line); });
   sc(QKeySequence("P"), [this] { setTool(Tool::Push); });
   sc(QKeySequence("F"), [this] { setTool(Tool::Fillet); });
+  sc(QKeySequence(Qt::Key_F7), [this] {
+    if (gridAct) gridAct->toggle();
+  });
   sc(QKeySequence("H"), [this] { setTool(Tool::Hole); });
   sc(QKeySequence("X"), [this] {
     if (!asmStage) setTool(Tool::Cut);
@@ -663,6 +666,14 @@ QWidget* MainWindow::buildHeader() {
     showSteps = on;
     QSettings().setValue("ui/steps", on);
     if (bottomStack) bottomStack->setVisible(asmStage || showSteps);
+  });
+  gridAct = m->addAction("แสดงเส้นกริด\tF7");
+  gridAct->setCheckable(true);
+  gridAct->setChecked(QSettings().value("ui/grid", true).toBool());
+  connect(gridAct, &QAction::toggled, this, [this](bool on) {
+    QSettings().setValue("ui/grid", on);
+    if (view) view->setGridShown(on);
+    toast(on ? "เปิดเส้นกริดแล้ว · กด F7 เพื่อปิด" : "ปิดเส้นกริดแล้ว · กด F7 เพื่อเปิด");
   });
   m->addSeparator();
   m->addAction("ออกจากโปรแกรม", this, [this] { close(); });
@@ -1389,6 +1400,7 @@ QWidget* MainWindow::buildTimeline() {
   bottomStack->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   showSteps = QSettings().value("ui/steps", false).toBool();
   bottomStack->setVisible(showSteps);
+  view->setGridShown(QSettings().value("ui/grid", true).toBool());
   return bottomStack;
 }
 
