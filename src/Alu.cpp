@@ -985,44 +985,17 @@ GridLayout layoutOf(const Feature& f) {
 
 // ---------------------------------------------------------------- hardware and glass
 namespace {
-struct CwBays {
-  QVector<QVector<double>> pos;   // per side: mullion positions along it
-  QVector<double> levels;         // floor levels
-  double H = 0;
-};
-CwBays curtainBays(const Feature& f) {
-  CwBays c;
-  const double sp = std::max(200.0, f.p("sp", 1500)), fh = std::max(500.0, f.p("fh", 3500));
-  c.H = std::max(300.0, f.h);
-  for (double z = 0; z < c.H - 1; z += fh) c.levels.push_back(z);
-  for (int i = 0; i + 1 < f.pts.size(); ++i) {
-    const double L = QLineF(f.pts[i], f.pts[i + 1]).length();
-    QVector<double> pos;
-    if (L < 1) {
-      c.pos.push_back(pos);
-      continue;
+// unitized: the halves of the mullion lines (the left unit's half is male, the right unit's female)
+void unitHalves(const Build::CwLayout& c, int& male, int& female) {
+  male = female = 0;
+  for (const Build::CwSide& S : c.sides) {
+    const int nb = S.pos.size() - 1;
+    for (int k = 0; k <= nb; ++k) {
+      if (!S.mull[k]) continue;
+      if (k > 0) ++male;
+      if (k < nb || (S.c1 && c.corner == 0)) ++female;
     }
-    const int want = std::max(0, int(std::lround(f.p("nb", 0))));
-    const double last = f.p("last", 0);
-    if (last > 1 && last < L - 1 && want != 1) {
-      const int nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((L - last) / sp - 1e-9)));
-      const double bay = (L - last) / (nb - 1);
-      for (int k = 0; k < nb; ++k) pos.push_back(k * bay);
-      pos.push_back(L);
-    } else {
-      const int nb = want >= 1 ? want : std::max(1, int(std::ceil(L / sp - 1e-9)));
-      for (int k = 0; k <= nb; ++k) pos.push_back(k * L / nb);
-    }
-    c.pos.push_back(pos);
   }
-  return c;
-}
-QVector<double> curtainTransoms(const Feature& f, double H, double wT) {
-  QVector<double> trs;
-  for (double z : numsOf(f.s("tr", "1200")))
-    if (z > wT && z < H - wT) trs.push_back(z);
-  std::sort(trs.begin(), trs.end());
-  return trs;
 }
 }  // namespace
 
@@ -1047,11 +1020,11 @@ QVector<HwRow> hardware(const Model& m) {
   };
   const QString G1 = "อุปกรณ์ประตูหน้าต่าง", G2 = "ยึดติดตั้ง", G3 = "ข้อต่อโครงอลูมิเนียม", G4 = "ยาง / ซิลิโคน", G5 = "กระจก";
   double glassArea = 0;
-  auto pane = [&](double w, double h, double t, const QString& from) {
+  auto pane = [&](double w, double h, double t, const QString& from, const QString& note = QString(), double area = -1, double perim = -1) {
     if (w < 1 || h < 1) return;
-    add(G5, QString("กระจก %1 มม.").arg(n0(t)), QString("%1 × %2").arg(n0(std::round(w)), n0(std::round(h))), "แผ่น", 1, from);
-    add(G4, "ยางอัดกระจก (สองด้าน)", "", "ม.", 2 * 2 * (w + h) / 1000, from);
-    glassArea += w * h / 1e6;
+    add(G5, QString("กระจก %1 มม.").arg(n0(t)), QString("%1 × %2%3").arg(n0(std::round(w)), n0(std::round(h)), note), "แผ่น", 1, from);
+    add(G4, "ยางอัดกระจก (สองด้าน)", "", "ม.", 2 * (perim > 0 ? perim : 2 * (w + h)) / 1000, from);
+    glassArea += (area > 0 ? area : w * h) / 1e6;
   };
   for (int idx = 0; idx < m.feats.size(); ++idx) {
     const Feature& f = m.feats[idx];
@@ -1105,46 +1078,56 @@ QVector<HwRow> hardware(const Model& m) {
     } else if (f.type == FT::Curtain) {
       const QString who = nameOf(f.body, "ผนังกระจก");
       const bool unit = f.p("sys") > 0.5, brackets = f.p("br", 1) > 0.5;
-      CwBays c = curtainBays(f);
-      QVector<SkShape> lt;
-      QRectF bt;
-      double wT = 65, wM = 65;
-      if (Build::section(f.s("t", "TR 65x100x2.2"), m, &f, lt, bt, nullptr)) wT = bt.width();
-      if (Build::section(f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), m, &f, lt, bt, nullptr)) wM = bt.width();
-      QVector<double> trs = curtainTransoms(f, c.H, wT);
-      const double gt = std::max(1.0, f.p("gt", 10));
-      int mullions = 0;
-      for (int i = 0; i < c.pos.size(); ++i) mullions += c.pos[i].size() - (i > 0 ? 1 : 0);
-      const int floors = c.levels.size();
+      const Build::CwLayout c = Build::curtainLayout(f, m);
+      const double gt = c.gt;
+      const int lines = c.mullions() + c.posts(), floors = c.levels.size();
+      int male = 0, female = 0;
+      unitHalves(c, male, female);
       if (brackets) {
         if (!unit) {
-          add(G2, "ชุดเหล็กฉากยึดมัลเลียน (ชุบกัลวาไนซ์)", "L 100×100×8 คู่", "ชุด", mullions * floors, who);
-          add(G2, "สลักเกลียว + แหวน + น็อต", "M12 × 120", "ชุด", mullions * floors, who);
-          add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * mullions * floors, who);
+          add(G2, "ชุดเหล็กฉากยึดมัลเลียน (ชุบกัลวาไนซ์)", "L 100×100×8 คู่", "ชุด", lines * floors, who);
+          add(G2, "สลักเกลียว + แหวน + น็อต", "M12 × 120", "ชุด", lines * floors, who);
+          add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * lines * floors, who);
         } else {
-          add(G2, "ชุดขาแขวนยูนิต (anchor) บนขอบพื้น", "", "ชุด", mullions * floors, who);
-          add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * mullions * floors, who);
+          add(G2, "ชุดขาแขวนยูนิต (anchor) บนขอบพื้น", "", "ชุด", lines * floors, who);
+          add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * lines * floors, who);
+          add(G2, "ตะขอแขวนยูนิต (hook) + สกรูปรับระดับ", "", "ตัว", (male + female) * floors, who);
         }
       }
-      if (!unit && floors > 1) add(G2, "ปลอกต่อมัลเลียน (splice)", "", "ตัว", mullions * (floors - 1), who);
-      // glass: bays × bands between transoms (stick) or inside each unit
-      for (int i = 0; i < c.pos.size(); ++i)
-        for (int k = 0; k + 1 < c.pos[i].size(); ++k) {
-          const double bw = c.pos[i][k + 1] - c.pos[i][k] - wM + 2 * 10;
-          QVector<double> zs{0};
-          zs += trs;
-          zs.push_back(c.H);
-          if (unit) {
-            zs.clear();
-            for (double z : c.levels) zs.push_back(z);
-            zs.push_back(c.H);
-          }
-          for (int j = 0; j + 1 < zs.size(); ++j) {
-            const double bh = zs[j + 1] - zs[j] - wT;
-            pane(bw, bh, gt, who);
-            add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", 2 * (bw + bh) / 1000, who);
-          }
+      if (!unit && floors > 1) add(G2, "ปลอกต่อมัลเลียน (splice)", "", "ตัว", lines * (floors - 1), who);
+      // transom ends: a shear block and two screws at each end (stick); units: corner keys at sill / gutter / transom ends
+      int trEnds = 0;
+      double stack = 0;
+      for (int i = 0; i < c.sides.size(); ++i) {
+        const Build::CwSide& S = c.sides[i];
+        for (int k = 0; k + 1 < S.pos.size(); ++k) {
+          if (S.pos[k + 1] - S.pos[k] - c.wM < 1) continue;
+          for (int b = 0; b < c.bands(); ++b) trEnds += 2 * c.cuts(i, k, unit ? b : -1).size();
+          stack += (S.pos[k + 1] - S.pos[k]) * floors;
         }
+      }
+      if (!unit) {
+        add(G3, "ตัวยึดทรานซัม (shear block)", "", "ตัว", trEnds, who);
+        add(G3, "สกรูปลายสว่าน", "#10 × 1\"", "ตัว", 2 * trEnds, who);
+      } else {
+        add(G3, "ฉากต่อมุมยูนิต (corner key)", "", "ตัว", trEnds, who);
+        add(G4, "ยางรอยต่อยูนิต (stack + มัลเลียน)", "", "ม.", (stack + std::max(male, female) * c.H) / 1000, who);
+      }
+      if (c.posts() > 0) add(G3, "ฉากยึดมัลเลียนกับเสามุม", "", "ตัว", 2 * c.posts() * floors, who);
+      // glass, pane by pane (a sloped transom makes it a trapezoid: cut from the box around it)
+      for (const Build::CwLayout::Pane& p : c.panes()) {
+        double s0 = 1e18, s1 = -1e18, z0 = 1e18, z1 = -1e18, area = 0, perim = 0;
+        for (int q = 0; q < p.sz.size(); ++q) {
+          const QPointF a = p.sz[q], b = p.sz[(q + 1) % p.sz.size()];
+          s0 = std::min(s0, a.x()), s1 = std::max(s1, a.x()), z0 = std::min(z0, a.y()), z1 = std::max(z1, a.y());
+          area += a.x() * b.y() - b.x() * a.y();
+          perim += QLineF(a, b).length();
+        }
+        area = std::abs(area) / 2;
+        const bool sloped = std::abs(p.sz[0].y() - p.sz[1].y()) > 1 || std::abs(p.sz[2].y() - p.sz[3].y()) > 1;
+        pane(s1 - s0, z1 - z0, gt, who, sloped ? " (ตัดเอียง)" : QString(), area, perim);
+        add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", perim / 1000, who);
+      }
     }
   }
   if (glassArea > 0) add(G5, "พื้นที่กระจกรวม", "", "ตร.ม.", glassArea, "");
@@ -1322,32 +1305,61 @@ QVector<Piece> pieces(const Model& m) {
       }
     } else if (f.type == FT::Curtain) {
       const QString who = nameOf(f.body, "ผนังกระจก");
-      const bool unit = f.p("sys") > 0.5;
+      const bool unit = f.p("sys") > 0.5, mf = f.p("mf", 1) > 0.5;
       const QString ms = f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), ts = f.s("t", "TR 65x100x2.2");
       SecProps pm = secProps(ms, m), pt = secProps(ts, m);
-      const double wM = pm.ok ? pm.box.width() : 65, wT = pt.ok ? pt.box.width() : 65;
-      CwBays c = curtainBays(f);
-      QVector<double> trs = curtainTransoms(f, c.H, wT);
-      auto piece = [&](const QString& spec, double kgm, double len, int qty) {
+      const Build::CwLayout c = Build::curtainLayout(f, m);
+      auto piece = [&](const QString& name, const QString& spec, double kgm, double len, int qty, double ang = 90) {
         if (len < 1 || qty <= 0) return;
         Piece p;
-        p.sec = libLabel(spec);
+        p.sec = name.isEmpty() ? libLabel(spec) : name;
         p.spec = spec;
         p.kgm = kgm;
         p.len = len;
+        p.angA = p.angB = ang;
         p.qty = qty;
         p.from << who;
         raw.push_back(p);
       };
-      int mullions = 0;
-      for (int i = 0; i < c.pos.size(); ++i) mullions += c.pos[i].size() - (i > 0 ? 1 : 0);
+      int male = 0, female = 0;
+      unitHalves(c, male, female);
+      const QString post = QString("ALU %1x%1x3").arg(n0(c.cs));
+      const SecProps pp = c.posts() > 0 ? secProps(post, m) : SecProps();
       for (int k = 0; k < c.levels.size(); ++k) {
         const double z0 = c.levels[k], z1 = k + 1 < c.levels.size() ? c.levels[k + 1] : c.H;
-        piece(ms, pm.kgm, unit ? z1 - z0 - std::max(2.0, f.p("ug", 12)) : z1 - z0, unit ? 2 * mullions : mullions);
+        if (!unit) {
+          piece("", ms, pm.kgm, z1 - z0, c.mullions());
+        } else if (mf) {
+          piece("มัลเลียนยูนิต ตัวผู้ · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male);
+          piece("มัลเลียนยูนิต ตัวเมีย · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, female);
+        } else {
+          piece("ครึ่งมัลเลียนยูนิต · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male + female);
+        }
+        piece(QString("เสามุม %1×%1").arg(n0(c.cs)), post, pp.kgm, unit ? z1 - z0 - c.ug : z1 - z0, c.posts());
       }
-      const int perBay = unit ? int(trs.size()) + 2 * int(c.levels.size()) : int(trs.size()) + 2;
-      for (const QVector<double>& pos : c.pos)
-        for (int k = 0; k + 1 < pos.size(); ++k) piece(ts, pt.kgm, pos[k + 1] - pos[k] - wM, perBay);
+      // horizontal members bay by bay: transoms (sloped ones longer, cut at an angle), unit sills and gutters
+      const QString sill = QString("ALU %1x%2x2.5").arg(n0(c.sillH), n0(std::round(c.dM * 0.8)));
+      const QString gut = QString("ALU %1x%2x2.5").arg(n0(c.gutH), n0(std::round(c.dM * 0.8)));
+      const SecProps ps = unit ? secProps(sill, m) : SecProps(), pg = unit ? secProps(gut, m) : SecProps();
+      for (int i = 0; i < c.sides.size(); ++i) {
+        const Build::CwSide& S = c.sides[i];
+        for (int k = 0; k + 1 < S.pos.size(); ++k) {
+          const double run = S.pos[k + 1] - S.pos[k], span = run - c.wM;
+          if (span < 1) continue;
+          for (int b = 0; b < c.bands(); ++b)
+            for (const Build::CwCut& cut : c.cuts(i, k, unit ? b : -1)) {
+              if (cut.kind == 2) {
+                piece("ซิลยูนิต (คานล่าง)", sill, ps.kgm, span, 1);
+              } else if (cut.kind == 3) {
+                piece("รางน้ำยูนิต (คานบน / stack)", gut, pg.kgm, span, 1);
+              } else {
+                const double slope = (cut.zR - cut.zL) / run;
+                const double ang = 90 - std::atan(std::abs(slope)) * 180 / M_PI;
+                piece("", ts, pt.kgm, span * std::sqrt(1 + slope * slope), 1, std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
+              }
+            }
+        }
+      }
     }
   }
   // the same pieces together, marked by section (A, B, ...) and number
@@ -1544,40 +1556,58 @@ QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double 
     if (f.type == FT::Curtain) {
       const bool unit = f.p("sys") > 0.5;
       const QString ms = f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), ts = f.s("t", "TR 65x100x2.2");
-      CwBays c = curtainBays(f);
-      SecProps pt = secProps(ts, m), pm = secProps(ms, m);
-      const double wT = pt.ok ? pt.box.width() : 65, wM = pm.ok ? pm.box.width() : 65;
-      double bay = 0;
-      for (const QVector<double>& pos : c.pos)
-        for (int k = 0; k + 1 < pos.size(); ++k) bay = std::max(bay, pos[k + 1] - pos[k]);
+      const Build::CwLayout c = Build::curtainLayout(f, m);
+      double bay = 0, span = 0, band = 0;
+      for (int i = 0; i < c.sides.size(); ++i) {
+        const Build::CwSide& S = c.sides[i];
+        for (int k = 0; k + 1 < S.pos.size(); ++k) {
+          const double run = S.pos[k + 1] - S.pos[k];
+          if (run - c.wM < 1) continue;
+          bay = std::max(bay, run);
+          // each transom carries half the glass below it and half above it (sloped: its run along the slope)
+          for (int b = 0; b < c.bands(); ++b) {
+            const QVector<Build::CwCut> cuts = c.cuts(i, k, unit ? b : -1);
+            for (int j = 0; j < cuts.size(); ++j) {
+              if (cuts[j].kind >= 2) continue;
+              auto mid = [&](int q) { return (cuts[q].zL + cuts[q].zR) / 2; };
+              const double below = j > 0 ? mid(j) - mid(j - 1) : 0, above = j + 1 < cuts.size() ? mid(j + 1) - mid(j) : 0;
+              const double slope = (cuts[j].zR - cuts[j].zL) / run;
+              if ((below + above) / 2 > band) {
+                band = (below + above) / 2;
+                span = (run - c.wM) * std::sqrt(1 + slope * slope);
+              } else if (std::abs((below + above) / 2 - band) < 1) {
+                span = std::max(span, (run - c.wM) * std::sqrt(1 + slope * slope));
+              }
+            }
+          }
+        }
+      }
       double floor = 0;
       for (int k = 0; k < c.levels.size(); ++k) floor = std::max(floor, (k + 1 < c.levels.size() ? c.levels[k + 1] : c.H) - c.levels[k]);
       WindRow r;
       r.what = QString("มัลเลียน ผนังกระจก%1 · ช่วงชั้น").arg(unit ? "ยูนิไทซ์" : "");
       r.sec = libLabel(ms);
-      r.L = unit ? floor - std::max(2.0, f.p("ug", 12)) : floor;
+      r.L = unit ? floor - c.ug : floor;
       r.trib = bay;
-      if (bendProps(ms, int(std::lround(f.p("mrot") / 90)), r.I, r.c)) {
-        // unitized: two half mullions share the load, each about half the box
-        if (unit) r.I *= 1.0;
-        check(r, "มัลเลียน / ทรานซัม");
+      // unitized: the two halves together work about like the whole box
+      if (bendProps(ms, int(std::lround(f.p("mrot") / 90)), r.I, r.c)) check(r, "มัลเลียน / ทรานซัม");
+      if (c.posts() > 0) {
+        WindRow p;
+        p.what = "เสามุม ผนังกระจก · ช่วงชั้น";
+        const QString post = QString("ALU %1x%1x3").arg(n0(c.cs));
+        p.sec = QString("เสามุม %1×%1").arg(n0(c.cs));
+        p.L = r.L;
+        p.trib = bay;  // half a bay on each side, at an angle: about one bay
+        if (bendProps(post, 0, p.I, p.c)) check(p, "มัลเลียน / ทรานซัม");
       }
-      // transoms: the widest bay, carrying half the glass above and below
-      QVector<double> zs{0};
-      zs += curtainTransoms(f, c.H, wT);
-      zs.push_back(c.H);
-      // each transom carries half the glass below it and half above it
-      double band = 0;
-      for (int k = 0; k < zs.size(); ++k) {
-        const double below = k > 0 ? zs[k] - zs[k - 1] : 0, above = k + 1 < zs.size() ? zs[k + 1] - zs[k] : 0;
-        band = std::max(band, (below + above) / 2);
+      if (band > 0) {
+        WindRow t;
+        t.what = "ทรานซัม ผนังกระจก · ช่องกว้างสุด";
+        t.sec = libLabel(ts);
+        t.L = span;
+        t.trib = band;
+        if (bendProps(ts, int(std::lround(f.p("trot") / 90)), t.I, t.c)) check(t, "มัลเลียน / ทรานซัม");
       }
-      WindRow t;
-      t.what = "ทรานซัม ผนังกระจก · ช่องกว้างสุด";
-      t.sec = libLabel(ts);
-      t.L = bay - wM;
-      t.trib = band;
-      if (bendProps(ts, int(std::lround(f.p("trot") / 90)), t.I, t.c)) check(t, "มัลเลียน / ทรานซัม");
     } else if (f.type == FT::Opening && hasGrid(f)) {
       GridLayout L = layoutOf(f);
       const double fd = std::clamp(f.p("fd", 100), 20.0, std::max(50.0, f.p("wt", 200)));

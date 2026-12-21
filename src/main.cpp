@@ -551,6 +551,79 @@ static int selftest(const QString& outDir) {
     check(solids(cu.body2) == 6, QString("unitized: 6 glass panes (%1)").arg(solids(cu.body2)));
     check(solids(cu.body3) == 3 * 2 * 2 + 3 * 2 * 2 * 2, QString("unitized: anchors with 2 bolts + nuts at 2 levels (%1)").arg(solids(cu.body3)));
     check(solids(cu.body) > 20, QString("unitized: split mullions, transoms and hooks (%1)").arg(solids(cu.body)));
+    // curtain walls round a corner (one mullion, two mullions, a corner post), a sloped transom line, unit sill and gutter
+    {
+      auto cwF = [&](Model& cm, int corner, int sys) {
+        Feature f;
+        f.type = FT::Curtain;
+        f.pts = {{0, 0}, {3000, 0}, {3000, 3000}};
+        f.h = sys ? 7000 : 3500;
+        f.P["sp"] = 1500;
+        f.P["corner"] = corner;
+        f.P["sys"] = sys;
+        f.P["br"] = 0;
+        f.body = cm.addBody("cw", "alu_white");
+        f.body2 = cm.addBody("cw glass", "glass_clear");
+        f.body3 = cm.addBody("cw br", "steel");
+        return f;
+      };
+      auto count = [](const Model& cm, int id) {
+        int n = 0;
+        if (cm.shape.contains(id))
+          for (TopExp_Explorer ex(cm.shape[id], TopAbs_SOLID); ex.More(); ex.Next()) ++n;
+        return n;
+      };
+      const int wantMull[3] = {5, 6, 4}, wantPost[3] = {0, 0, 1};
+      for (int corner = 0; corner < 3; ++corner) {
+        Model cm;
+        Feature f = cwF(cm, corner, 0);
+        Build::CwLayout L = Build::curtainLayout(f, cm);
+        check(L.mullions() == wantMull[corner] && L.posts() == wantPost[corner] && L.panes().size() == 8,
+              QString("curtain corner %1: %2 mullions, %3 posts, %4 panes").arg(corner).arg(L.mullions()).arg(L.posts()).arg(L.panes().size()));
+        if (corner == 2) {
+          check(Build::addTransomLine(f, 0, 2400, 6000, 2400 + std::tan(3 * M_PI / 180) * 6000), "sloped transom line added");
+          L = Build::curtainLayout(f, cm);
+          int sloped = 0;
+          for (const Build::CwCut& c : L.cuts(1, 0))
+            if (c.kind == 1 && c.zR > c.zL + 50) ++sloped;
+          check(sloped == 1 && L.panes().size() == 12, QString("sloped transom in each bay: %1, panes %2").arg(sloped).arg(L.panes().size()));
+        }
+        f.id = cm.newId();
+        cm.feats.push_back(f);
+        cm.rebuild();
+        check(cm.feats[0].err.isEmpty() && count(cm, f.body2) == L.panes().size() && count(cm, f.body) > 10,
+              QString("curtain corner %1 builds: %2 frame parts, %3 panes %4").arg(corner).arg(count(cm, f.body)).arg(count(cm, f.body2)).arg(cm.feats[0].err));
+        if (corner == 2) {
+          int posts = 0, angled = 0;
+          for (const Alu::Piece& p : Alu::pieces(cm)) {
+            if (p.sec.startsWith("เสามุม")) posts += p.qty;
+            if (std::abs(p.angA - 87) < 0.05 && std::abs(p.angB - 87) < 0.05) angled += p.qty;
+          }
+          check(posts == 1 && angled == 4, QString("cut list: %1 corner post, %2 sloped transoms cut at 87°").arg(posts).arg(angled));
+          int trap = 0;
+          for (const Alu::HwRow& r : Alu::hardware(cm))
+            if (r.item.startsWith("กระจก") && r.spec.contains("ตัดเอียง")) trap += r.qty;
+          check(trap == 8, QString("sloped glass panes listed: %1").arg(trap));
+        }
+      }
+      Model um;
+      Feature u = cwF(um, 0, 1);
+      Build::CwLayout L = Build::curtainLayout(u, um);
+      check(L.panes().size() == 12, QString("unitized corner wall panes %1").arg(L.panes().size()));
+      u.id = um.newId();
+      um.feats.push_back(u);
+      um.rebuild();
+      check(um.feats[0].err.isEmpty() && count(um, u.body2) == 12, QString("unitized corner wall builds (%1 panes)").arg(count(um, u.body2)));
+      int male = 0, female = 0, sills = 0, gutters = 0;
+      for (const Alu::Piece& p : Alu::pieces(um)) {
+        if (p.sec.contains("ตัวผู้")) male += p.qty;
+        if (p.sec.contains("ตัวเมีย")) female += p.qty;
+        if (p.sec.startsWith("ซิลยูนิต")) sills += p.qty;
+        if (p.sec.startsWith("รางน้ำยูนิต")) gutters += p.qty;
+      }
+      check(male == 8 && female == 8 && sills == 8 && gutters == 8,
+            QString("unit cut list: male %1, female %2, sills %3, gutters %4").arg(male).arg(female).arg(sills).arg(gutters));
+    }
     Build::Flat fl = Build::flatPattern(pn);
     double fa = 0;
     for (int i = 0; i < fl.outline.size(); ++i) {

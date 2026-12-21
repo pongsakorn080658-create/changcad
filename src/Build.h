@@ -84,6 +84,12 @@ struct CwLayout {
   // the horizontal members of one bay (and one unit band for unitized walls), bottom to top
   QVector<CwCut> cuts(int side, int bay, int band = -1) const;
   int bands() const { return unit ? levels.size() : 1; }
+  // the glass: each pane's corners (s along its side, z), bottom left, bottom right, top right, top left
+  struct Pane {
+    int side = 0;
+    QVector<QPointF> sz;
+  };
+  QVector<Pane> panes() const;
 };
 CwLayout curtainLayout(const Feature& f, const Model& m);
 QStringList cornerKinds();

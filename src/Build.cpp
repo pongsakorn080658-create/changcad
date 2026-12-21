@@ -826,6 +826,39 @@ QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
   return out;
 }
 
+QVector<CwLayout::Pane> CwLayout::panes() const {
+  QVector<Pane> out;
+  const double gOut = 15 + gt;
+  for (int i = 0; i < sides.size(); ++i) {
+    const CwSide& S = sides[i];
+    const int nb = S.pos.size() - 1;
+    for (int k = 0; k < nb; ++k) {
+      const double s0 = S.pos[k], s1 = S.pos[k + 1];
+      if (s1 - s0 - wM < 1) continue;
+      double g0 = unit ? s0 + ug / 2 + 6 : s0 + 10, g1 = unit ? s1 - ug / 2 - 6 : s1 - 10;
+      if (k == 0 && i == 0) g0 = s0 - (unit ? 0 : wM / 2 - 10);
+      if (k == nb - 1 && i + 1 == sides.size()) g1 = s1 + (unit ? 0 : wM / 2 - 10);
+      // at a corner: glass to glass (two mullions), up to the post, or as before (one mullion)
+      if (k == 0 && S.c0 && corner == 1) g0 = S.convex0 ? -gOut * S.k0 : 15 * S.k0;
+      if (k == nb - 1 && S.c1 && corner == 1) g1 = S.convex1 ? S.L + 15 * S.k1 - 2 : S.L - gOut * S.k1;
+      if (k == 0 && S.c0 && corner == 2) g0 = s0 + 5;
+      if (k == nb - 1 && S.c1 && corner == 2) g1 = s1 - 5;
+      auto zAt = [&](const CwCut& cut, double s) { return cut.zL + (cut.zR - cut.zL) * (s - s0) / (s1 - s0); };
+      for (int bnd = 0; bnd < bands(); ++bnd) {
+        const QVector<CwCut> cc = cuts(i, k, unit ? bnd : -1);
+        for (int j = 0; j + 1 < cc.size(); ++j) {
+          // the glass reaches to 10 mm past the members' centre lines (held at the front)
+          const double bl = zAt(cc[j], g0) + 10, br = zAt(cc[j], g1) + 10;
+          const double tl = zAt(cc[j + 1], g0) - 10, tr = zAt(cc[j + 1], g1) - 10;
+          if (tl - bl < 20 || tr - br < 20) continue;
+          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}});
+        }
+      }
+    }
+  }
+  return out;
+}
+
 bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z) {
   double best = 1e18, run = 0;
   bool ok = false;
@@ -1089,30 +1122,15 @@ static Parts curtain(const Feature& f, const Model& m) {
         TopoDS_Shape face = sectionFace(secT, pl);
         if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, run).Shape());
       };
-      for (int bnd = 0; bnd < c.bands(); ++bnd) {
-        const QVector<CwCut> cuts = c.cuts(i, k, unit ? bnd : -1);
-        for (const CwCut& cut : cuts) member(cut);
-        if (!glass) continue;
-        double g0 = unit ? s0 + ug / 2 + 6 : s0 + 10, g1 = unit ? s1 - ug / 2 - 6 : s1 - 10;
-        if (k == 0 && i == 0) g0 = s0 - (unit ? 0 : wM / 2 - 10);
-        if (k == nb - 1 && i + 1 == c.sides.size()) g1 = s1 + (unit ? 0 : wM / 2 - 10);
-        // at a corner: glass to glass (two mullions), up to the post, or as before (one mullion)
-        if (k == 0 && S.c0 && c.corner == 1) g0 = S.convex0 ? -gOut * S.k0 : 15 * S.k0;
-        if (k == nb - 1 && S.c1 && c.corner == 1) g1 = S.convex1 ? S.L + 15 * S.k1 - 2 : S.L - gOut * S.k1;
-        if (k == 0 && S.c0 && c.corner == 2) g0 = s0 + 5;
-        if (k == nb - 1 && S.c1 && c.corner == 2) g1 = s1 - 5;
-        auto zAt = [&](const CwCut& cut, double s) { return cut.zL + (cut.zR - cut.zL) * (s - s0) / (s1 - s0); };
-        for (int j = 0; j + 1 < cuts.size(); ++j) {
-          const CwCut &lo = cuts[j], &hi = cuts[j + 1];
-          // the glass reaches to 10 mm past the members' centre lines (held at the front)
-          const double bl = zAt(lo, g0) + 10, br = zAt(lo, g1) + 10;
-          const double tl = zAt(hi, g0) - 10, tr = zAt(hi, g1) - 10;
-          if (tl - bl < 20 || tr - br < 20) continue;
-          panes.push_back(quad(A, dd, nn, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, -gOut, -15));
-        }
-      }
+      for (int bnd = 0; bnd < c.bands(); ++bnd)
+        for (const CwCut& cut : c.cuts(i, k, unit ? bnd : -1)) member(cut);
     }
   }
+  if (glass)
+    for (const CwLayout::Pane& p : c.panes()) {
+      const CwSide& S = c.sides[p.side];
+      panes.push_back(quad(S.A, S.d, S.n, p.sz, -gOut, -15));
+    }
   out.a = compound(frame);
   out.b = compound(panes);
   out.c = compound(brk);

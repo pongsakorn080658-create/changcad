@@ -1393,6 +1393,8 @@ void MainWindow::fillToolSettings() {
       tsec("ทรานซัม", "cw.t", "transom");
       tchoice("หมุนหน้าตัดทรานซัม", "cw.trot", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270});
       tcheck("กลับด้านทรานซัม (บน ↔ ล่าง)", "cw.tflip");
+      tchoice("มุมของแนว (เมื่อคลิกหักมุม)", "cw.corner", Build::cornerKinds(), {0, 1, 2}, true);
+      if (std::lround(view->tp.value("cw.corner")) == 2) tnum("ขนาดเสามุม", "cw.cs", 40, 1000, 0, mm);
       tnum("ที่ระดับ +", "cw.z", -1e6, 1e6, 0, mm);
       break;
     }
@@ -1877,9 +1879,59 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       pnum("ช่องสุดท้ายกว้าง (0 = หารเท่ากัน)", "last", 0, 0, 1e5, 0, mm);
       pnum("ความสูงชั้น", "fh", 3500, 500, 1e5, 0, mm);
       text("ทรานซัมที่ระดับ", f.s("tr", "1200"), "นับจากล่างของแต่ละชั้น เช่น 1200 หรือ 900, 2400", [](Feature& g, const QString& v) { g.S["tr"] = v; });
+      text("ทรานซัมเส้น / เอียง", f.s("tl"), "ทรานซัมที่ลากหรือเอียง: ระยะตามแนว ความสูง ระยะตามแนว ความสูง; ... (ใช้เครื่องมือแบ่งช่องคลิกบนผนังได้)",
+           [](Feature& g, const QString& v) { g.S["tl"] = v; });
+      {
+        // a sloped transom from an angle: its height at the start of the wall and the slope, the rest follows
+        QWidget* w = new QWidget;
+        QHBoxLayout* h = new QHBoxLayout(w);
+        h->setContentsMargins(0, 0, 0, 0);
+        QDoubleSpinBox* z = new QDoubleSpinBox;
+        z->setRange(0, 1e6);
+        z->setDecimals(0);
+        z->setValue(2400);
+        z->setSuffix(mm);
+        z->setToolTip("ความสูงที่ต้นแนว");
+        QDoubleSpinBox* a = new QDoubleSpinBox;
+        a->setRange(-80, 80);
+        a->setDecimals(1);
+        a->setValue(3);
+        a->setSuffix("°");
+        a->setToolTip("องศาเอียง (+ ขึ้นไปทางปลายแนว)");
+        QPushButton* add = new QPushButton("เพิ่ม");
+        add->setToolTip("เพิ่มทรานซัมเอียงยาวตลอดแนว ระบบคำนวณระยะแต่ละช่องและตัดกระจกให้");
+        connect(add, &QPushButton::clicked, this, [this, id, z, a, later] {
+          const double z0 = z->value(), ang = a->value();
+          later([this, id, z0, ang] {
+            Feature* g = model.feat(id);
+            if (!g) return;
+            double L = 0;
+            for (int i = 0; i + 1 < g->pts.size(); ++i) L += QLineF(g->pts[i], g->pts[i + 1]).length();
+            Build::addTransomLine(*g, 0, z0, L, z0 + std::tan(ang * M_PI / 180) * L);
+          });
+        });
+        h->addWidget(z, 1);
+        h->addWidget(a, 1);
+        h->addWidget(add);
+        form->addRow("ทรานซัมเอียงตามองศา", w);
+      }
       pnum("กระจกหนา", "gt", 10, 3, 100, 1, mm);
       pnum(unit ? "ระยะยึดจากขอบพื้น" : "ระยะเสาถึงขอบพื้น", "gs", unit ? 250 : 200, 0, 2000, 0, mm);
-      if (unit) pnum("ร่องระหว่างยูนิต", "ug", 12, 2, 100, 0, mm);
+      if (unit) {
+        pnum("ร่องระหว่างยูนิต", "ug", 12, 2, 100, 0, mm);
+        choice("เสายูนิต", {"กล่องธรรมดา", "ตัวผู้ / ตัวเมีย (มีครีบสวม)"}, f.p("mf", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["mf"] = v; });
+        pnum("สูงซิล (ล่างยูนิต)", "sh", 70, 30, 500, 0, mm);
+        pnum("สูงกัตเตอร์ (บนยูนิต รับน้ำ)", "gh", 90, 30, 500, 0, mm);
+        pnum("ระดับ hook เหนือพื้นแต่ละชั้น", "hk", 85, -1000, 1000, 0, mm);
+        pnum("ระดับ bracket เหนือพื้นแต่ละชั้น", "bk", 0, -1000, 1000, 0, mm);
+      } else {
+        pnum("ระดับเหล็กฉากเหนือพื้นแต่ละชั้น", "bk", 0, -1000, 1000, 0, mm);
+      }
+      if (f.pts.size() >= 3) {
+        const int ck = std::clamp(int(std::lround(f.p("corner", 0))), 0, 2);
+        choice("มุมของแนว", Build::cornerKinds(), ck, [](Feature& g, int v) { g.P["corner"] = v; });
+        if (ck == 2) pnum("ขนาดเสามุม", "cs", 100, 40, 1000, 0, mm);
+      }
       choice("ด้านในอาคาร", {"ซ้ายของแนว", "ขวาของแนว"}, f.p("side", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["side"] = v == 0 ? 1 : -1; });
       choice(unit ? "ขายึด / ขอเกี่ยว" : "เหล็กฉากยึด", {"ไม่ใส่", "ใส่"}, f.p("br", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["br"] = v; });
       choice("กระจก", {"ไม่ใส่", "ใส่"}, f.p("glass", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["glass"] = v; });
