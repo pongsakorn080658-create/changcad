@@ -1,6 +1,7 @@
 // ChangCAD - parametric model implementation (OpenCascade).
 #include "Model.h"
 #include "Kits.h"
+#include "Alu.h"
 #include "Plan.h"
 
 #include <QJsonArray>
@@ -441,6 +442,10 @@ QString Model::featureTitle(const Feature& f) {
     }
     case FT::Opening: return QString("%1 %2×%3").arg(Build::openingKinds().value(int(f.p("kind"))), num(f.p("w", 900)), num(f.p("h", 2000)));
     case FT::Clad: return QString("หุ้มคอมโพสิต %1 มม.").arg(num(f.p("t", 4)));
+    case FT::Corner: {
+      const int k = Alu::cornerKindIndex(f.s("kind", "miter"));
+      return k == 1 ? QString("ต่อมุมชนฉาก") : k == 2 ? QString("ต่อมุมบากตามรูป") : QString("ต่อมุม 45°");
+    }
     case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
     case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
     case FT::Cut: {
@@ -965,6 +970,7 @@ static const char* ftName(FT t) {
     case FT::Boolean: return "boolean";
     case FT::Pattern: return "pattern";
     case FT::Part: return "part";
+    case FT::Corner: return "corner";
   }
   return "sketch";
 }
@@ -977,7 +983,8 @@ static bool ftFrom(const QString& s, FT& t) {
                                    {"drop", FT::Drop},     {"curtain", FT::Curtain}, {"panel", FT::Panel},
                                    {"move", FT::Move},     {"copy", FT::Copy},       {"cut", FT::Cut},
                                    {"stair", FT::Stair},   {"opening", FT::Opening}, {"clad", FT::Clad},
-                                   {"boolean", FT::Boolean}, {"pattern", FT::Pattern}, {"part", FT::Part}};
+                                   {"boolean", FT::Boolean}, {"pattern", FT::Pattern}, {"part", FT::Part},
+                                   {"corner", FT::Corner}};
   if (!m.contains(s)) return false;
   t = m[s];
   return true;

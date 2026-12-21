@@ -23,6 +23,7 @@ add_executable(changcad WIN32 MACOSX_BUNDLE
   src/Build.h src/Build.cpp
   src/MainWindow.h src/MainWindow.cpp src/MainWindowBuild.cpp
   src/IconArt.h src/IconArt.cpp src/Kits.h src/Kits.cpp src/ViewerKits.cpp
+  src/Alu.h src/Alu.cpp src/AluUi.cpp
   resources/resources.qrc
   $<$<PLATFORM_ID:Windows>:resources/app.rc>
 )

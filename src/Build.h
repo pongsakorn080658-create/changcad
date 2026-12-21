@@ -23,6 +23,8 @@ struct Preset {
 QVector<Preset> presets(const QString& group);  // "steel", "concrete", "alu", "mullion", "transom"
 // outlines of a section, centred on its bounding box; false if the name is not understood
 bool section(const QString& name, const Model& m, const Feature* f, QVector<SkShape>& loops, QRectF& box, QString* err = nullptr);
+// the outline of one loop as points (arcs and circles as short lines)
+QVector<QPointF> loopPoints(const SkShape& s);
 // the face of a section placed in a plane (holes cut out)
 TopoDS_Shape sectionFace(const QVector<SkShape>& loops, const Plane3& pl);
 

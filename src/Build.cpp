@@ -43,6 +43,7 @@
 
 #include "Plan.h"
 #include "Kits.h"
+#include "Alu.h"
 
 namespace Build {
 
@@ -88,6 +89,8 @@ static SkShape polyS(const QVector<QPointF>& p) {
   return s;
 }
 
+static QVector<QPointF> skPoints(const SkShape& s);
+QVector<QPointF> loopPoints(const SkShape& s) { return skPoints(s); }
 static QVector<QPointF> skPoints(const SkShape& s) {
   if (s.t == "rect") {
     double x = s.v[0], y = s.v[1], w = s.v[2], h = s.v[3];
@@ -267,17 +270,17 @@ QVector<Preset> presets(const QString& group) {
   if (group == "concrete")
     return {{"RECT 200x200", "200×200"}, {"RECT 200x400", "200×400"}, {"RECT 200x500", "200×500"}, {"RECT 250x500", "250×500"},
             {"RECT 300x300", "300×300"}, {"RECT 300x600", "300×600"}, {"RECT 400x400", "400×400"}, {"ROUND 300", "กลม Ø300"}};
-  if (group == "mullion")
-    return {{"MUL 65x150x2.5", "มัลเลียน 65×150"}, {"MUL 65x200x3", "มัลเลียน 65×200"}, {"MUL 75x200x3", "มัลเลียน 75×200 (ยูนิไทซ์)"},
-            {"ALU 50.8x101.6x1.8", "กล่อง 2×4 นิ้ว"}, {"ALU 44.5x101.6x1.6", "กล่อง 1¾×4 นิ้ว"}};
-  if (group == "transom")
-    return {{"TR 65x100x2.2", "ทรานซัม 65×100"}, {"TR 65x120x2.5", "ทรานซัม 65×120"}, {"TR 75x120x2.5", "ทรานซัม 75×120"},
-            {"ALU 50.8x101.6x1.8", "กล่อง 2×4 นิ้ว"}, {"ALU 44.5x101.6x1.6", "กล่อง 1¾×4 นิ้ว"}};
-  // aluminium profiles
-  return {{"ALU 25.4x76.2x1.2", "กล่อง 1×3 นิ้ว"},   {"ALU 25.4x101.6x1.2", "กล่อง 1×4 นิ้ว"}, {"ALU 38.1x101.6x1.5", "กล่อง 1½×4 นิ้ว"},
-          {"ALU 44.5x101.6x1.6", "กล่อง 1¾×4 นิ้ว"}, {"ALU 50.8x101.6x1.8", "กล่อง 2×4 นิ้ว"},  {"ALU 25.4x25.4x1.2", "กล่อง 1×1 นิ้ว"},
-          {"ALU 50.8x50.8x1.5", "กล่อง 2×2 นิ้ว"},   {"MUL 65x150x2.5", "มัลเลียน 65×150"},    {"TR 65x100x2.2", "ทรานซัม 65×100"},
-          {"L 25.4x25.4x1.5", "ฉากอลู 1×1 นิ้ว"},    {"U 25.4x12.7x1.2x1.2", "รางยู 1×½ นิ้ว"},  {"FLAT 50x3", "แผ่นแบน 50×3"}};
+  // aluminium profiles: the profile library (with series for sliding, casement and door frames)
+  QVector<Preset> out;
+  for (const Alu::LibItem& it : Alu::library()) {
+    if (group == "mullion" && !(it.spec.startsWith("MUL") || it.spec.startsWith("ALU 50.8x101.6") || it.spec.startsWith("ALU 44.5x101.6") ||
+                                it.spec.startsWith("ALU 50.8x152.4")))
+      continue;
+    if (group == "transom" && !(it.spec.startsWith("TR") || it.spec.startsWith("ALU 50.8x101.6") || it.spec.startsWith("ALU 44.5x101.6")))
+      continue;
+    out.push_back({it.spec, it.label});
+  }
+  return out;
 }
 
 bool section(const QString& nameIn, const Model& m, const Feature* f, QVector<SkShape>& loops, QRectF& box, QString* err) {
@@ -290,7 +293,46 @@ bool section(const QString& nameIn, const Model& m, const Feature* f, QVector<Sk
     if (err) *err = QString("ขนาดหน้าตัดไม่ครบ ต้องมี %1 ค่า เช่น %2").arg(n).arg(n == 4 ? "H 200x100x5.5x8" : n == 3 ? "BOX 100x100x3.2" : "RECT 200x400");
     return false;
   };
-  if (up.startsWith("USER:")) {
+  // window / door series (x = across, y = up as drawn in a section): sliding frame and sash, casement frame and sash,
+  // door frame and stile
+  auto series = [&](const QString& k) -> bool {
+    if (!up.startsWith(k + " ")) return false;
+    return true;
+  };
+  if (series("SLF") || series("SLS") || series("CSF") || series("CSS") || series("DRF") || series("DRS")) {
+    if (!need(3)) return false;
+    const double X = v[0], Y = v[1], t = v[2];
+    if (2 * t >= std::min(X, Y) || X < 10 || Y < 10) {
+      if (err) *err = "ขนาดหน้าตัดไม่ถูกต้อง";
+      return false;
+    }
+    const QString k = up.left(3);
+    if (k == "SLF") {
+      // track frame: hollow base with two sliding rails and side lips
+      const double y1 = -Y / 2 + 0.5 * Y, r = std::max(t, 1.2) * 1.6, top = Y / 2 - 2;
+      loops = {polyS({{-X / 2, -Y / 2}, {X / 2, -Y / 2}, {X / 2, Y / 2}, {X / 2 - t, Y / 2}, {X / 2 - t, y1}, {X / 6 + r / 2, y1},
+                      {X / 6 + r / 2, top}, {X / 6 - r / 2, top}, {X / 6 - r / 2, y1}, {-X / 6 + r / 2, y1}, {-X / 6 + r / 2, top},
+                      {-X / 6 - r / 2, top}, {-X / 6 - r / 2, y1}, {-X / 2 + t, y1}, {-X / 2 + t, Y / 2}, {-X / 2, Y / 2}}),
+               rectS(-X / 2 + t, -Y / 2 + t, X - 2 * t, y1 - t - (-Y / 2 + t))};
+    } else if (k == "SLS" || k == "DRS") {
+      // sash / stile: hollow box with a glazing groove on top
+      const double gw = std::min(X * 0.4, 14.0), gd = std::min(Y * 0.3, 16.0);
+      loops = {polyS({{-X / 2, -Y / 2}, {X / 2, -Y / 2}, {X / 2, Y / 2}, {gw / 2, Y / 2}, {gw / 2, Y / 2 - gd}, {-gw / 2, Y / 2 - gd},
+                      {-gw / 2, Y / 2}, {-X / 2, Y / 2}}),
+               rectS(-X / 2 + t, -Y / 2 + t, X - 2 * t, Y - gd - 2 * t)};
+    } else if (k == "CSF" || k == "DRF") {
+      // frame with a stop lip on the outer side for the sash / leaf to close against
+      const double L = std::min(12.0, Y * 0.3), lx = -X / 2 + X * 0.3;
+      loops = {polyS({{-X / 2, -Y / 2}, {X / 2, -Y / 2}, {X / 2, Y / 2 - L}, {lx, Y / 2 - L}, {lx, Y / 2}, {-X / 2, Y / 2}}),
+               rectS(-X / 2 + t, -Y / 2 + t, X - 2 * t, Y - L - 2 * t)};
+    } else {  // CSS
+      // casement / awning sash: lap below on the outer side, glazing groove on top
+      const double L = std::min(10.0, Y * 0.25), lx = -X / 2 + X * 0.3, gw = std::min(X * 0.4, 14.0), gd = std::min(Y * 0.3, 14.0);
+      loops = {polyS({{-X / 2, -Y / 2}, {lx, -Y / 2}, {lx, -Y / 2 + L}, {X / 2, -Y / 2 + L}, {X / 2, Y / 2}, {gw / 2, Y / 2},
+                      {gw / 2, Y / 2 - gd}, {-gw / 2, Y / 2 - gd}, {-gw / 2, Y / 2}, {-X / 2, Y / 2}}),
+               rectS(-X / 2 + t, -Y / 2 + L + t, X - 2 * t, Y - L - gd - 2 * t)};
+    }
+  } else if (up.startsWith("USER:")) {
     const ProfileDef* p = m.profile(name.mid(5));
     if (!p) {
       if (err) *err = "ไม่พบหน้าตัด \"" + name.mid(5) + "\"";
@@ -354,7 +396,7 @@ bool section(const QString& nameIn, const Model& m, const Feature* f, QVector<Sk
     if (!need(2)) return false;
     loops = {rectS(-v[0] / 2, -v[1] / 2, v[0], v[1])};
   } else {
-    if (err) *err = "ไม่รู้จักหน้าตัด \"" + name + "\" ใช้แบบ H, BOX, C, U, L, T, PIPE, RECT, ROUND, FLAT, ALU, MUL, TR";
+    if (err) *err = "ไม่รู้จักหน้าตัด \"" + name + "\" ใช้แบบ H, BOX, C, U, L, T, PIPE, RECT, ROUND, FLAT, ALU, MUL, TR, SLF, SLS, CSF, CSS, DRF, DRS";
     return false;
   }
   double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
@@ -732,6 +774,10 @@ static Parts curtain(const Feature& f, const Model& m) {
               double h0 = sd > 0 ? wM / 2 : -wM / 2 - 100, h1 = h0 + 100;
               brk.push_back(boxAt(at, dd, nn, s0, s1, dM * 0.35, gs + 150, zl, zl + 150));  // leg on the mullion side
               brk.push_back(boxAt(at, dd, nn, h0, h1, gs, gs + 150, zl, zl + ta));          // leg on the slab
+              // anchor bolt M12 into the slab, with a washer and nut on the leg
+              const gp_Pnt ab = at.Translated(gp_Vec(dd) * (h0 + 50) + gp_Vec(nn) * (gs + 100) + gp_Vec(Z) * (zl - 90));
+              brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab, Z), 6, 90 + ta + 14).Shape());
+              brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab.Translated(gp_Vec(Z) * (90 + ta)), Z), 12, 9).Shape());
             }
             gp_Pnt bc = at.Translated(gp_Vec(dd) * (-wM / 2 - 25) + gp_Vec(nn) * ((dM * 0.35 + dM) / 2) + gp_Vec(Z) * (zl + 75));
             brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc, dd), 6, wM + 50).Shape());
@@ -744,6 +790,12 @@ static Parts curtain(const Feature& f, const Model& m) {
           // anchor on the slab edge (steel)
           brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 10, gs + 160, zl, zl + 10));
           brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 20, gs + 32, zl, zl + 70));
+          // two anchor bolts M12 through the plate into the slab
+          for (double sx : {-50.0, 50.0}) {
+            const gp_Pnt ab = at.Translated(gp_Vec(dd) * sx + gp_Vec(nn) * (gs + 115) + gp_Vec(Z) * (zl - 90));
+            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab, Z), 6, 90 + 10 + 14).Shape());
+            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab.Translated(gp_Vec(Z) * 100), Z), 12, 9).Shape());
+          }
           // hooks on each half mullion, hooked over the anchor (aluminium, part of the units)
           double hw = (wM - ug) / 2;
           for (int sd : {-1, 1}) {
@@ -1638,6 +1690,60 @@ bool Model::applyBuild(Feature& f) {
       if (!g.a.IsNull() && f.body) {
         shape[f.body] = g.a;
         bodyOwner[f.body] = f.id;
+      }
+      return true;
+    }
+    case FT::Corner: {
+      const int a = int(f.p("a")), b = int(f.p("b"));
+      if (!shape.contains(a) || !shape.contains(b)) {
+        f.err = "ไม่พบชิ้นที่จะต่อมุม";
+        return true;
+      }
+      // the result depends on both parts as they are now: same settings + same shapes = reuse
+      QByteArray key = genKey(f);
+      for (int id : {a, b}) {
+        const TopoDS_Shape& s = shape[id];
+        key += "|" + QByteArray::number(quintptr(s.TShape().get()));
+        const gp_Trsf lt = s.Location().Transformation();
+        const gp_Quaternion q = lt.GetRotation();
+        for (double v : {lt.TranslationPart().X(), lt.TranslationPart().Y(), lt.TranslationPart().Z(), q.X(), q.Y(), q.Z(), q.W()})
+          key += "," + QByteArray::number(v, 'g', 12);
+      }
+      // where the parts were moved to before this step also counts
+      for (const Feature& g : feats) {
+        if (g.id == f.id) break;
+        if ((g.type == FT::Move || g.type == FT::Copy || g.type == FT::Member) && (g.body == a || g.body == b) && !g.off)
+          key += "|" + genKey(g);
+      }
+      Gen g;
+      auto it = genCache.find(key);
+      if (it != genCache.end()) {
+        g = it.value();
+      } else {
+        Alu::CornerOut o = Alu::corner(*this, f, indexOf(f.id));
+        g.a = o.a;
+        g.b = o.b;
+        g.c = o.cleats;
+        g.env = o.screws;
+        g.err = o.err;
+        genCache.insert(key, g);
+      }
+      f.err = g.err;
+      if (!g.a.IsNull()) {
+        shape[a] = g.a;
+        bodyOwner[a] = f.id;
+      }
+      if (!g.b.IsNull()) {
+        shape[b] = g.b;
+        bodyOwner[b] = f.id;
+      }
+      if (f.body && !g.c.IsNull()) {
+        shape[f.body] = g.c;
+        bodyOwner[f.body] = f.id;
+      }
+      if (f.body2 && !g.env.IsNull()) {
+        shape[f.body2] = g.env;
+        bodyOwner[f.body2] = f.id;
       }
       return true;
     }

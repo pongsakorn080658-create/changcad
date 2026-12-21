@@ -30,6 +30,7 @@
 #include "Materials.h"
 #include "IconArt.h"
 #include "Kits.h"
+#include "Alu.h"
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QImage>
@@ -536,9 +537,9 @@ static int selftest(const QString& outDir) {
     check(std::abs(vol(sl2.body) - beamV) < beamV * 1e-4, QString("slab with edge beam %1 ~ %2").arg(vol(sl2.body)).arg(beamV));
     check(solids(cw.body) == 3 + 6, QString("stick curtain wall: 3 mullions + 6 transoms (%1)").arg(solids(cw.body)));
     check(solids(cw.body2) == 4, QString("stick curtain wall: 4 glass panes (%1)").arg(solids(cw.body2)));
-    check(solids(cw.body3) == 15, QString("stick curtain wall: 2 angles + bolt per mullion (%1)").arg(solids(cw.body3)));
+    check(solids(cw.body3) == 15 + 12, QString("stick curtain wall: 2 angles + bolt + 2 slab anchors with nuts per mullion (%1)").arg(solids(cw.body3)));
     check(solids(cu.body2) == 6, QString("unitized: 6 glass panes (%1)").arg(solids(cu.body2)));
-    check(solids(cu.body3) == 3 * 2 * 2, QString("unitized: anchors at 2 levels (%1)").arg(solids(cu.body3)));
+    check(solids(cu.body3) == 3 * 2 * 2 + 3 * 2 * 2 * 2, QString("unitized: anchors with 2 bolts + nuts at 2 levels (%1)").arg(solids(cu.body3)));
     check(solids(cu.body) > 20, QString("unitized: split mullions, transoms and hooks (%1)").arg(solids(cu.body)));
     Build::Flat fl = Build::flatPattern(pn);
     double fa = 0;
@@ -859,6 +860,150 @@ static int selftest(const QString& outDir) {
     GProp_GProps g1;
     if (k2.shape.contains(w.body)) BRepGProp::VolumeProperties(k2.shape[w.body], g1);
     check(std::abs(std::abs(g1.Mass()) - kvol(w.body)) < 1, "kits round trip");
+  }
+  // ---- aluminium fabrication: library, corners, cleats, frames in bays, pieces, hardware, bars, nesting, wind
+  {
+    for (const Alu::LibItem& it : Alu::library())
+      check(Alu::secProps(it.spec, Model()).ok, "library section " + it.spec);
+    const double kgm = Alu::secProps("ALU 50.8x101.6x1.8", Model()).kgm;
+    check(kgm > 1.40 && kgm < 1.55, QString("2x4 inch box weight %1 kg/m").arg(kgm));
+    Model a;
+    a.ws = "alu";
+    auto addF = [&](Feature f) {
+      f.id = a.newId();
+      a.feats.push_back(f);
+      return f.id;
+    };
+    auto member = [&](gp_Pnt p0, gp_Pnt p1) {
+      Feature f;
+      f.type = FT::Member;
+      f.S["group"] = "alu";
+      f.S["kind"] = "alu";
+      f.S["sec"] = "ALU 50.8x50.8x1.5";
+      f.p3 = {p0, p1};
+      f.body = a.addBody(QString("m%1").arg(a.bodies.size() + 1), "alu_white");
+      addF(f);
+      return f.body;
+    };
+    const int m1 = member({0, 0, 0}, {1000, 0, 0}), m2 = member({0, 0, 0}, {0, 0, 1000}), m3 = member({0, 0, 500}, {600, 0, 500}),
+              m4 = member({0, 0, 1000}, {1000, 0, 1000});
+    a.rebuild();
+    auto vol = [&](Model& mm, int id) {
+      GProp_GProps g;
+      if (mm.shape.contains(id)) BRepGProp::VolumeProperties(mm.shape[id], g);
+      return std::abs(g.Mass());
+    };
+    const double v1 = vol(a, m1);
+    auto corner = [&](int A, int B, const QString& kind) {
+      Feature f;
+      f.type = FT::Corner;
+      f.P["a"] = A;
+      f.P["b"] = B;
+      f.S["kind"] = kind;
+      f.P["cleat"] = 1;
+      f.body = a.addBody("cleat", "alu_raw");
+      f.body2 = a.addBody("screw", "ss_hairline");
+      return addF(f);
+    };
+    corner(m1, m2, "miter");
+    corner(m2, m3, "butt");
+    corner(m2, m4, "butt");
+    a.rebuild();
+    for (const Feature& f : a.feats) check(f.err.isEmpty(), QString("alu step %1 %2").arg(Model::featureTitle(f), f.err));
+    check(std::abs(vol(a, m1) - v1) < 0.01 * v1, QString("mitred member keeps its volume %1 / %2").arg(vol(a, m1)).arg(v1));
+    QMap<QString, Alu::Piece> byFrom;
+    for (const Alu::Piece& p : Alu::pieces(a))
+      for (const QString& w : p.from) byFrom[w] = p;
+    auto pc = [&](int id) { return byFrom.value(a.body(id)->name); };
+    check(std::abs(pc(m1).len - 1025.4) < 0.5 && std::abs(pc(m1).angA - 45) < 0.1 && std::abs(pc(m1).angB - 90) < 0.1,
+          QString("mitred piece %1 mm %2°/%3°").arg(pc(m1).len).arg(pc(m1).angA).arg(pc(m1).angB));
+    check(std::abs(pc(m3).len - 574.6) < 0.5, QString("butt piece cut to the face %1").arg(pc(m3).len));
+    check(std::abs(pc(m4).len - 974.6) < 0.5, QString("top rail stops at the post %1").arg(pc(m4).len));
+    check(std::abs(pc(m2).len - 1050.8) < 0.5, QString("post runs over the top rail %1").arg(pc(m2).len));
+    int cleats = 0, screws = 0;
+    for (const Alu::HwRow& r : Alu::hardware(a)) {
+      if (r.item.startsWith("ฉากยึด")) cleats += r.qty;
+      if (r.item.startsWith("สกรูปลายสว่าน")) screws += r.qty;
+    }
+    check(cleats == 4 && screws == 16, QString("cleats %1 screws %2").arg(cleats).arg(screws));
+    int cleatSolids = 0;
+    for (const Feature& f : a.feats)
+      if (f.type == FT::Corner && a.shape.contains(f.body))
+        for (TopExp_Explorer ex(a.shape[f.body], TopAbs_SOLID); ex.More(); ex.Next()) ++cleatSolids;
+    check(cleatSolids == 4, QString("cleat parts %1").arg(cleatSolids));
+    // a rectangle drawn as four members: every corner found
+    Model r;
+    auto rm = [&](gp_Pnt p0, gp_Pnt p1) {
+      Feature f;
+      f.type = FT::Member;
+      f.S["group"] = "alu";
+      f.S["sec"] = "ALU 25.4x76.2x1.2";
+      f.p3 = {p0, p1};
+      f.body = r.addBody("alu", "alu_white");
+      f.id = r.newId();
+      r.feats.push_back(f);
+    };
+    rm({0, 0, 0}, {1200, 0, 0});
+    rm({1200, 0, 0}, {1200, 0, 900});
+    rm({1200, 0, 900}, {0, 0, 900});
+    rm({0, 0, 900}, {0, 0, 0});
+    rm({600, 0, 0}, {600, 0, 900});
+    r.rebuild();
+    QString rep;
+    QVector<Feature> auto4 = Alu::autoCorners(r, "miter", true, &rep);
+    check(auto4.size() == 6, QString("corners found automatically: %1 (%2)").arg(auto4.size()).arg(rep));
+    // a window frame divided into bays
+    Feature op;
+    op.type = FT::Opening;
+    op.P["kind"] = 3;
+    op.P["w"] = 1800;
+    op.P["h"] = 1500;
+    op.P["wt"] = 200;
+    op.pl.o = gp_Pnt(0, 0, 900);
+    op.pl.n = gp_Dir(0, -1, 0);
+    op.pl.x = gp_Dir(1, 0, 0);
+    QString what;
+    check(Alu::gridEdit(op, 1, 900, 1100, "", false, 10, &what), "add a transom: " + what);
+    check(Alu::gridEdit(op, 2, 300, 1300, "A", false, 10, &what), "top bay awning: " + what);
+    check(Alu::gridEdit(op, 0, 900, 1300, "", false, 10, &what), "split the top row: " + what);
+    check(!Alu::gridEdit(op, 2, 300, 1300, "D", false, 10, &what), "no door leaf above: " + what);
+    Alu::GridLayout L = Alu::layoutOf(op);
+    check(L.bays.size() == 4 && L.bars.size() == 2, QString("bays %1 bars %2").arg(L.bays.size()).arg(L.bars.size()));
+    Build::Parts pp = Build::opening(op);
+    GProp_GProps go;
+    if (!pp.a.IsNull()) BRepGProp::VolumeProperties(pp.a, go);
+    check(!pp.a.IsNull() && !pp.b.IsNull() && std::abs(go.Mass()) > 1e5, QString("divided frame built %1").arg(std::abs(go.Mass())));
+    Model wm;
+    Feature col;
+    col.type = FT::Member;
+    col.S["group"] = "alu";
+    col.S["sec"] = "ALU 50.8x101.6x1.8";
+    col.p3 = {gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 3000)};
+    col.body = wm.addBody("alu", "alu_white");
+    col.id = wm.newId();
+    wm.feats.push_back(col);
+    wm.feats.push_back(op);
+    wm.feats.last().id = wm.newId();
+    QVector<Alu::WindRow> wr = Alu::windCheck(wm, 1.0, 0, 110, 1200);
+    bool gotCol = false;
+    for (const Alu::WindRow& w : wr)
+      if (w.what.startsWith("เสาอลูมิเนียม")) {
+        gotCol = true;
+        const double Iy = (101.6 * std::pow(50.8, 3) - 98 * std::pow(47.2, 3)) / 12, d = 5 * 1.2 * std::pow(3000.0, 4) / (384 * 70000 * Iy);
+        check(std::abs(w.delta - d) < 0.05 * d && !w.okD && !w.better.isEmpty(), QString("wind deflection %1 mm (hand %2) · %3").arg(w.delta).arg(d).arg(w.better));
+      }
+    check(gotCol && wr.size() >= 3, QString("wind rows %1").arg(wr.size()));
+    QVector<Alu::Sheet> sh = Alu::nest({{600, 1200}, {600, 1200}, {600, 1200}, {600, 1200}}, 1220, 2440, 10);
+    check(sh.size() == 1 && sh[0].items.size() == 4, QString("four panels on one sheet: %1 sheets").arg(sh.size()));
+    sh = Alu::nest({{600, 1200}, {600, 1200}, {600, 1200}, {600, 1200}, {1200, 500}}, 1220, 2440, 10);
+    check(sh.size() == 2, QString("five panels on two sheets: %1").arg(sh.size()));
+    QVector<Alu::Bar> bars = Alu::barPlan(Alu::pieces(a), 6000, 5);
+    check(bars.size() == 1, QString("bars for the frame %1").arg(bars.size()));
+    QByteArray js = QJsonDocument(a.toJson()).toJson();
+    Model a2;
+    check(a2.fromJson(QJsonDocument::fromJson(js).object(), &err), "load alu model");
+    a2.rebuild();
+    check(std::abs(vol(a2, m2) - vol(a, m2)) < 1, "corners round trip");
   }
   out << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   log << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";

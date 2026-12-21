@@ -1,6 +1,7 @@
 // ChangCAD - ready-made kits: stairs (straight, L, U, spiral), door and window sets, composite cladding
 // wrapped around any part (curved and sloped too), and the aluminium cut list.
 #include "Kits.h"
+#include "Alu.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -474,7 +475,113 @@ TopoDS_Shape openingCutter(const Feature& f) {
   return blk(F, -w / 2, w / 2, 0, h, -5, wt + 5);
 }
 
+int openingOf(const Model& m, int body) {
+  for (int guard = 0; body && guard < 64; ++guard) {
+    int src = 0;
+    for (const Feature& f : m.feats) {
+      if (f.off) continue;
+      if (f.type == FT::Opening && (f.body == body || f.body2 == body || f.body3 == body)) return f.id;
+      if (f.type == FT::Copy && f.body == body) src = f.src;
+    }
+    body = src;
+  }
+  return 0;
+}
+
+// the part's placement: its shape carries the moves and copies as a location on the set as built
+static gp_Trsf placedOf(const Model& m, int body) {
+  auto it = m.shape.find(body);
+  return it == m.shape.end() ? gp_Trsf() : it->Location().Transformation();
+}
+
+bool openingXY(const Model& m, const Feature& f, int body, const gp_Pnt& world, double& x, double& y) {
+  OpenFr F = openFrame(f);
+  gp_Pnt p = world.Transformed(placedOf(m, body).Inverted());
+  gp_Vec v(F.O, p);
+  x = v.Dot(F.X) + f.p("w", 900) / 2;
+  y = v.Dot(F.Z);
+  return x > -1 && y > -1 && x < f.p("w", 900) + 1 && y < f.p("h", 2000) + 1;
+}
+
+TopoDS_Shape openingRect(const Model& m, const Feature& f, int body, const QRectF& r, double grow) {
+  OpenFr F = openFrame(f);
+  const double w = f.p("w", 900), wt = std::max(50.0, f.p("wt", 200));
+  TopoDS_Shape s = blk(F, r.left() - w / 2 - grow, r.right() - w / 2 + grow, r.top() - grow, r.bottom() + grow, -12, wt + 12);
+  if (s.IsNull()) return s;
+  return s.Moved(TopLoc_Location(placedOf(m, body)));
+}
+
+// a frame divided into bays (see Alu::Grid): mullions, transoms, and per bay fixed glass, sliding, casement or
+// awning sashes, or door leaves, with handles and hinges
+static Parts gridOpening(const Feature& f) {
+  Parts out;
+  OpenFr F = openFrame(f);
+  const Alu::GridLayout L = Alu::layoutOf(f);
+  const double wt = std::max(50.0, f.p("wt", 200));
+  const double fd = std::clamp(f.p("fd", 100), 20.0, wt), gl = std::clamp(f.p("gl", 6), 3.0, 30.0);
+  const int pos = int(f.p("pos"));
+  const double dc = pos == 1 ? fd / 2 : pos == 2 ? wt - fd / 2 : wt / 2;
+  const double w = L.w, h = L.h;
+  auto U = [&](double x) { return x - w / 2; };
+  QVector<TopoDS_Shape> alu, glass, leaf;
+  alu.push_back(ringOf(F, -w / 2, w / 2, 0, h, L.fw, L.fb, dc - fd / 2, dc + fd / 2));
+  for (int k = 0; k < L.bars.size(); ++k) {
+    // a little into the frame and the bars it meets, so they join into one piece
+    const QRectF& r = L.bars[k];
+    const double ex = L.barVertical[k] ? 0 : 2, ey = L.barVertical[k] ? 2 : 0;
+    alu.push_back(blk(F, U(r.left() - ex), U(r.right() + ex), r.top() - ey, r.bottom() + ey, dc - fd / 2 + 1, dc + fd / 2 - 1));
+  }
+  auto handle = [&](double u, double v, double dd, double half) {
+    for (double sgn : {-1.0, 1.0}) {
+      double d0 = dd + sgn * (half + 2), d1 = dd + sgn * (half + 22);
+      leaf.push_back(blk(F, u - 12, u + 12, v - 60, v + 60, std::min(d0, d1), std::max(d0, d1)));
+      double e0 = dd + sgn * (half + 22), e1 = dd + sgn * (half + 42);
+      double lu = u < 0 ? u : u - 110;
+      leaf.push_back(blk(F, lu, lu + 120, v - 10, v + 10, std::min(e0, e1), std::max(e0, e1)));
+    }
+  };
+  auto hinges = [&](double u, double v0, double v1, double d, int n) {
+    for (int i = 0; i < n; ++i) {
+      const double v = n == 1 ? (v0 + v1) / 2 : v0 + 150 + i * (v1 - v0 - 300 - 80) / (n - 1);
+      leaf.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(F.at(u, v, d), gp_Dir(F.Z)), 6.5, 80).Shape());
+    }
+  };
+  for (const Alu::Bay& b : L.bays) {
+    const QRectF& s = b.sash;
+    const double u0 = U(s.left()), u1 = U(s.right()), v0 = s.top(), v1 = s.bottom();
+    if (b.type == "F") {
+      glass.push_back(blk(F, u0, u1, v0, v1, dc - gl / 2, dc + gl / 2));
+    } else if (b.type == "S") {
+      const double dd = dc + b.depth, face = 45, dep = 35;
+      alu.push_back(ringOf(F, u0, u1, v0, v1, face, face, dd - dep / 2, dd + dep / 2));
+      glass.push_back(blk(F, u0 + face - 8, u1 - face + 8, v0 + face - 8, v1 - face + 8, dd - gl / 2, dd + gl / 2));
+      const bool leftEdge = b.col == 0 || (b.depth < 0);
+      handle(leftEdge ? u0 + 25 : u1 - 25, std::clamp((v0 + v1) / 2, v0 + 80, v1 - 80), dd, dep / 2);
+    } else if (b.type == "C" || b.type == "A") {
+      const double face = 50, dep = 45;
+      alu.push_back(ringOf(F, u0, u1, v0, v1, face, face, dc - dep / 2, dc + dep / 2));
+      glass.push_back(blk(F, u0 + face - 8, u1 - face + 8, v0 + face - 8, v1 - face + 8, dc - gl / 2, dc + gl / 2));
+      if (b.type == "C") {
+        handle(b.hinge == 0 ? u1 - 25 : u0 + 25, (v0 + v1) / 2, dc, dep / 2);
+        hinges(b.hinge == 0 ? u0 : u1, v0, v1, dc - dep / 2 - 7, 2);
+      } else {
+        handle((u0 + u1) / 2, v0 + 30, dc, dep / 2);
+      }
+    } else if (b.type == "D") {
+      const double lt = 40;
+      leaf.push_back(blk(F, u0, u1, v0, v1, dc - lt / 2, dc + lt / 2));
+      handle(b.hinge == 0 ? u1 - 70 : u0 + 70, std::min(v1 - 100, 1000.0), dc, lt / 2);
+      hinges(b.hinge == 0 ? u0 : u1, v0, v1, dc - lt / 2 - 7, 3);
+    }
+  }
+  out.a = fuseMany(alu);
+  out.b = compoundOf(glass);
+  out.c = compoundOf(leaf);
+  return out;
+}
+
 Parts opening(const Feature& f) {
+  if (Alu::hasGrid(f)) return gridOpening(f);
   Parts out;
   OpenFr F = openFrame(f);
   const int kind = std::clamp(int(f.p("kind")), 0, int(openingKinds().size()) - 1);
@@ -639,54 +746,17 @@ Parts clad(const Feature& f, const TopoDS_Shape& target) {
 
 // ---------------------------------------------------------------- cut list
 QVector<CutRow> cutList(const Model& m) {
-  std::map<std::pair<QString, long>, CutRow> rows;
-  auto add = [&](const QString& sec, double len, const QString& ends, const QString& from, int n = 1) {
-    if (len < 1) return;
-    long key = std::lround(len);
-    CutRow& r = rows[{sec + "|" + ends, key}];
-    r.sec = sec;
-    r.len = key;
-    r.ends = ends;
-    r.qty += n;
-    if (!r.from.contains(from)) r.from += (r.from.isEmpty() ? "" : ", ") + from;
-  };
-  for (const Feature& f : m.feats) {
-    if (f.off) continue;
-    const Body* b = nullptr;
-    for (const Body& x : m.bodies)
-      if (x.id == f.body) b = &x;
-    const QString who = b ? b->name : f.name;
-    if (f.type == FT::Member && (f.s("group") == "alu" || f.s("group") == "steel")) {
-      const QString sec = f.s("sec").startsWith("USER:") ? f.s("sec").mid(5) : f.s("sec");
-      const int np = f.p3.size();
-      bool closed = np > 3 && f.p3.first().Distance(f.p3.last()) < 1;
-      for (int i = 0; i + 1 < np; ++i) {
-        bool joinA = i > 0 || closed, joinB = i + 2 < np || closed;
-        add(sec, f.p3[i].Distance(f.p3[i + 1]), QString("%1 / %2").arg(joinA ? "45°" : "90°", joinB ? "45°" : "90°"), who);
-      }
-    } else if (f.type == FT::Opening) {
-      const int kind = int(f.p("kind"));
-      const double w = f.p("w", 900), h = f.p("h", 2000), fw = f.p("fw", 50), fd = f.p("fd", 100);
-      const QString frame = QString("วงกบ %1x%2").arg(fw).arg(fd);
-      add(frame, h, "45° / 45°", who, 2);
-      add(frame, w, "45° / 45°", who, openingIsDoor(kind) ? 1 : 2);
-      const double u = w - 2 * fw, v = h - fw - (openingIsDoor(kind) ? 15 : fw);
-      if (kind == 2 || kind == 3) {
-        const double sw = (u + 50) / 2;
-        add("บานเลื่อน 45x35", v - 10, "45° / 45°", who, 4);
-        add("บานเลื่อน 45x35", sw, "45° / 45°", who, 4);
-      } else if (kind == 4) {
-        add("บานเปิด 50x45", v - 4, "45° / 45°", who, 4);
-        add("บานเปิด 50x45", u / 2 - 3, "45° / 45°", who, 4);
-      } else if (kind == 5) {
-        add("บานกระทุ้ง 50x45", v - 4, "45° / 45°", who, 2);
-        add("บานกระทุ้ง 50x45", u - 4, "45° / 45°", who, 2);
-      }
-    }
-  }
   QVector<CutRow> out;
-  for (auto& kv : rows) out.push_back(kv.second);
-  std::sort(out.begin(), out.end(), [](const CutRow& a, const CutRow& b) { return a.sec != b.sec ? a.sec < b.sec : a.len > b.len; });
+  for (const Alu::Piece& p : Alu::pieces(m)) {
+    CutRow r;
+    r.sec = p.sec;
+    r.len = std::lround(p.len);
+    auto a = [](double v) { return std::abs(v - 90) < 0.05 ? QString("90°") : QString("%1°").arg(std::round(v * 10) / 10); };
+    r.ends = a(p.angA) + " / " + a(p.angB);
+    r.qty = p.qty;
+    r.from = p.from.join(", ");
+    out.push_back(r);
+  }
   return out;
 }
 

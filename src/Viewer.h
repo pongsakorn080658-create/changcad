@@ -34,7 +34,9 @@ enum class Tool {
   // every page: cut an opening or a hole into walls, aluminium, panels (ตัดเจาะ)
   Cut,
   // kits: stairs, spiral stairs, door / window sets, composite cladding, aluminium notch and drill, cut list
-  Stair, Spiral, DoorWin, Clad, Notch, Drill, CutList
+  Stair, Spiral, DoorWin, Clad, Notch, Drill, CutList,
+  // aluminium: corner joints, dividing a frame into bays, the profile library, the wind check
+  Corner, Divide, ProfLib, Wind
 };
 
 class BodyPrs;
@@ -124,6 +126,7 @@ signals:
   void addDim(Dim d);                     // a dimension line to keep in the work
   void pickMany(QVector<int> ids, int mode);   // parts picked by a box or a click with Ctrl / Shift: 0 replace, 1 add, 2 toggle
   void contextAt(int body, QPoint global);    // right click (no drag) on a part or on empty space
+  void divideAt(int feat, double x, double y);  // a click on a door / window frame with the divide tool (mm from its bottom left)
 
 protected:
   QPaintEngine* paintEngine() const override { return nullptr; }
@@ -191,6 +194,7 @@ private:
   bool kitPress(const Hit& h, const QPoint& pos);
   void kitMove(const QPoint& pos);
   QString kitHint() const;
+  void divideHover(const QPoint& pos);
   Feature stairFeature(const gp_Pnt& o, const gp_Dir& d) const;
   void buildMove(const QPoint& pos, Qt::KeyboardModifiers mods);
   void finishBuild(bool closed);

@@ -2,6 +2,7 @@
 // and the aluminium cut list.
 #pragma once
 
+#include <QRectF>
 #include <QStringList>
 #include <QVector>
 
@@ -14,6 +15,10 @@ QStringList openingKinds();                                      // door / windo
 bool openingIsDoor(int kind);
 Parts opening(const Feature& f);                                 // FT::Opening: frame, glass, door leaves
 TopoDS_Shape openingCutter(const Feature& f);                    // the hole it makes in the wall
+int openingOf(const Model& m, int body);                         // the door / window set a part belongs to (also via copies): step id or 0
+// a world point on a part of a set -> mm from the left and from the bottom of its frame (undoing moves and copies)
+bool openingXY(const Model& m, const Feature& f, int body, const gp_Pnt& world, double& x, double& y);
+TopoDS_Shape openingRect(const Model& m, const Feature& f, int body, const QRectF& r, double grow);  // a thin plate over the frame, in world
 double thicknessAt(const TopoDS_Shape& body, const gp_Pnt& p, const gp_Dir& outward);
 Parts clad(const Feature& f, const TopoDS_Shape& target);        // FT::Clad: panels wrapped round a part
 

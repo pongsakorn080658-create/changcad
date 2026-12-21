@@ -1,0 +1,1568 @@
+// ChangCAD - aluminium fabrication (see Alu.h).
+#include "Alu.h"
+
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
+#include <GProp_GProps.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
+#include <gp_Mat.hxx>
+
+#include <QHash>
+#include <QLineF>
+#include <QSet>
+#include <QMap>
+#include <QRegularExpression>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <map>
+
+#include "Build.h"
+#include "Kits.h"
+
+namespace Alu {
+
+namespace {
+
+QString n0(double v) { return QString::number(v, 'f', std::abs(v - std::round(v)) < 1e-6 ? 0 : 1); }
+
+SkShape movedS(SkShape s, double dx, double dy) {
+  if (s.t == "rect" || s.t == "circle" || s.t == "poly") {
+    s.v[0] += dx;
+    s.v[1] += dy;
+  } else {
+    for (Seg& g : s.segs) {
+      g.a[0] += dx;
+      g.a[1] += dy;
+      if (g.t == 'L') {
+        g.a[2] += dx;
+        g.a[3] += dy;
+      }
+    }
+  }
+  return s;
+}
+
+bool insidePoly(const QVector<QPointF>& p, const QPointF& q) {
+  bool in = false;
+  for (int i = 0, j = p.size() - 1; i < p.size(); j = i++)
+    if (((p[i].y() > q.y()) != (p[j].y() > q.y())) && (q.x() < (p[j].x() - p[i].x()) * (q.y() - p[i].y()) / (p[j].y() - p[i].y()) + p[i].x()))
+      in = !in;
+  return in;
+}
+
+// the outlines that are not holes (for a filled outline of a section)
+QVector<SkShape> outerLoops(const QVector<SkShape>& loops) {
+  QVector<QVector<QPointF>> pts;
+  for (const SkShape& s : loops) pts.push_back(Build::loopPoints(s));
+  QVector<SkShape> out;
+  for (int i = 0; i < loops.size(); ++i) {
+    if (pts[i].isEmpty()) continue;
+    bool hole = false;
+    for (int j = 0; j < loops.size() && !hole; ++j)
+      if (j != i && !pts[j].isEmpty() && insidePoly(pts[j], pts[i][0])) hole = true;
+    if (!hole) out.push_back(loops[i]);
+  }
+  return out;
+}
+
+gp_Dir perpTo(const gp_Dir& n) {
+  gp_Vec a = std::abs(n.Z()) < 0.9 ? gp_Vec(0, 0, 1) : gp_Vec(1, 0, 0);
+  return gp_Dir(gp_Vec(n).Crossed(a));
+}
+
+// remove the part of s on the side (X - p) . n > 0
+TopoDS_Shape halfCut(const TopoDS_Shape& s, const gp_Pnt& p, const gp_Dir& n, double big) {
+  gp_Dir xx = perpTo(n);
+  gp_Dir yy = n.Crossed(xx);
+  gp_Pnt c = p.Translated(gp_Vec(xx) * -big + gp_Vec(yy) * -big);
+  TopoDS_Shape box = BRepPrimAPI_MakeBox(gp_Ax2(c, n, xx), 2 * big, 2 * big, big).Shape();
+  BRepAlgoAPI_Cut op(s, box);
+  return op.HasErrors() ? s : op.Shape();
+}
+
+double volumeOf(const TopoDS_Shape& s) {
+  GProp_GProps g;
+  BRepGProp::VolumeProperties(s, g);
+  return g.Mass();
+}
+
+TopoDS_Shape compoundOf(const QVector<TopoDS_Shape>& v) {
+  BRep_Builder b;
+  TopoDS_Compound c;
+  b.MakeCompound(c);
+  int n = 0;
+  for (const TopoDS_Shape& s : v)
+    if (!s.IsNull()) {
+      b.Add(c, s);
+      ++n;
+    }
+  return n ? TopoDS_Shape(c) : TopoDS_Shape();
+}
+
+TopoDS_Shape biggestSolid(const TopoDS_Shape& s) {
+  TopoDS_Shape best;
+  double bv = -1;
+  for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
+    double v = std::abs(volumeOf(ex.Current()));
+    if (v > bv) {
+      bv = v;
+      best = ex.Current();
+    }
+  }
+  return best;
+}
+
+// a box spanned by a corner and three directions (a, b need not be unit-perpendicular to nn, only independent)
+TopoDS_Shape slab(const gp_Pnt& c, const gp_Vec& a, const gp_Vec& b, const gp_Vec& w) {
+  if (a.Magnitude() < 1e-6 || b.Magnitude() < 1e-6 || w.Magnitude() < 1e-6) return TopoDS_Shape();
+  BRepBuilderAPI_MakePolygon mp(c, c.Translated(a), c.Translated(a + b), c.Translated(b), Standard_True);
+  BRepBuilderAPI_MakeFace mf(mp.Wire(), Standard_True);
+  if (!mf.IsDone()) return TopoDS_Shape();
+  TopoDS_Shape s = BRepPrimAPI_MakePrism(mf.Face(), w).Shape();
+  if (volumeOf(s) < 0) s.Reverse();
+  return s;
+}
+
+QVector<double> numsOf(const QString& t) {
+  QVector<double> v;
+  static const QRegularExpression re("[-+]?\\d*\\.?\\d+");
+  auto it = re.globalMatch(t);
+  while (it.hasNext()) v.push_back(it.next().captured(0).toDouble());
+  return v;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- profile library
+const QVector<LibItem>& library() {
+  static const QVector<LibItem> L = [] {
+    QVector<LibItem> v;
+    auto add = [&](const QString& cat, std::initializer_list<std::pair<const char*, const char*>> items) {
+      for (const auto& it : items) v.push_back({QString::fromUtf8(it.first), QString::fromUtf8(it.second), cat});
+    };
+    add("กล่อง (ท่อเหลี่ยม)", {{"ALU 25.4x25.4x1.2", "กล่อง 1×1 นิ้ว"},
+                                 {"ALU 25.4x50.8x1.2", "กล่อง 1×2 นิ้ว"},
+                                 {"ALU 25.4x76.2x1.2", "กล่อง 1×3 นิ้ว"},
+                                 {"ALU 25.4x101.6x1.2", "กล่อง 1×4 นิ้ว"},
+                                 {"ALU 38.1x76.2x1.5", "กล่อง 1½×3 นิ้ว"},
+                                 {"ALU 38.1x101.6x1.5", "กล่อง 1½×4 นิ้ว"},
+                                 {"ALU 44.5x101.6x1.6", "กล่อง 1¾×4 นิ้ว"},
+                                 {"ALU 50.8x50.8x1.5", "กล่อง 2×2 นิ้ว"},
+                                 {"ALU 50.8x101.6x1.8", "กล่อง 2×4 นิ้ว"},
+                                 {"ALU 50.8x152.4x2.0", "กล่อง 2×6 นิ้ว"},
+                                 {"ALU 101.6x101.6x2.0", "กล่อง 4×4 นิ้ว"}});
+    add("มัลเลียน / ทรานซัม", {{"MUL 65x150x2.5", "มัลเลียน 65×150"},
+                                {"MUL 65x200x3", "มัลเลียน 65×200"},
+                                {"MUL 65x250x3", "มัลเลียน 65×250"},
+                                {"MUL 75x200x3", "มัลเลียน 75×200 (ยูนิไทซ์)"},
+                                {"MUL 75x250x3.2", "มัลเลียน 75×250"},
+                                {"TR 65x100x2.2", "ทรานซัม 65×100"},
+                                {"TR 65x120x2.5", "ทรานซัม 65×120"},
+                                {"TR 75x120x2.5", "ทรานซัม 75×120"}});
+    add("ซีรีส์บานเลื่อน", {{"SLF 101.6x38x1.2", "วงกบบานเลื่อน 4 นิ้ว (รางคู่)"},
+                            {"SLF 76.2x35x1.1", "วงกบบานเลื่อน 3 นิ้ว (รางคู่)"},
+                            {"SLS 35x45x1.2", "บานเลื่อนหน้าต่าง 35×45"},
+                            {"SLS 40x55x1.4", "บานเลื่อนประตู 40×55"}});
+    add("ซีรีส์บานเปิด / บานกระทุ้ง", {{"CSF 101.6x44.5x1.5", "วงกบบานเปิด 1¾×4 นิ้ว"},
+                                       {"CSF 76.2x44.5x1.3", "วงกบบานเปิด 1¾×3 นิ้ว"},
+                                       {"CSS 45x50x1.4", "บานเปิด / กระทุ้ง 45×50"},
+                                       {"CSS 45x60x1.5", "บานเปิดใหญ่ 45×60"}});
+    add("ประตู", {{"DRF 101.6x50.8x1.8", "วงกบประตู 2×4 นิ้ว"},
+                  {"DRS 44.5x101.6x2.0", "ขอบบานประตู 1¾×4 นิ้ว"},
+                  {"DRS 44.5x152.4x2.2", "ขอบล่างบานประตู 1¾×6 นิ้ว"}});
+    add("ฉาก / ราง / แผ่น / ท่อ", {{"L 25.4x25.4x1.5", "ฉากอลู 1×1 นิ้ว"},
+                                    {"L 38.1x38.1x2", "ฉากอลู 1½×1½ นิ้ว"},
+                                    {"L 50.8x50.8x3", "ฉากอลู 2×2 นิ้ว"},
+                                    {"U 25.4x12.7x1.2x1.2", "รางยู 1×½ นิ้ว"},
+                                    {"U 25.4x25.4x1.5x1.5", "รางยู 1×1 นิ้ว"},
+                                    {"FLAT 25.4x3", "แผ่นแบน 1 นิ้ว × 3"},
+                                    {"FLAT 50x3", "แผ่นแบน 50×3"},
+                                    {"PIPE 25.4x1.2", "ท่อกลม 1 นิ้ว"},
+                                    {"PIPE 50.8x1.5", "ท่อกลม 2 นิ้ว"}});
+    return v;
+  }();
+  return L;
+}
+
+QStringList libCats() {
+  QStringList c;
+  for (const LibItem& it : library())
+    if (!c.contains(it.cat)) c << it.cat;
+  return c;
+}
+
+QString libLabel(const QString& spec) {
+  for (const LibItem& it : library())
+    if (it.spec == spec) return it.label;
+  if (spec.startsWith("USER:")) return spec.mid(5);
+  return spec;
+}
+
+double densityOf(const QString& spec, const QString& group) {
+  Q_UNUSED(spec);
+  if (group == "steel") return 7.85;
+  if (group == "rc") return 2.4;
+  return 2.70;
+}
+
+SecProps loopProps(const QVector<SkShape>& loops, double density) {
+  SecProps p;
+  if (loops.isEmpty()) return p;
+  TopoDS_Shape face = Build::sectionFace(loops, Plane3::ground());
+  if (face.IsNull()) return p;
+  GProp_GProps g;
+  BRepGProp::SurfaceProperties(face, g);
+  p.area = std::abs(g.Mass());
+  if (p.area < 1e-9) return p;
+  gp_Pnt c = g.CentreOfMass();
+  p.cx = c.X();
+  p.cy = c.Y();
+  gp_Mat I = g.MatrixOfInertia();
+  p.ixx = std::abs(I(1, 1));
+  p.iyy = std::abs(I(2, 2));
+  double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+  for (const SkShape& s : loops)
+    for (const QPointF& q : Build::loopPoints(s)) {
+      x0 = std::min(x0, q.x());
+      y0 = std::min(y0, q.y());
+      x1 = std::max(x1, q.x());
+      y1 = std::max(y1, q.y());
+    }
+  p.box = QRectF(QPointF(x0, y0), QPointF(x1, y1));
+  p.kgm = p.area * density * 1e-3;
+  p.loops = loops;
+  p.ok = true;
+  return p;
+}
+
+SecProps secProps(const QString& spec, const Model& m, double density) {
+  static QHash<QString, SecProps> cache;
+  const QString key = spec + "|" + QString::number(density);
+  const bool user = spec.startsWith("USER:");
+  if (!user) {
+    auto it = cache.find(key);
+    if (it != cache.end()) return it.value();
+  }
+  QVector<SkShape> loops;
+  QRectF box;
+  Feature probe;
+  if (!Build::section(spec, m, &probe, loops, box, nullptr)) return SecProps();
+  SecProps p = loopProps(loops, density);
+  if (!user) cache.insert(key, p);
+  return p;
+}
+
+// ---------------------------------------------------------------- member axes
+namespace {
+void frameOf(const gp_Dir& d, double roll, gp_Dir& xs) {
+  if (std::abs(d.Z()) < 0.999) xs = gp_Dir(gp_Vec(0, 0, 1).Crossed(gp_Vec(d)));
+  else xs = gp_Dir(1, 0, 0);
+  if (std::abs(roll) > 1e-12) xs.Rotate(gp_Ax1(gp_Pnt(0, 0, 0), d), roll);
+}
+
+// the member in its own coordinates (as Build::member makes it)
+Axis memberLocal(const Model& m, const Feature& f) {
+  Axis a;
+  QVector<SkShape> loops;
+  QRectF box;
+  if (f.p3.size() < 2 || !Build::section(f.s("sec"), m, &f, loops, box, nullptr)) return a;
+  const int anchor = int(f.p("anchor", 0));
+  double sx = -box.center().x() + f.p("ox"), sy = -box.center().y() + f.p("oy");
+  if (anchor == 1) sy = -box.bottom() + f.p("oy");
+  else if (anchor == 2) sy = -box.top() + f.p("oy");
+  for (const SkShape& s : loops) a.loops.push_back(movedS(s, sx, sy));
+  a.env = box.translated(sx, sy);
+  a.path = f.p3;
+  a.closed = f.p("closed") > 0.5 && f.p3.size() >= 3;
+  const double roll = f.p("roll") * M_PI / 180;
+  const int N = a.path.size(), S = a.closed ? N : N - 1;
+  for (int i = 0; i < S; ++i) {
+    gp_Vec v(a.path[i], a.path[(i + 1) % N]);
+    gp_Dir d = v.Magnitude() > 1e-9 ? gp_Dir(v) : gp_Dir(1, 0, 0);
+    gp_Dir xs;
+    frameOf(d, roll, xs);
+    a.d.push_back(d);
+    a.xs.push_back(xs);
+    a.ys.push_back(d.Crossed(xs));
+  }
+  a.sec = f.s("sec");
+  a.group = f.s("group");
+  a.feat = f.id;
+  a.ok = !a.d.isEmpty();
+  return a;
+}
+
+bool resolveLocal(const Model& m, int body, int lim, Axis& out, gp_Trsf& T) {
+  bool found = false;
+  lim = std::min(lim, int(m.feats.size()));
+  for (int i = 0; i < lim; ++i) {
+    const Feature& f = m.feats[i];
+    if (f.off) continue;
+    if (f.type == FT::Member && f.body == body) {
+      out = memberLocal(m, f);
+      T = gp_Trsf();
+      found = out.ok;
+    } else if (f.type == FT::Copy && f.body == body) {
+      Axis s;
+      gp_Trsf ts;
+      if (resolveLocal(m, f.src, i, s, ts)) {
+        out = s;
+        T = f.trsf * ts;
+        found = true;
+      } else {
+        found = false;
+      }
+    } else if (f.type == FT::Move && f.body == body && found) {
+      T = f.trsf * T;
+    }
+  }
+  return found;
+}
+}  // namespace
+
+Axis axisOf(const Model& m, int body, int before) {
+  Axis a;
+  gp_Trsf T;
+  if (!resolveLocal(m, body, before < 0 ? int(m.feats.size()) : before, a, T)) return Axis();
+  a.T = T;
+  a.body = body;
+  for (gp_Pnt& p : a.path) p.Transform(T);
+  for (gp_Dir& d : a.d) d.Transform(T);
+  for (gp_Dir& d : a.xs) d.Transform(T);
+  for (gp_Dir& d : a.ys) d.Transform(T);
+  return a;
+}
+
+// ---------------------------------------------------------------- corners
+QStringList cornerKinds() { return {"ตัดชนมุม 45° (มุมเฉียง)", "ชนฉาก (ตัดตรง)", "บากตามรูปหน้าตัด"}; }
+QString cornerKindKey(int i) { return i == 1 ? "butt" : i == 2 ? "cope" : "miter"; }
+int cornerKindIndex(const QString& k) { return k == "butt" ? 1 : k == "cope" ? 2 : 0; }
+
+namespace {
+double sizeOf(const Axis& a) { return std::hypot(a.env.width(), a.env.height()); }
+
+// extent of a member's section box along a direction (from its axis)
+std::pair<double, double> extentAlong(const Axis& a, int seg, const gp_Vec& dir) {
+  double lo = 1e300, hi = -1e300;
+  const QRectF& e = a.env;
+  for (QPointF c : {e.topLeft(), e.topRight(), e.bottomLeft(), e.bottomRight()}) {
+    double v = dir.Dot(gp_Vec(a.xs[seg]) * c.x() + gp_Vec(a.ys[seg]) * c.y());
+    lo = std::min(lo, v);
+    hi = std::max(hi, v);
+  }
+  return {lo, hi};
+}
+
+// closest point of line (p1, v1) to line (p2, v2), on line 1
+bool lineMeet(const gp_Pnt& p1, const gp_Vec& v1, const gp_Pnt& p2, const gp_Vec& v2, gp_Pnt& out) {
+  gp_Vec a = v1.Normalized(), b = v2.Normalized();
+  double bb = a.Dot(b), den = 1 - bb * bb;
+  if (den < 1e-9) return false;
+  gp_Vec w0(p2, p1);
+  double d = a.Dot(w0), e = b.Dot(w0);
+  double s = (bb * e - d) / den;
+  out = p1.Translated(a * s);
+  return true;
+}
+
+double sawAngle(const gp_Dir& n, const gp_Dir& u) {
+  double c = std::min(1.0, std::abs(n.Dot(u)));
+  return 90 - std::acos(c) * 180 / M_PI;
+}
+}  // namespace
+
+CornerGeo cornerGeo(const Model& m, const Feature& f, int idx) {
+  CornerGeo g;
+  const int ba = int(f.p("a")), bb = int(f.p("b"));
+  g.A = axisOf(m, ba, idx);
+  g.B = axisOf(m, bb, idx);
+  if (!g.A.ok || !g.B.ok) {
+    g.err = "ต่อมุมได้เฉพาะชิ้นอลูมิเนียม / เหล็กที่วางเป็นท่อน";
+    return g;
+  }
+  if (ba == bb) {
+    g.err = "เลือกชิ้นเดียวกันสองครั้ง";
+    return g;
+  }
+  const double sA = sizeOf(g.A), sB = sizeOf(g.B), tol = sA + sB + 50;
+  double best = 1e300, bs = 0, br = 0;
+  for (int i = 0; i < g.A.segs(); ++i)
+    for (int j = 0; j < g.B.segs(); ++j) {
+      const gp_Pnt a0 = g.A.path[i], b0 = g.B.path[j];
+      const gp_Vec da(g.A.d[i]), db(g.B.d[j]);
+      const double LA = g.A.segLen(i), LB = g.B.segLen(j);
+      const double b = da.Dot(db), den = 1 - b * b;
+      if (den < 1e-4) continue;  // parallel
+      gp_Vec w0(b0, a0);
+      const double d = da.Dot(w0), e = db.Dot(w0);
+      const double s = (b * e - d) / den, r = (e - b * d) / den;
+      const gp_Pnt P = a0.Translated(da * s), Q = b0.Translated(db * r);
+      const double outA = s < 0 ? -s : s > LA ? s - LA : 0, outB = r < 0 ? -r : r > LB ? r - LB : 0;
+      const double dist = P.Distance(Q);
+      if (outA > tol || outB > tol || dist > tol) continue;
+      const double score = dist + outA + outB;
+      if (score < best) {
+        best = score;
+        g.segA = i, g.segB = j, bs = s, br = r;
+        g.XA = P, g.XB = Q;
+      }
+    }
+  if (best > 1e299) {
+    g.err = "สองชิ้นไม่ได้มาชนกัน (หรือขนานกัน) · ลากปลายท่อนให้ถึงกันก่อน";
+    return g;
+  }
+  auto endOf = [](const Axis& a, int seg, double s, double tolEnd) {
+    if (a.closed) return -1;
+    const double L = a.segLen(seg);
+    const bool atStart = seg == 0 && s < tolEnd, atEnd = seg == a.segs() - 1 && s > L - tolEnd;
+    if (atStart && atEnd) return s < L - s ? 0 : 1;
+    return atStart ? 0 : atEnd ? 1 : -1;
+  };
+  g.endA = endOf(g.A, g.segA, bs, sB / 2 + 40);
+  g.endB = endOf(g.B, g.segB, br, sA / 2 + 40);
+  g.uA = g.endA == 1 ? gp_Dir(-gp_Vec(g.A.d[g.segA])) : g.A.d[g.segA];
+  g.uB = g.endB == 1 ? gp_Dir(-gp_Vec(g.B.d[g.segB])) : g.B.d[g.segB];
+  gp_Vec nv = gp_Vec(g.uA).Crossed(gp_Vec(g.uB));
+  if (nv.Magnitude() < 1e-6) {
+    g.err = "สองท่อนขนานกัน ต่อมุมไม่ได้";
+    return g;
+  }
+  g.nn = gp_Dir(nv);
+  if (g.endA < 0 && g.endB < 0) {
+    g.err = "ทั้งสองท่อนวิ่งผ่านกัน ไม่มีปลายให้ต่อ · ลากปลายท่อนหนึ่งไปชนอีกท่อน";
+    return g;
+  }
+
+  // cuts: M is cut against O
+  auto cutIn = [&](const Axis& M, const gp_Dir& uM, const Axis& O, int segO, const gp_Pnt& XO, bool far, int end) {
+    EndCut c;
+    gp_Vec tO = gp_Vec(g.nn).Crossed(gp_Vec(O.d[segO]));
+    tO.Normalize();
+    if (tO.Dot(gp_Vec(uM)) < 0) tO.Reverse();
+    auto [lo, hi] = extentAlong(O, segO, tO);
+    c.kind = 1;
+    c.end = end;
+    c.p = far ? XO.Translated(tO * lo) : XO.Translated(tO * hi);
+    c.n = gp_Dir(-tO);
+    c.angle = sawAngle(c.n, uM);
+    Q_UNUSED(M);
+    return c;
+  };
+  auto miter = [&](const gp_Dir& uM, const gp_Dir& uO, int end) {
+    EndCut c;
+    c.kind = 1;
+    c.end = end;
+    c.p = gp_Pnt((g.XA.XYZ() + g.XB.XYZ()) / 2);
+    c.n = gp_Dir(gp_Vec(uO) - gp_Vec(uM));
+    c.angle = sawAngle(c.n, uM);
+    return c;
+  };
+  const QString k = f.s("kind", "miter");
+  const bool aEnds = g.endA >= 0, bEnds = g.endB >= 0;
+  if (k == "miter" && aEnds && bEnds) {
+    g.cutA = miter(g.uA, g.uB, g.endA);
+    g.cutB = miter(g.uB, g.uA, g.endB);
+  } else {
+    // the part that stops against the other: b when it ends there, else a
+    const bool bStops = bEnds;
+    if (bStops) {
+      g.cutB = cutIn(g.B, g.uB, g.A, g.segA, g.XA, false, g.endB);
+      if (k == "cope") g.cutB.kind = 2, g.cutB.angle = 90;
+      if (aEnds) g.cutA = cutIn(g.A, g.uA, g.B, g.segB, g.XB, true, g.endA);
+    } else {
+      g.cutA = cutIn(g.A, g.uA, g.B, g.segB, g.XB, false, g.endA);
+      if (k == "cope") g.cutA.kind = 2, g.cutA.angle = 90;
+    }
+  }
+  if (f.p("cleat", 1) > 0.5) {
+    g.cleats = (aEnds && bEnds) ? 1 : 2;
+    g.screws = 4 * g.cleats;
+  }
+  g.ok = true;
+  return g;
+}
+
+namespace {
+// lengthen a member past the corner and cut its end
+TopoDS_Shape endWork(const TopoDS_Shape& shape, const Axis& M, int seg, const gp_Pnt& XM, const gp_Dir& uM, const EndCut& c,
+                     const Axis& O, int segO, const gp_Pnt& XO, QString& err) {
+  if (c.kind == 0 || shape.IsNull()) return shape;
+  const gp_Pnt E = c.end == 0 ? M.path.first() : M.path.last();
+  const double into = gp_Vec(XM, E).Dot(gp_Vec(uM));
+  const double out = 1.5 * sizeOf(O) + 20;
+  const double len = into + 5 + out;
+  TopoDS_Shape s = shape;
+  if (len > 1) {
+    Plane3 pl;
+    pl.o = XM.Translated(gp_Vec(uM) * (into + 5));
+    pl.n = M.d[seg];
+    pl.x = M.xs[seg];
+    TopoDS_Shape face = Build::sectionFace(M.loops, pl);
+    if (!face.IsNull()) {
+      TopoDS_Shape stub = BRepPrimAPI_MakePrism(face, gp_Vec(uM) * -len).Shape();
+      if (volumeOf(stub) < 0) stub.Reverse();
+      BRepAlgoAPI_Fuse op(s, stub);
+      if (!op.HasErrors()) s = Model::unified(op.Shape());
+      else err = "ต่อปลายท่อนให้ถึงมุมไม่สำเร็จ";
+    }
+  }
+  const double big = 10 * (sizeOf(M) + sizeOf(O)) + 5000;
+  if (c.kind == 1) return halfCut(s, c.p, c.n, big);
+  // cope: take away the other part's filled outline
+  Plane3 po;
+  po.o = XO.Translated(gp_Vec(O.d[segO]) * -big);
+  po.n = O.d[segO];
+  po.x = O.xs[segO];
+  TopoDS_Shape of = Build::sectionFace(outerLoops(O.loops), po);
+  if (of.IsNull()) return halfCut(s, c.p, c.n, big);
+  TopoDS_Shape tool = BRepPrimAPI_MakePrism(of, gp_Vec(O.d[segO]) * (2 * big)).Shape();
+  BRepAlgoAPI_Cut op(s, tool);
+  if (op.HasErrors()) {
+    err = "บากตามรูปหน้าตัดไม่สำเร็จ";
+    return halfCut(s, c.p, c.n, big);
+  }
+  TopoDS_Shape keep = biggestSolid(op.Shape());
+  return keep.IsNull() ? s : keep;
+}
+}  // namespace
+
+CornerOut corner(const Model& m, const Feature& f, int idx) {
+  CornerOut out;
+  CornerGeo g = cornerGeo(m, f, idx);
+  if (!g.ok) {
+    out.err = g.err;
+    return out;
+  }
+  const int ba = int(f.p("a")), bb = int(f.p("b"));
+  out.a = endWork(m.shape.value(ba), g.A, g.segA, g.XA, g.uA, g.cutA, g.B, g.segB, g.XB, out.err);
+  out.b = endWork(m.shape.value(bb), g.B, g.segB, g.XB, g.uB, g.cutB, g.A, g.segA, g.XA, out.err);
+  if (g.cleats == 0) return out;
+
+  // angle cleats in the inside corners, two screws in each leg
+  const double Lc = std::clamp(0.6 * std::min(g.A.env.width(), g.A.env.height()) + 10, 25.0, 60.0), tc = 2.5;
+  auto [alo, ahi] = extentAlong(g.A, g.segA, gp_Vec(g.nn));
+  auto [blo, bhi] = extentAlong(g.B, g.segB, gp_Vec(g.nn));
+  double w0 = std::max(alo, blo), w1 = std::min(ahi, bhi);
+  if (w1 - w0 < 8) w0 = std::min(alo, blo), w1 = std::max(ahi, bhi);
+  const double wc = std::max(8.0, w1 - w0 - 6), wm = (w0 + w1) / 2;
+  QVector<TopoDS_Shape> cl, sc;
+  auto place = [&](const gp_Pnt& I, const gp_Vec& a1, const gp_Vec& b1, const gp_Vec& a2, const gp_Vec& b2) {
+    const gp_Vec N(g.nn);
+    const gp_Pnt c = I.Translated(N * (wm - wc / 2));
+    TopoDS_Shape l1 = slab(c, a1 * Lc, b1 * tc, N * wc), l2 = slab(c, a2 * Lc, b2 * tc, N * wc);
+    if (l1.IsNull() || l2.IsNull()) return;
+    BRepAlgoAPI_Fuse op(l1, l2);
+    cl.push_back(op.HasErrors() ? compoundOf({l1, l2}) : Model::unified(op.Shape()));
+    for (auto leg : {std::make_pair(a1, b1), std::make_pair(a2, b2)})
+      for (double fr : {0.3, 0.7}) {
+        gp_Pnt p = I.Translated(leg.first * (0.62 * Lc) + N * (wm - wc / 2 + fr * wc) + leg.second * tc);
+        gp_Dir up(leg.second);
+        sc.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(p, up), 3.8, 2.2).Shape());
+        sc.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(p, gp_Dir(-leg.second)), 2.1, tc + 12).Shape());
+      }
+  };
+  // the line along a member's face, offset to the side `t`
+  auto faceLine = [&](const Axis& M, int seg, const gp_Pnt& X, const gp_Vec& t, gp_Pnt& p) {
+    auto [lo, hi] = extentAlong(M, seg, t);
+    p = X.Translated(t * hi);
+  };
+  auto inPlanePerp = [&](const gp_Dir& u) {
+    gp_Vec t = gp_Vec(g.nn).Crossed(gp_Vec(u));
+    return t.Normalized();
+  };
+  const bool both = g.endA >= 0 && g.endB >= 0;
+  if (both) {
+    gp_Vec tB = inPlanePerp(g.uB), tA = inPlanePerp(g.uA);
+    if (tB.Dot(gp_Vec(g.uA)) < 0) tB.Reverse();
+    if (tA.Dot(gp_Vec(g.uB)) < 0) tA.Reverse();
+    gp_Pnt pA, pB, I;
+    faceLine(g.A, g.segA, g.XA, tA, pA);
+    faceLine(g.B, g.segB, g.XB, tB, pB);
+    if (lineMeet(pB, gp_Vec(g.uB), pA, gp_Vec(g.uA), I)) place(I, gp_Vec(g.uB), tB, gp_Vec(g.uA), tA);
+  } else {
+    const bool bEnds = g.endB >= 0;
+    const Axis& E = bEnds ? g.B : g.A;
+    const Axis& R = bEnds ? g.A : g.B;
+    const int segE = bEnds ? g.segB : g.segA, segR = bEnds ? g.segA : g.segB;
+    const gp_Dir uE = bEnds ? g.uB : g.uA;
+    const gp_Pnt XE = bEnds ? g.XB : g.XA, XR = bEnds ? g.XA : g.XB;
+    const gp_Vec dR(R.d[segR]);
+    gp_Vec tR = inPlanePerp(R.d[segR]);
+    if (tR.Dot(gp_Vec(uE)) < 0) tR.Reverse();
+    gp_Pnt pR;
+    faceLine(R, segR, XR, tR, pR);
+    for (double sg : {1.0, -1.0}) {
+      gp_Vec tE = inPlanePerp(uE) * sg;
+      gp_Pnt pE, I;
+      faceLine(E, segE, XE, tE, pE);
+      if (!lineMeet(pE, gp_Vec(uE), pR, dR, I)) continue;
+      gp_Vec a2 = dR.Dot(tE) >= 0 ? dR : dR.Reversed();
+      place(I, gp_Vec(uE), tE, a2, tR);
+    }
+  }
+  out.cleats = compoundOf(cl);
+  out.screws = compoundOf(sc);
+  return out;
+}
+
+QVector<Feature> autoCorners(const Model& m, const QString& kind, bool cleat, QString* report) {
+  QVector<int> ids;
+  for (const Body& b : m.bodies) {
+    if (!m.shape.contains(b.id)) continue;
+    Axis a = axisOf(m, b.id);
+    if (a.ok && (a.group == "alu" || a.group == "steel")) ids.push_back(b.id);
+  }
+  QSet<QPair<int, int>> done;
+  for (const Feature& f : m.feats)
+    if (f.type == FT::Corner && !f.off) {
+      int a = int(f.p("a")), b = int(f.p("b"));
+      done.insert({std::min(a, b), std::max(a, b)});
+    }
+  QVector<Feature> out;
+  int nL = 0, nT = 0;
+  for (int i = 0; i < ids.size(); ++i)
+    for (int j = i + 1; j < ids.size(); ++j) {
+      if (done.contains({std::min(ids[i], ids[j]), std::max(ids[i], ids[j])})) continue;
+      Feature f;
+      f.type = FT::Corner;
+      f.P["a"] = ids[i];
+      f.P["b"] = ids[j];
+      f.S["kind"] = kind;
+      f.P["cleat"] = cleat ? 1 : 0;
+      CornerGeo g = cornerGeo(m, f, m.feats.size());
+      if (!g.ok) continue;
+      if (g.endA >= 0 && g.endB >= 0) {
+        ++nL;
+      } else {
+        // a T: the part that runs through is the main one, the other is cut to it
+        if (g.endA >= 0) std::swap(f.P["a"], f.P["b"]);
+        if (kind == "miter") f.S["kind"] = "butt";
+        ++nT;
+      }
+      out.push_back(f);
+    }
+  if (report) *report = QString("มุมฉาก/มุมเฉียง %1 จุด · ชนตัว T %2 จุด").arg(nL).arg(nT);
+  return out;
+}
+
+void endCutsOf(const Model& m, int body, int before, EndCut& start, EndCut& end) {
+  const int lim = before < 0 ? int(m.feats.size()) : std::min(before, int(m.feats.size()));
+  for (int i = 0; i < lim; ++i) {
+    const Feature& f = m.feats[i];
+    if (f.off) continue;
+    if (f.type == FT::Copy && f.body == body) endCutsOf(m, f.src, i, start, end);
+    if (f.type != FT::Corner) continue;
+    const bool isA = int(f.p("a")) == body, isB = int(f.p("b")) == body;
+    if (!isA && !isB) continue;
+    CornerGeo g = cornerGeo(m, f, i);
+    if (!g.ok) continue;
+    const EndCut& c = isA ? g.cutA : g.cutB;
+    if (c.kind == 0) continue;
+    if (c.end == 0) start = c;
+    else if (c.end == 1) end = c;
+  }
+}
+
+// ---------------------------------------------------------------- frames divided into bays
+QStringList cellCodes() { return {"F", "S", "C", "A", "D"}; }
+QStringList cellNames() { return {"ช่องแสงติดตาย", "บานเลื่อน", "บานเปิด", "บานกระทุ้ง", "บานประตู"}; }
+
+bool hasGrid(const Feature& f) { return f.s("grid") == "1"; }
+
+bool gridHasDoor(const Grid& g) { return !g.cells.isEmpty() && g.cells[0].contains("D"); }
+
+Grid gridOf(const Feature& f) {
+  Grid g;
+  const double w = f.p("w", 900);
+  if (hasGrid(f)) {
+    for (double v : numsOf(f.s("rows"))) g.rows.push_back(v);
+    std::sort(g.rows.begin(), g.rows.end());
+    const QStringList cr = f.s("cols").split('|');
+    const QStringList cc = f.s("cells").split('|');
+    for (int r = 0; r <= g.rows.size(); ++r) {
+      QVector<double> cols;
+      if (r < cr.size())
+        for (double v : numsOf(cr[r])) cols.push_back(v);
+      std::sort(cols.begin(), cols.end());
+      g.cols.push_back(cols);
+      QStringList cells;
+      if (r < cc.size())
+        for (const QString& c : cc[r].split(',', Qt::SkipEmptyParts)) cells << (cellCodes().contains(c.trimmed()) ? c.trimmed() : QString("F"));
+      while (cells.size() < cols.size() + 1) cells << "F";
+      while (cells.size() > cols.size() + 1) cells.removeLast();
+      g.cells.push_back(cells);
+    }
+    return g;
+  }
+  const int kind = int(f.p("kind"));
+  QVector<double> mid{w / 2};
+  switch (kind) {
+    case 0: g.cols = {{}}, g.cells = {{"D"}}; break;
+    case 1: g.cols = {mid}, g.cells = {{"D", "D"}}; break;
+    case 2:
+    case 3: g.cols = {mid}, g.cells = {{"S", "S"}}; break;
+    case 4: g.cols = {mid}, g.cells = {{"C", "C"}}; break;
+    case 5: g.cols = {{}}, g.cells = {{"A"}}; break;
+    default: g.cols = {{}}, g.cells = {{"F"}}; break;
+  }
+  return g;
+}
+
+void setGrid(Feature& f, const Grid& g) {
+  QStringList rows, cols, cells;
+  for (double v : g.rows) rows << n0(v);
+  for (const QVector<double>& r : g.cols) {
+    QStringList c;
+    for (double v : r) c << n0(v);
+    cols << c.join(",");
+  }
+  for (const QStringList& r : g.cells) cells << r.join(",");
+  f.S["grid"] = "1";
+  f.S["rows"] = rows.join(",");
+  f.S["cols"] = cols.join("|");
+  f.S["cells"] = cells.join("|");
+}
+
+namespace {
+struct GridDims {
+  double w, h, fw, fb;
+};
+GridDims dimsOf(const Feature& f, const Grid& g) {
+  GridDims d;
+  d.w = std::max(200.0, f.p("w", 900));
+  d.h = std::max(200.0, f.p("h", 2000));
+  d.fw = std::clamp(f.p("fw", 50), 15.0, d.w / 4);
+  const bool door = hasGrid(f) ? gridHasDoor(g) : Build::openingIsDoor(int(f.p("kind")));
+  d.fb = door ? 15 : d.fw;
+  return d;
+}
+// bottom and top of a row's clear opening
+std::pair<double, double> rowBand(const Grid& g, const GridDims& d, int r) {
+  double b = r == 0 ? d.fb : g.rows[r - 1] + d.fw / 2;
+  double t = r == g.rows.size() ? d.h - d.fw : g.rows[r] + d.fw / 2 - d.fw;
+  return {b, t};
+}
+// left and right of a cell's clear opening
+std::pair<double, double> colBand(const Grid& g, const GridDims& d, int r, int c) {
+  const QVector<double>& cols = g.cols[r];
+  double l = c == 0 ? d.fw : cols[c - 1] + d.fw / 2;
+  double rr = c == cols.size() ? d.w - d.fw : cols[c] - d.fw / 2;
+  return {l, rr};
+}
+int rowAt(const Grid& g, double y) {
+  int r = 0;
+  while (r < g.rows.size() && y > g.rows[r]) ++r;
+  return r;
+}
+int colAt(const Grid& g, int r, double x) {
+  int c = 0;
+  while (c < g.cols[r].size() && x > g.cols[r][c]) ++c;
+  return c;
+}
+void spreadEqual(QVector<double>& v, double lo, double hi, double bar) {
+  const int n = v.size();
+  if (n == 0) return;
+  const double cell = (hi - lo - n * bar) / (n + 1);
+  for (int k = 0; k < n; ++k) v[k] = lo + (k + 1) * cell + k * bar + bar / 2;
+}
+}  // namespace
+
+bool gridCellAt(const Feature& f, double x, double y, int& row, int& col, QRectF& rect) {
+  Grid g = gridOf(f);
+  GridDims d = dimsOf(f, g);
+  if (x < 0 || x > d.w || y < 0 || y > d.h) return false;
+  row = rowAt(g, y);
+  col = colAt(g, row, x);
+  auto [b, t] = rowBand(g, d, row);
+  auto [l, r] = colBand(g, d, row, col);
+  rect = QRectF(QPointF(l, b), QPointF(r, t));
+  return true;
+}
+
+bool gridEdit(Feature& f, int mode, double x, double y, const QString& cell, bool equal, double snap, QString* what) {
+  Grid g = gridOf(f);
+  GridDims d = dimsOf(f, g);
+  auto say = [&](const QString& s) {
+    if (what) *what = s;
+  };
+  auto snapTo = [&](double v) { return snap > 0.5 ? std::round(v / snap) * snap : v; };
+  const int r = rowAt(g, y);
+  if (mode == 0) {
+    const double xs = snapTo(x);
+    if (xs < d.fw + 120 || xs > d.w - d.fw - 120) {
+      say("ใกล้ขอบวงกบเกินไป");
+      return false;
+    }
+    for (double c : g.cols[r])
+      if (std::abs(c - xs) < d.fw + 120) {
+        say("ใกล้เสากลางเดิมเกินไป");
+        return false;
+      }
+    int at = colAt(g, r, xs);
+    g.cols[r].insert(at, xs);
+    g.cells[r].insert(at + 1, g.cells[r][at]);
+    if (equal) spreadEqual(g.cols[r], d.fw, d.w - d.fw, d.fw);
+    say(QString("แบ่งแนวตั้งที่ %1 มม. จากซ้าย").arg(n0(g.cols[r][std::min(at, int(g.cols[r].size()) - 1)])));
+  } else if (mode == 1) {
+    const double ys = snapTo(y);
+    if (ys < d.fb + 150 || ys > d.h - d.fw - 150) {
+      say("ใกล้ขอบวงกบเกินไป");
+      return false;
+    }
+    for (double v : g.rows)
+      if (std::abs(v - ys) < d.fw + 150) {
+        say("ใกล้คานกลางเดิมเกินไป");
+        return false;
+      }
+    g.rows.insert(r, ys);
+    // above sliding sashes or door leaves: one fixed light across (a fanlight); else the same bays as below
+    const bool keep = !g.cells[r].contains("S") && !g.cells[r].contains("D");
+    g.cols.insert(r + 1, keep ? g.cols[r] : QVector<double>());
+    g.cells.insert(r + 1, keep ? g.cells[r] : QStringList{"F"});
+    if (equal) spreadEqual(g.rows, d.fb, d.h - d.fw, d.fw);
+    say(QString("แบ่งแนวนอนที่ %1 มม. จากล่าง").arg(n0(ys)));
+  } else if (mode == 2) {
+    const int c = colAt(g, r, x);
+    if (cell == "D" && r != 0) {
+      say("ใส่บานประตูได้เฉพาะช่องแถวล่าง");
+      return false;
+    }
+    if (g.cells[r][c] == cell) return false;
+    g.cells[r][c] = cell;
+    const int k = cellCodes().indexOf(cell);
+    say("ช่องนี้เป็น" + cellNames().value(k < 0 ? 0 : k));
+  } else {
+    int bestV = -1, bestH = -1;
+    double dv = 1e300, dh = 1e300;
+    for (int k = 0; k < g.cols[r].size(); ++k)
+      if (std::abs(g.cols[r][k] - x) < dv) dv = std::abs(g.cols[r][k] - x), bestV = k;
+    for (int k = 0; k < g.rows.size(); ++k)
+      if (std::abs(g.rows[k] - y) < dh) dh = std::abs(g.rows[k] - y), bestH = k;
+    if (bestV >= 0 && dv <= dh && dv < 200) {
+      g.cols[r].remove(bestV);
+      g.cells[r].removeAt(bestV + 1);
+      say("ลบเส้นแบ่งแนวตั้งแล้ว");
+    } else if (bestH >= 0 && dh < 200) {
+      g.rows.remove(bestH);
+      g.cols.remove(bestH + 1);
+      g.cells.removeAt(bestH + 1);
+      say("ลบเส้นแบ่งแนวนอนแล้ว");
+    } else {
+      say("คลิกใกล้เส้นแบ่งที่จะลบ");
+      return false;
+    }
+  }
+  setGrid(f, g);
+  return true;
+}
+
+void gridSpread(Feature& f) {
+  Grid g = gridOf(f);
+  GridDims d = dimsOf(f, g);
+  spreadEqual(g.rows, d.fb, d.h - d.fw, d.fw);
+  for (QVector<double>& c : g.cols) spreadEqual(c, d.fw, d.w - d.fw, d.fw);
+  setGrid(f, g);
+}
+
+GridLayout layoutOf(const Feature& f) {
+  GridLayout L;
+  Grid g = gridOf(f);
+  GridDims d = dimsOf(f, g);
+  L.w = d.w, L.h = d.h, L.fw = d.fw, L.fb = d.fb;
+  for (int r = 0; r < g.rows.size(); ++r) {
+    L.bars.push_back(QRectF(QPointF(d.fw, g.rows[r] - d.fw / 2), QPointF(d.w - d.fw, g.rows[r] + d.fw / 2)));
+    L.barVertical.push_back(false);
+  }
+  for (int r = 0; r <= g.rows.size(); ++r) {
+    auto [b, t] = rowBand(g, d, r);
+    const QStringList& cells = g.cells[r];
+    for (int c = 0; c < g.cols[r].size(); ++c) {
+      // two sliding sashes side by side share the opening: no mullion between them
+      if (cells.value(c) == "S" && cells.value(c + 1) == "S") continue;
+      L.bars.push_back(QRectF(QPointF(g.cols[r][c] - d.fw / 2, b), QPointF(g.cols[r][c] + d.fw / 2, t)));
+      L.barVertical.push_back(true);
+    }
+    int sIndex = 0;
+    for (int c = 0; c < cells.size(); ++c) {
+      Bay bay;
+      bay.row = r, bay.col = c, bay.type = cells[c];
+      auto [l, rr] = colBand(g, d, r, c);
+      const bool sL = c > 0 && cells[c - 1] == "S" && cells[c] == "S", sR = c + 1 < cells.size() && cells[c + 1] == "S" && cells[c] == "S";
+      // sliding neighbours: the opening runs to the middle of where a mullion would be
+      if (sL) l = g.cols[r][c - 1];
+      if (sR) rr = g.cols[r][c];
+      bay.clear = QRectF(QPointF(l, b), QPointF(rr, t));
+      const QString& T = bay.type;
+      if (T == "S") {
+        bay.sash = QRectF(QPointF(l - (sL ? 25 : 0), b + 5), QPointF(rr + (sR ? 25 : 0), t - 5));
+        bay.depth = (sIndex++ % 2 == 0) ? -22 : 22;
+      } else if (T == "C" || T == "D") {
+        const bool pairL = c > 0 && cells[c - 1] == T, pairR = c + 1 < cells.size() && cells[c + 1] == T;
+        bay.hinge = (pairL && !pairR) ? 1 : 0;
+        bay.sash = T == "D" ? QRectF(QPointF(l + 3, b + 8), QPointF(rr - 3, t - 3)) : QRectF(QPointF(l + 2, b + 2), QPointF(rr - 2, t - 2));
+      } else if (T == "A") {
+        bay.hinge = 2;
+        bay.sash = QRectF(QPointF(l + 2, b + 2), QPointF(rr - 2, t - 2));
+      } else {
+        bay.sash = QRectF(QPointF(l - 8, b - 8), QPointF(rr + 8, t + 8));
+      }
+      L.bays.push_back(bay);
+    }
+  }
+  return L;
+}
+
+// ---------------------------------------------------------------- hardware and glass
+namespace {
+struct CwBays {
+  QVector<QVector<double>> pos;   // per side: mullion positions along it
+  QVector<double> levels;         // floor levels
+  double H = 0;
+};
+CwBays curtainBays(const Feature& f) {
+  CwBays c;
+  const double sp = std::max(200.0, f.p("sp", 1500)), fh = std::max(500.0, f.p("fh", 3500));
+  c.H = std::max(300.0, f.h);
+  for (double z = 0; z < c.H - 1; z += fh) c.levels.push_back(z);
+  for (int i = 0; i + 1 < f.pts.size(); ++i) {
+    const double L = QLineF(f.pts[i], f.pts[i + 1]).length();
+    QVector<double> pos;
+    if (L < 1) {
+      c.pos.push_back(pos);
+      continue;
+    }
+    const int want = std::max(0, int(std::lround(f.p("nb", 0))));
+    const double last = f.p("last", 0);
+    if (last > 1 && last < L - 1 && want != 1) {
+      const int nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((L - last) / sp - 1e-9)));
+      const double bay = (L - last) / (nb - 1);
+      for (int k = 0; k < nb; ++k) pos.push_back(k * bay);
+      pos.push_back(L);
+    } else {
+      const int nb = want >= 1 ? want : std::max(1, int(std::ceil(L / sp - 1e-9)));
+      for (int k = 0; k <= nb; ++k) pos.push_back(k * L / nb);
+    }
+    c.pos.push_back(pos);
+  }
+  return c;
+}
+QVector<double> curtainTransoms(const Feature& f, double H, double wT) {
+  QVector<double> trs;
+  for (double z : numsOf(f.s("tr", "1200")))
+    if (z > wT && z < H - wT) trs.push_back(z);
+  std::sort(trs.begin(), trs.end());
+  return trs;
+}
+}  // namespace
+
+QVector<HwRow> hardware(const Model& m) {
+  std::map<QString, HwRow> rows;
+  QStringList order;
+  auto add = [&](const QString& group, const QString& item, const QString& spec, const QString& unit, double qty, const QString& from) {
+    if (qty <= 0) return;
+    const QString key = group + "|" + item + "|" + spec + "|" + unit;
+    auto it = rows.find(key);
+    if (it == rows.end()) {
+      it = rows.emplace(key, HwRow{group, item, spec, unit, 0, QString()}).first;
+      order << key;
+    }
+    it->second.qty += qty;
+    if (!from.isEmpty() && !it->second.from.split(", ").contains(from)) it->second.from += (it->second.from.isEmpty() ? "" : ", ") + from;
+  };
+  auto nameOf = [&](int id, const QString& def) {
+    for (const Body& b : m.bodies)
+      if (b.id == id) return b.name;
+    return def;
+  };
+  const QString G1 = "อุปกรณ์ประตูหน้าต่าง", G2 = "ยึดติดตั้ง", G3 = "ข้อต่อโครงอลูมิเนียม", G4 = "ยาง / ซิลิโคน", G5 = "กระจก";
+  double glassArea = 0;
+  auto pane = [&](double w, double h, double t, const QString& from) {
+    if (w < 1 || h < 1) return;
+    add(G5, QString("กระจก %1 มม.").arg(n0(t)), QString("%1 × %2").arg(n0(std::round(w)), n0(std::round(h))), "แผ่น", 1, from);
+    add(G4, "ยางอัดกระจก (สองด้าน)", "", "ม.", 2 * 2 * (w + h) / 1000, from);
+    glassArea += w * h / 1e6;
+  };
+  for (int idx = 0; idx < m.feats.size(); ++idx) {
+    const Feature& f = m.feats[idx];
+    if (f.off) continue;
+    if (f.type == FT::Opening) {
+      const QString who = nameOf(f.body, "ประตูหน้าต่าง");
+      GridLayout L = layoutOf(f);
+      const double gl = std::clamp(f.p("gl", 6), 3.0, 30.0);
+      const QVector<Bay>& bays = L.bays;
+      for (int k = 0; k < bays.size(); ++k) {
+        const Bay& b = bays[k];
+        const QRectF& s = b.sash;
+        if (b.type == "F") {
+          pane(s.width(), s.height(), gl, who);
+        } else if (b.type == "S") {
+          add(G1, "ล้อบานเลื่อน", "", "ตัว", 2, who);
+          add(G1, "มือจับบานเลื่อน", "", "ตัว", 1, who);
+          add(G4, "ขนแปรงกันฝุ่น (wool pile)", "", "ม.", 2 * (s.width() + s.height()) / 1000, who);
+          // one crescent lock where two sashes meet
+          if (k + 1 < bays.size() && bays[k + 1].row == b.row && bays[k + 1].type == "S") add(G1, "กลอนเสี้ยวพระจันทร์", "", "ตัว", 1, who);
+          pane(s.width() - 2 * 45 + 16, s.height() - 2 * 45 + 16, gl, who);
+        } else if (b.type == "C") {
+          add(G1, "บานพับวิทโก้ บานเปิด", QString("%1\"").arg(s.height() > 1000 ? 16 : 12), "คู่", 1, who);
+          add(G1, "มือจับบานเปิด (ล็อคในตัว)", "", "ตัว", 1, who);
+          add(G4, "ยางรอบบาน", "", "ม.", 2 * (s.width() + s.height()) / 1000, who);
+          pane(s.width() - 2 * 50 + 16, s.height() - 2 * 50 + 16, gl, who);
+        } else if (b.type == "A") {
+          add(G1, "แขนค้ำวิทโก้ บานกระทุ้ง", QString("%1\"").arg(s.width() > 900 ? 12 : 10), "คู่", 1, who);
+          add(G1, "มือจับบานกระทุ้ง", "", "ตัว", 1, who);
+          add(G4, "ยางรอบบาน", "", "ม.", 2 * (s.width() + s.height()) / 1000, who);
+          pane(s.width() - 2 * 50 + 16, s.height() - 2 * 50 + 16, gl, who);
+        } else if (b.type == "D") {
+          add(G1, "บานพับประตู 4\"", "สแตนเลส", "ตัว", 3, who);
+          add(G1, "ชุดมือจับก้านโยก + กุญแจ", "", "ชุด", 1, who);
+          add(G1, "โช้คอัพประตู", "", "ตัว", 1, who);
+          if (k + 1 < bays.size() && bays[k + 1].row == b.row && bays[k + 1].type == "D") add(G1, "กลอนฝัง (บานคู่)", "", "ตัว", 2, who);
+        }
+      }
+      // fixing the frame to the wall: an anchor + screw every 500 mm, two at least on each side
+      int anchors = 0;
+      for (double side : {L.w, L.w, L.h, L.h}) anchors += std::max(2, int(std::ceil(side / 500.0)) + 1);
+      add(G2, "พุกพลาสติก + สกรูยึดวงกบ", "#8 × 1½\"", "ชุด", anchors, who);
+      add(G3, "สกรูประกอบวงกบ", "#8 × ½\"", "ตัว", 8 + 4 * L.bars.size(), who);
+      add(G4, "ซิลิโคนยาแนวรอบวงกบ (ใน + นอก)", "", "ม.", 2 * 2 * (L.w + L.h) / 1000, who);
+    } else if (f.type == FT::Corner) {
+      CornerGeo g = cornerGeo(m, f, idx);
+      if (!g.ok || g.cleats == 0) continue;
+      const QString who = nameOf(int(f.p("b")), "มุม");
+      add(G3, "ฉากยึดมุม (อลูมิเนียม)", "หนา 2.5 มม.", "ตัว", g.cleats, who);
+      add(G3, "สกรูปลายสว่าน", "#8 × ½\"", "ตัว", g.screws, who);
+    } else if (f.type == FT::Curtain) {
+      const QString who = nameOf(f.body, "ผนังกระจก");
+      const bool unit = f.p("sys") > 0.5, brackets = f.p("br", 1) > 0.5;
+      CwBays c = curtainBays(f);
+      QVector<SkShape> lt;
+      QRectF bt;
+      double wT = 65, wM = 65;
+      if (Build::section(f.s("t", "TR 65x100x2.2"), m, &f, lt, bt, nullptr)) wT = bt.width();
+      if (Build::section(f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), m, &f, lt, bt, nullptr)) wM = bt.width();
+      QVector<double> trs = curtainTransoms(f, c.H, wT);
+      const double gt = std::max(1.0, f.p("gt", 10));
+      int mullions = 0;
+      for (int i = 0; i < c.pos.size(); ++i) mullions += c.pos[i].size() - (i > 0 ? 1 : 0);
+      const int floors = c.levels.size();
+      if (brackets) {
+        if (!unit) {
+          add(G2, "ชุดเหล็กฉากยึดมัลเลียน (ชุบกัลวาไนซ์)", "L 100×100×8 คู่", "ชุด", mullions * floors, who);
+          add(G2, "สลักเกลียว + แหวน + น็อต", "M12 × 120", "ชุด", mullions * floors, who);
+          add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * mullions * floors, who);
+        } else {
+          add(G2, "ชุดขาแขวนยูนิต (anchor) บนขอบพื้น", "", "ชุด", mullions * floors, who);
+          add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * mullions * floors, who);
+        }
+      }
+      if (!unit && floors > 1) add(G2, "ปลอกต่อมัลเลียน (splice)", "", "ตัว", mullions * (floors - 1), who);
+      // glass: bays × bands between transoms (stick) or inside each unit
+      for (int i = 0; i < c.pos.size(); ++i)
+        for (int k = 0; k + 1 < c.pos[i].size(); ++k) {
+          const double bw = c.pos[i][k + 1] - c.pos[i][k] - wM + 2 * 10;
+          QVector<double> zs{0};
+          zs += trs;
+          zs.push_back(c.H);
+          if (unit) {
+            zs.clear();
+            for (double z : c.levels) zs.push_back(z);
+            zs.push_back(c.H);
+          }
+          for (int j = 0; j + 1 < zs.size(); ++j) {
+            const double bh = zs[j + 1] - zs[j] - wT;
+            pane(bw, bh, gt, who);
+            add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", 2 * (bw + bh) / 1000, who);
+          }
+        }
+    }
+  }
+  if (glassArea > 0) add(G5, "พื้นที่กระจกรวม", "", "ตร.ม.", glassArea, "");
+  // silicone tubes from the metres of joints
+  double sil = 0;
+  for (auto& kv : rows)
+    if (kv.second.item.startsWith("ซิลิโคน")) sil += kv.second.qty;
+  if (sil > 0) add(G4, "ซิลิโคน (หลอด 300 มล. ~7 ม. ต่อหลอด)", "", "หลอด", std::ceil(sil / 7.0), "");
+  QVector<HwRow> out;
+  for (const QString& k : order) out.push_back(rows[k]);
+  std::stable_sort(out.begin(), out.end(), [](const HwRow& a, const HwRow& b) { return a.group < b.group; });
+  return out;
+}
+
+// ---------------------------------------------------------------- pieces
+namespace {
+struct LocalCut {
+  gp_Pnt c;     // centre, member coordinates
+  gp_Dir n;     // face normal, member coordinates
+  double dia = 0, w = 0, h = 0;
+  gp_Dir u;     // the cut's own x direction (member coordinates)
+};
+// holes and openings cut into a part (and into the part it was copied from, before the copy)
+void cutsOf(const Model& m, int body, int before, QVector<LocalCut>& out) {
+  const int lim = before < 0 ? int(m.feats.size()) : std::min(before, int(m.feats.size()));
+  for (int i = 0; i < lim; ++i) {
+    const Feature& f = m.feats[i];
+    if (f.off) continue;
+    if (f.type == FT::Copy && f.body == body) cutsOf(m, f.src, i, out);
+    if (f.type != FT::Cut || f.body != body || f.s("kind") == "line" || f.shapes.size() != 1) continue;
+    Axis ax = axisOf(m, body, i);
+    if (!ax.ok) continue;
+    const gp_Trsf inv = ax.T.Inverted();
+    const SkShape& s = f.shapes[0];
+    LocalCut c;
+    if (s.t == "circle") {
+      c.c = f.pl.at(s.v[0], s.v[1]);
+      c.dia = 2 * s.v[2];
+    } else if (s.t == "rect") {
+      c.c = f.pl.at(s.v[0] + s.v[2] / 2, s.v[1] + s.v[3] / 2);
+      c.w = std::abs(s.v[2]);
+      c.h = std::abs(s.v[3]);
+    } else {
+      continue;
+    }
+    c.c.Transform(inv);
+    c.n = f.pl.n.Transformed(inv);
+    c.u = f.pl.x.Transformed(inv);
+    out.push_back(c);
+  }
+}
+QString angText(double a) { return std::abs(a - 90) < 0.05 ? QString("90°") : QString("%1°").arg(n0(std::round(a * 10) / 10)); }
+}  // namespace
+
+QVector<Piece> pieces(const Model& m) {
+  QVector<Piece> raw;
+  auto nameOf = [&](int id, const QString& def) {
+    for (const Body& b : m.bodies)
+      if (b.id == id) return b.name;
+    return def;
+  };
+  // members (and copies of them)
+  for (const Body& b : m.bodies) {
+    if (!m.shape.contains(b.id) || m.shape[b.id].IsNull()) continue;
+    Axis ax = axisOf(m, b.id);
+    if (!ax.ok || (ax.group != "alu" && ax.group != "steel")) continue;
+    const Feature* mf = m.feat(ax.feat);
+    if (!mf) continue;
+    EndCut s0, s1;
+    endCutsOf(m, b.id, -1, s0, s1);
+    const double kgm = secProps(ax.sec, m, densityOf(ax.sec, ax.group)).kgm;
+    if (ax.segs() == 1) {
+      // long point to long point, measured on the finished part in member coordinates
+      const gp_Trsf inv = ax.T.Inverted();
+      const gp_Pnt p0 = mf->p3[0];
+      gp_Vec d(mf->p3[0], mf->p3[1]);
+      d.Normalize();
+      double lo = 1e300, hi = -1e300;
+      for (TopExp_Explorer ex(m.shape[b.id], TopAbs_VERTEX); ex.More(); ex.Next()) {
+        gp_Pnt q = BRep_Tool::Pnt(TopoDS::Vertex(ex.Current())).Transformed(inv);
+        const double t = gp_Vec(p0, q).Dot(d);
+        lo = std::min(lo, t);
+        hi = std::max(hi, t);
+      }
+      if (hi <= lo) lo = 0, hi = mf->p3[0].Distance(mf->p3[1]);
+      Piece p;
+      p.spec = ax.sec;
+      p.sec = libLabel(ax.sec);
+      p.len = hi - lo;
+      p.angA = s0.kind == 1 ? s0.angle : 90;
+      p.angB = s1.kind == 1 ? s1.angle : 90;
+      p.qty = 1;
+      p.from << b.name;
+      p.kgm = kgm;
+      QVector<LocalCut> cuts;
+      cutsOf(m, b.id, -1, cuts);
+      gp_Dir xs;
+      frameOf(gp_Dir(d), mf->p("roll") * M_PI / 180, xs);
+      const gp_Dir ys = gp_Dir(d).Crossed(xs);
+      for (const LocalCut& c : cuts) {
+        Hole h;
+        h.at = gp_Vec(p0, c.c).Dot(d) - lo;
+        const double ny = c.n.Dot(ys), nx = c.n.Dot(xs);
+        const gp_Dir across = std::abs(ny) >= std::abs(nx) ? xs : ys;
+        h.face = std::abs(ny) >= std::abs(nx) ? (ny > 0 ? "หน้าบน" : "หน้าล่าง") : (nx > 0 ? "หน้าขวา" : "หน้าซ้าย");
+        const gp_Pnt onAxis = p0.Translated(d * gp_Vec(p0, c.c).Dot(d));
+        h.off = gp_Vec(onAxis, c.c).Dot(gp_Vec(across));
+        h.dia = c.dia;
+        // a rectangle: its size along the piece and across it
+        if (c.dia <= 0) {
+          const double cu = std::abs(c.u.Dot(d));
+          h.w = cu > 0.7 ? c.w : c.h;
+          h.h = cu > 0.7 ? c.h : c.w;
+        }
+        p.holes.push_back(h);
+      }
+      std::sort(p.holes.begin(), p.holes.end(), [](const Hole& a, const Hole& b) { return a.at < b.at; });
+      raw.push_back(p);
+    } else {
+      for (int i = 0; i < ax.segs(); ++i) {
+        Piece p;
+        p.spec = ax.sec;
+        p.sec = libLabel(ax.sec);
+        p.len = ax.segLen(i);
+        const bool joinA = i > 0 || ax.closed, joinB = i + 1 < ax.segs() || ax.closed;
+        p.angA = joinA ? 45 : (s0.kind == 1 ? s0.angle : 90);
+        p.angB = joinB ? 45 : (s1.kind == 1 ? s1.angle : 90);
+        p.qty = 1;
+        p.from << b.name;
+        p.kgm = kgm;
+        raw.push_back(p);
+      }
+    }
+  }
+  // door / window frames, mullions, transoms and sashes
+  for (const Feature& f : m.feats) {
+    if (f.off) continue;
+    if (f.type == FT::Opening) {
+      const QString who = nameOf(f.body, "ประตูหน้าต่าง");
+      GridLayout L = layoutOf(f);
+      const double fd = std::clamp(f.p("fd", 100), 20.0, std::max(50.0, f.p("wt", 200)));
+      const QString fspec = QString("ALU %1x%2x1.6").arg(n0(L.fw), n0(fd));
+      const double fk = secProps(fspec, m).kgm;
+      auto piece = [&](const QString& name, const QString& spec, double kgm, double len, double a, double b, int qty) {
+        Piece p;
+        p.sec = name;
+        p.spec = spec;
+        p.kgm = kgm;
+        p.len = len;
+        p.angA = a;
+        p.angB = b;
+        p.qty = qty;
+        p.from << who;
+        raw.push_back(p);
+      };
+      const QString frame = QString("วงกบ %1×%2").arg(n0(L.fw), n0(fd));
+      piece(frame, fspec, fk, L.h, 45, 45, 2);
+      piece(frame, fspec, fk, L.w, 45, 45, 1);
+      if (L.fb < L.fw) piece(QString("ธรณีประตู %1×%2").arg(n0(fd), n0(L.fb)), QString("FLAT %1x%2").arg(n0(fd), n0(L.fb)),
+                              secProps(QString("FLAT %1x%2").arg(n0(fd), n0(L.fb)), m).kgm, L.w - 2 * L.fw, 90, 90, 1);
+      else piece(frame, fspec, fk, L.w, 45, 45, 1);
+      for (int k = 0; k < L.bars.size(); ++k) {
+        const QRectF& r = L.bars[k];
+        piece(L.barVertical[k] ? QString("เสากลาง %1×%2").arg(n0(L.fw), n0(fd)) : QString("คานกลาง %1×%2").arg(n0(L.fw), n0(fd)), fspec, fk,
+              L.barVertical[k] ? r.height() : r.width(), 90, 90, 1);
+      }
+      for (const Bay& b : L.bays) {
+        if (b.type == "F" || b.type == "D") continue;
+        const bool sl = b.type == "S";
+        const QString spec = sl ? "SLS 35x45x1.2" : "CSS 45x50x1.4";
+        const QString name = sl ? "บานเลื่อน 35×45" : b.type == "A" ? "บานกระทุ้ง 45×50" : "บานเปิด 45×50";
+        const double k = secProps(spec, m).kgm;
+        piece(name, spec, k, b.sash.height(), 45, 45, 2);
+        piece(name, spec, k, b.sash.width(), 45, 45, 2);
+      }
+    } else if (f.type == FT::Curtain) {
+      const QString who = nameOf(f.body, "ผนังกระจก");
+      const bool unit = f.p("sys") > 0.5;
+      const QString ms = f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), ts = f.s("t", "TR 65x100x2.2");
+      SecProps pm = secProps(ms, m), pt = secProps(ts, m);
+      const double wM = pm.ok ? pm.box.width() : 65, wT = pt.ok ? pt.box.width() : 65;
+      CwBays c = curtainBays(f);
+      QVector<double> trs = curtainTransoms(f, c.H, wT);
+      auto piece = [&](const QString& spec, double kgm, double len, int qty) {
+        if (len < 1 || qty <= 0) return;
+        Piece p;
+        p.sec = libLabel(spec);
+        p.spec = spec;
+        p.kgm = kgm;
+        p.len = len;
+        p.qty = qty;
+        p.from << who;
+        raw.push_back(p);
+      };
+      int mullions = 0;
+      for (int i = 0; i < c.pos.size(); ++i) mullions += c.pos[i].size() - (i > 0 ? 1 : 0);
+      for (int k = 0; k < c.levels.size(); ++k) {
+        const double z0 = c.levels[k], z1 = k + 1 < c.levels.size() ? c.levels[k + 1] : c.H;
+        piece(ms, pm.kgm, unit ? z1 - z0 - std::max(2.0, f.p("ug", 12)) : z1 - z0, unit ? 2 * mullions : mullions);
+      }
+      const int perBay = unit ? int(trs.size()) + 2 * int(c.levels.size()) : int(trs.size()) + 2;
+      for (const QVector<double>& pos : c.pos)
+        for (int k = 0; k + 1 < pos.size(); ++k) piece(ts, pt.kgm, pos[k + 1] - pos[k] - wM, perBay);
+    }
+  }
+  // the same pieces together, marked by section (A, B, ...) and number
+  QVector<Piece> out;
+  auto sig = [](const Piece& p) {
+    QString s = p.sec + "|" + p.spec + "|" + QString::number(std::lround(p.len)) + "|" + angText(p.angA) + "|" + angText(p.angB);
+    for (const Hole& h : p.holes)
+      s += QString("|%1,%2,%3,%4,%5,%6").arg(std::lround(h.at)).arg(std::lround(h.off)).arg(h.dia, 0, 'f', 1).arg(std::lround(h.w)).arg(std::lround(h.h)).arg(h.face);
+    return s;
+  };
+  QMap<QString, int> at;
+  for (const Piece& p : raw) {
+    const QString k = sig(p);
+    auto it = at.find(k);
+    if (it == at.end()) {
+      at.insert(k, out.size());
+      out.push_back(p);
+    } else {
+      Piece& q = out[it.value()];
+      q.qty += p.qty;
+      for (const QString& w : p.from)
+        if (!q.from.contains(w)) q.from << w;
+    }
+  }
+  std::sort(out.begin(), out.end(), [](const Piece& a, const Piece& b) { return a.sec != b.sec ? a.sec < b.sec : a.len > b.len; });
+  QMap<QString, QChar> letter;
+  QMap<QString, int> count;
+  for (Piece& p : out) {
+    if (!letter.contains(p.sec)) {
+      int n = letter.size();
+      letter[p.sec] = n < 26 ? QChar('A' + n) : QChar('a' + (n - 26) % 26);
+    }
+    p.mark = QString(letter[p.sec]) + QString::number(++count[p.sec]);
+  }
+  return out;
+}
+
+QVector<Bar> barPlan(const QVector<Piece>& ps, double stock, double kerf) {
+  QMap<QString, QVector<QPair<QString, double>>> bySec;
+  for (const Piece& p : ps)
+    for (int k = 0; k < p.qty; ++k) bySec[p.sec].push_back({p.mark, p.len});
+  QVector<Bar> out;
+  for (auto it = bySec.begin(); it != bySec.end(); ++it) {
+    QVector<QPair<QString, double>> v = it.value();
+    std::stable_sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    QVector<Bar> bars;
+    for (const auto& c : v) {
+      bool put = false;
+      for (Bar& b : bars)
+        if (b.left >= c.second + (b.cuts.isEmpty() ? 0 : kerf)) {
+          b.left -= c.second + (b.cuts.isEmpty() ? 0 : kerf);
+          b.cuts.push_back(c);
+          put = true;
+          break;
+        }
+      if (!put) {
+        Bar b;
+        b.sec = it.key();
+        b.stock = stock;
+        b.cuts.push_back(c);
+        b.left = stock - c.second;
+        bars.push_back(b);
+      }
+    }
+    out += bars;
+  }
+  return out;
+}
+
+// MaxRects, best short side fit, with 90° turns
+QVector<Sheet> nest(const QVector<QSizeF>& sizes, double W, double H, double gap, QVector<int>* tooBig) {
+  struct Free {
+    double x, y, w, h;
+  };
+  QVector<int> order;
+  for (int i = 0; i < sizes.size(); ++i) order.push_back(i);
+  std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return sizes[a].width() * sizes[a].height() > sizes[b].width() * sizes[b].height(); });
+  QVector<Sheet> sheets;
+  QVector<QVector<Free>> free;
+  auto fits = [&](double w, double h) { return (w <= W + 1e-6 && h <= H + 1e-6) || (h <= W + 1e-6 && w <= H + 1e-6); };
+  for (int idx : order) {
+    const double w0 = sizes[idx].width(), h0 = sizes[idx].height();
+    if (!fits(w0, h0)) {
+      if (tooBig) tooBig->push_back(idx);
+      continue;
+    }
+    const double w = w0 + gap, h = h0 + gap;
+    int bs = -1, bf = -1;
+    bool brot = false;
+    double bestShort = 1e300, bestLong = 1e300;
+    auto tryIn = [&](int s) {
+      for (int k = 0; k < free[s].size(); ++k) {
+        const Free& fr = free[s][k];
+        for (int r = 0; r < 2; ++r) {
+          const double ww = r ? h : w, hh = r ? w : h;
+          // the last gap may run past the sheet edge
+          if (ww > fr.w + gap + 1e-6 || hh > fr.h + gap + 1e-6) continue;
+          if (fr.x + ww - gap > W + 1e-6 || fr.y + hh - gap > H + 1e-6) continue;
+          const double ls = std::min(std::abs(fr.w - ww), std::abs(fr.h - hh)), ll = std::max(std::abs(fr.w - ww), std::abs(fr.h - hh));
+          if (ls < bestShort || (ls == bestShort && ll < bestLong)) bestShort = ls, bestLong = ll, bs = s, bf = k, brot = r;
+        }
+      }
+    };
+    for (int s = 0; s < sheets.size() && bs < 0; ++s) tryIn(s);
+    if (bs < 0) {
+      Sheet sh;
+      sh.W = W, sh.H = H;
+      sheets.push_back(sh);
+      free.push_back({{0, 0, W + gap, H + gap}});
+      tryIn(sheets.size() - 1);
+      if (bs < 0) continue;
+    }
+    const Free fr = free[bs][bf];
+    const double ww = brot ? h : w, hh = brot ? w : h;
+    Placed p;
+    p.idx = idx, p.x = fr.x, p.y = fr.y, p.w = brot ? h0 : w0, p.h = brot ? w0 : h0, p.rot = brot;
+    sheets[bs].items.push_back(p);
+    sheets[bs].used += w0 * h0 / (W * H);
+    // split every free rectangle the new one overlaps
+    QVector<Free> nf;
+    for (const Free& f : free[bs]) {
+      if (p.x >= f.x + f.w || p.x + ww <= f.x || p.y >= f.y + f.h || p.y + hh <= f.y) {
+        nf.push_back(f);
+        continue;
+      }
+      if (p.x > f.x) nf.push_back({f.x, f.y, p.x - f.x, f.h});
+      if (p.x + ww < f.x + f.w) nf.push_back({p.x + ww, f.y, f.x + f.w - p.x - ww, f.h});
+      if (p.y > f.y) nf.push_back({f.x, f.y, f.w, p.y - f.y});
+      if (p.y + hh < f.y + f.h) nf.push_back({f.x, p.y + hh, f.w, f.y + f.h - p.y - hh});
+    }
+    QVector<Free> pruned;
+    for (int i = 0; i < nf.size(); ++i) {
+      bool inside = false;
+      for (int j = 0; j < nf.size() && !inside; ++j) {
+        if (i == j) continue;
+        const Free &a = nf[i], &b = nf[j];
+        if (a.x >= b.x - 1e-9 && a.y >= b.y - 1e-9 && a.x + a.w <= b.x + b.w + 1e-9 && a.y + a.h <= b.y + b.h + 1e-9)
+          inside = !(std::abs(a.x - b.x) < 1e-9 && std::abs(a.y - b.y) < 1e-9 && std::abs(a.w - b.w) < 1e-9 && std::abs(a.h - b.h) < 1e-9) || j < i;
+      }
+      if (!inside && nf[i].w > 1e-6 && nf[i].h > 1e-6) pruned.push_back(nf[i]);
+    }
+    free[bs] = pruned;
+  }
+  return sheets;
+}
+
+// ---------------------------------------------------------------- wind check
+QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double tribMember) {
+  QVector<WindRow> out;
+  const double E = 70000;           // MPa, aluminium
+  const double allow = fy / 1.65;   // allowable bending stress
+  const double qq = q * 1e-3;       // kPa -> N/mm²
+  auto limitOf = [&](double L) {
+    if (lim == 1) return L / 240;
+    if (lim == 2) return L / 360;
+    return L <= 4115 ? std::min(L / 175, 19.05) : L / 240 + 6.35;
+  };
+  // I about the axis along the facade for a section turned by quarter turns
+  auto bendProps = [&](const QString& spec, int quarter, double& I, double& c) {
+    SecProps p = secProps(spec, m);
+    if (!p.ok) return false;
+    const bool turned = (std::abs(quarter) % 2) == 1;
+    I = turned ? p.iyy : p.ixx;
+    c = turned ? std::max(p.box.right() - p.cx, p.cx - p.box.left()) : std::max(p.box.bottom() - p.cy, p.cy - p.box.top());
+    return I > 0;
+  };
+  auto check = [&](WindRow r, const QString& cat) {
+    r.w = qq * r.trib;
+    r.delta = 5 * r.w * std::pow(r.L, 4) / (384 * E * r.I);
+    r.lim = limitOf(r.L);
+    r.sigma = r.w * r.L * r.L / 8 * r.c / r.I;
+    r.allow = allow;
+    r.reaction = r.w * r.L / 2;
+    r.okD = r.delta <= r.lim;
+    r.okS = r.sigma <= r.allow;
+    if (!r.okD || !r.okS) {
+      // the lightest library section of the same kind that passes
+      const double needI = 5 * r.w * std::pow(r.L, 4) / (384 * E * r.lim);
+      double bestKg = 1e300;
+      for (const LibItem& it : library()) {
+        if (!cat.isEmpty() && it.cat != cat) continue;
+        double I = 0, c = 0;
+        if (!bendProps(it.spec, 0, I, c)) continue;
+        const double sig = r.w * r.L * r.L / 8 * c / I;
+        const double kg = secProps(it.spec, m).kgm;
+        if (I >= needI && sig <= allow && kg < bestKg) bestKg = kg, r.better = it.label;
+      }
+      if (r.better.isEmpty()) r.better = QString("ต้องการ I ≥ %1 ซม⁴ (เพิ่มเหล็กเสริมในมัลเลียน หรือลดระยะช่วง)").arg(n0(std::round(needI / 1e4)));
+    }
+    out.push_back(r);
+  };
+  for (const Feature& f : m.feats) {
+    if (f.off) continue;
+    if (f.type == FT::Curtain) {
+      const bool unit = f.p("sys") > 0.5;
+      const QString ms = f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), ts = f.s("t", "TR 65x100x2.2");
+      CwBays c = curtainBays(f);
+      SecProps pt = secProps(ts, m), pm = secProps(ms, m);
+      const double wT = pt.ok ? pt.box.width() : 65, wM = pm.ok ? pm.box.width() : 65;
+      double bay = 0;
+      for (const QVector<double>& pos : c.pos)
+        for (int k = 0; k + 1 < pos.size(); ++k) bay = std::max(bay, pos[k + 1] - pos[k]);
+      double floor = 0;
+      for (int k = 0; k < c.levels.size(); ++k) floor = std::max(floor, (k + 1 < c.levels.size() ? c.levels[k + 1] : c.H) - c.levels[k]);
+      WindRow r;
+      r.what = QString("มัลเลียน ผนังกระจก%1 · ช่วงชั้น").arg(unit ? "ยูนิไทซ์" : "");
+      r.sec = libLabel(ms);
+      r.L = unit ? floor - std::max(2.0, f.p("ug", 12)) : floor;
+      r.trib = bay;
+      if (bendProps(ms, int(std::lround(f.p("mrot") / 90)), r.I, r.c)) {
+        // unitized: two half mullions share the load, each about half the box
+        if (unit) r.I *= 1.0;
+        check(r, "มัลเลียน / ทรานซัม");
+      }
+      // transoms: the widest bay, carrying half the glass above and below
+      QVector<double> zs{0};
+      zs += curtainTransoms(f, c.H, wT);
+      zs.push_back(c.H);
+      // each transom carries half the glass below it and half above it
+      double band = 0;
+      for (int k = 0; k < zs.size(); ++k) {
+        const double below = k > 0 ? zs[k] - zs[k - 1] : 0, above = k + 1 < zs.size() ? zs[k + 1] - zs[k] : 0;
+        band = std::max(band, (below + above) / 2);
+      }
+      WindRow t;
+      t.what = "ทรานซัม ผนังกระจก · ช่องกว้างสุด";
+      t.sec = libLabel(ts);
+      t.L = bay - wM;
+      t.trib = band;
+      if (bendProps(ts, int(std::lround(f.p("trot") / 90)), t.I, t.c)) check(t, "มัลเลียน / ทรานซัม");
+    } else if (f.type == FT::Opening && hasGrid(f)) {
+      GridLayout L = layoutOf(f);
+      const double fd = std::clamp(f.p("fd", 100), 20.0, std::max(50.0, f.p("wt", 200)));
+      const QString spec = QString("ALU %1x%2x1.6").arg(n0(L.fw), n0(fd));
+      double I = 0, cc = 0;
+      if (!bendProps(spec, 0, I, cc)) continue;
+      for (int k = 0; k < L.bars.size(); ++k) {
+        const QRectF& b = L.bars[k];
+        WindRow r;
+        r.sec = QString("%1×%2").arg(n0(L.fw), n0(fd));
+        r.I = I, r.c = cc;
+        double near = 0;
+        if (L.barVertical[k]) {
+          r.what = "เสากลางประตูหน้าต่าง";
+          r.L = b.height();
+          for (const Bay& bay : L.bays)
+            if (bay.clear.top() < b.bottom() && bay.clear.bottom() > b.top() && (std::abs(bay.clear.right() - b.left()) < 1 || std::abs(bay.clear.left() - b.right()) < 1))
+              near += bay.clear.width() / 2;
+        } else {
+          r.what = "คานกลางประตูหน้าต่าง";
+          r.L = b.width();
+          for (const Bay& bay : L.bays)
+            if (std::abs(bay.clear.bottom() - b.top()) < 1 || std::abs(bay.clear.top() - b.bottom()) < 1) near = std::max(near, bay.clear.height() / 2);
+          near *= 2;
+        }
+        r.trib = std::max(near, 100.0);
+        check(r, "กล่อง (ท่อเหลี่ยม)");
+      }
+    } else if (f.type == FT::Member && f.s("group") == "alu" && f.p3.size() == 2) {
+      const gp_Vec d(f.p3[0], f.p3[1]);
+      if (d.Magnitude() < 1 || std::abs(d.Z()) / d.Magnitude() < 0.9) continue;  // standing members only
+      SecProps p = secProps(f.s("sec"), m);
+      if (!p.ok) continue;
+      WindRow r;
+      r.what = "เสาอลูมิเนียม (รับลมกว้าง " + n0(tribMember) + " มม.)";
+      r.sec = libLabel(f.s("sec"));
+      r.L = d.Magnitude();
+      r.trib = tribMember;
+      // which way the wind takes it is not known: the weaker way
+      r.I = std::min(p.ixx, p.iyy);
+      r.c = p.ixx <= p.iyy ? std::max(p.box.bottom() - p.cy, p.cy - p.box.top()) : std::max(p.box.right() - p.cx, p.cx - p.box.left());
+      check(r, "กล่อง (ท่อเหลี่ยม)");
+    }
+  }
+  return out;
+}
+
+}  // namespace Alu

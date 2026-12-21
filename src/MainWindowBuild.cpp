@@ -4,6 +4,7 @@
 #include "MainWindow.h"
 
 #include "Build.h"
+#include "Alu.h"
 #include "Kits.h"
 #include "FileIO.h"
 #include "Materials.h"
@@ -102,7 +103,11 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Clad, "หุ้มคอมโพสิต: คลิกชิ้นใดก็ได้ (ผนังราวบันได เสา คาน ปลายโค้งตัวยู ทางลาด) ได้แผ่น ACP หุ้มรอบตามรูปทรงจริง พร้อมร่องรอยต่อแบ่งแผ่น"},
       {Tool::Notch, "บากอลูมิเนียม: คลิกหน้าโปรไฟล์ใกล้ปลายที่จะบาก ได้ช่องบากตามขนาดที่ตั้ง (บากปลายเดียวหรือสองปลาย)"},
       {Tool::Drill, "เจาะรูอลูมิเนียม: คลิกหน้าโปรไฟล์ ได้รูเรียงตามยาวตามระยะที่ตั้ง หรือรูเดียวตรงจุดคลิก · ทะลุทั้งชิ้นหรือแค่ผนังเดียว"},
-      {Tool::CutList, "รายการตัดอลูมิเนียม: สรุปความยาวทุกท่อน มุมตัดหัว จำนวน และจำนวนเส้น 6 ม. ที่ต้องซื้อ · ส่งออก CSV เปิดใน Excel"},
+      {Tool::CutList, "รายการผลิต: รายการตัดทุกท่อนพร้อมมุมตัดและรู ผังตัดเส้น 6 ม. ผังวางแผ่น ACP อุปกรณ์และกระจก แบบผลิตรายชิ้น · ส่งออก PDF DXF CSV"},
+      {Tool::Corner, "ต่อมุมอลูมิเนียม: คลิกชิ้นหลักแล้วคลิกชิ้นที่มาชน ตัดมุม 45° ชนฉาก หรือบากตามรูปหน้าตัด พร้อมฉากยึดและสกรู · กดต่อมุมทุกจุดอัตโนมัติได้"},
+      {Tool::Divide, "แบ่งช่องกรอบ: คลิกบนกรอบประตูหน้าต่างเพื่อเพิ่มเสากลาง คานกลาง แล้วเลือกแต่ละช่องเป็น ช่องแสง บานเลื่อน บานเปิด บานกระทุ้ง หรือประตู"},
+      {Tool::ProfLib, "คลังหน้าตัด: กล่อง มัลเลียน ทรานซัม ซีรีส์บานเลื่อน บานเปิด ประตู ฉาก ราง ท่อ พร้อมน้ำหนัก กก./ม. และค่า Ix Iy · กดใช้กับชิ้นที่เลือก"},
+      {Tool::Wind, "ตรวจแรงลม: คำนวณการแอ่นตัวและหน่วยแรงของมัลเลียน คานกลาง เสาอลูมิเนียม ตามแรงลมที่ตั้ง บอกผ่าน/ไม่ผ่าน และแนะนำหน้าตัดที่ผ่าน"},
       {Tool::Panel, "แผ่นคอมโพสิต (ACP): คลิกบนผนังหรือพื้น พับปีกแต่ละด้านได้ตามต้องการ ดูแผ่นคลี่ แล้วส่งออก DXF ไปตัด CNC"},
       {Tool::Sheet, "แผ่นชีทอลูมิเนียมพับ: พับได้หลายทบ คิดค่าเผื่อพับ (K-factor) ให้ ดูแผ่นคลี่และส่งออก DXF ได้"},
   };
@@ -187,8 +192,15 @@ bool MainWindow::assignParts(Feature& f) {
       f.body = mk(door ? "วงกบประตู" : "วงกบหน้าต่าง", "alu_black", "ประตูหน้าต่าง");
       f.body2 = mk("กระจก", "glass_tint", "กระจก");
       if (int(f.p("kind")) <= 1) f.body3 = mk("บานประตู", "teak", "ประตูหน้าต่าง");
+      else if (Alu::hasGrid(f)) f.body3 = mk("บานและอุปกรณ์", "alu_black", "ประตูหน้าต่าง");
       return true;
     }
+    case FT::Corner:
+      if (f.p("cleat") > 0.5 && !f.body) {
+        f.body = mk("ฉากยึด", "alu_raw", "อุปกรณ์อลูมิเนียม");
+        f.body2 = mk("สกรู", "ss_hairline", "อุปกรณ์อลูมิเนียม");
+      }
+      return true;
     case FT::Clad:
       if (!f.body) f.body = mk("หุ้มคอมโพสิต", "acp_silver", "แผ่นคอมโพสิต");
       return true;
@@ -897,7 +909,8 @@ void MainWindow::fillToolSettings() {
                                              {Tool::AluProfile, "โปรไฟล์อลูมิเนียม"}, {Tool::Curtain, "ผนังกระจก (Curtain wall)"},
                                              {Tool::Glass, "กระจก"}, {Tool::Panel, "แผ่นคอมโพสิต (ACP)"}, {Tool::Sheet, "แผ่นชีทอลูมิเนียม"},
                                              {Tool::Stair, "บันได"}, {Tool::Spiral, "บันไดวน"}, {Tool::DoorWin, "ชุดประตูหน้าต่าง"},
-                                             {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"}};
+                                             {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"},
+                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}};
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
@@ -1269,6 +1282,44 @@ void MainWindow::fillToolSettings() {
       propsLay->addWidget(i);
       break;
     }
+    case Tool::Corner: {
+      sub->setText("ต่อโปรไฟล์อลูมิเนียม / เหล็กที่มาชนกัน: ตัดหัว ยืด/ตัดให้พอดี ใส่ฉากยึดและสกรู");
+      tchoice("แบบต่อมุม", "cor.kind", Alu::cornerKinds(), {0, 1, 2});
+      tcheck("ใส่ฉากยึดด้านใน + สกรู", "cor.cleat");
+      propsLay->addLayout(form);
+      form = nullptr;
+      QPushButton* all = new QPushButton("ต่อมุมทุกจุดอัตโนมัติ");
+      all->setObjectName("primary");
+      all->setToolTip("หาทุกจุดที่โปรไฟล์อลูมิเนียม / เหล็กมาชนกันและยังไม่ได้ต่อ แล้วต่อมุมให้ทั้งหมดในขั้นเดียว (Ctrl+Z ย้อนได้)");
+      connect(all, &QPushButton::clicked, this, [this] { QTimer::singleShot(0, this, [this] { autoCorners(); }); });
+      propsLay->addWidget(all);
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>1. คลิกชิ้นหลัก (ชิ้นที่วิ่งผ่าน เช่น เสาข้าง)<br>2. คลิกชิ้นที่มาชน (เช่น คานบน)<br><br>"
+                             "<b>ตัดมุม 45°</b> ตัดเฉียงทั้งสองชิ้นให้ประกบกันพอดี (มุมอื่นก็ได้ แบ่งครึ่งมุมให้)<br>"
+                             "<b>ชนฉาก</b> ตัดตรงชิ้นที่มาชนให้ชนผิวชิ้นหลัก<br><b>บากตามรูป</b> บากปลายตามรูปหน้าตัดชิ้นหลัก (เช่น ท่อกลม)<br><br>"
+                             "ชิ้นที่สั้น/ยาวไปจะยืด/ตัดให้พอดีเอง · ความยาวและมุมตัดขึ้นในรายการผลิตและแบบผลิต");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
+    }
+    case Tool::Divide: {
+      sub->setText("แบ่งกรอบประตูหน้าต่างเป็นช่อง แล้วเลือกชนิดแต่ละช่อง");
+      tchoice("คลิกแล้ว", "div.mode", {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง (แบ่งแนวนอน)", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง"}, {0, 1, 2, 3}, true);
+      if (std::lround(view->tp.value("div.mode")) == 2) tchoice("ชนิดช่อง", "div.cell", Alu::cellNames(), {0, 1, 2, 3, 4});
+      if (std::lround(view->tp.value("div.mode")) < 2) {
+        tcheck("แบ่งช่องเท่ากันทั้งแถว", "div.equal");
+        tnum("ปัดระยะทุก", "div.snap", 0, 500, 0, mm);
+      }
+      propsLay->addLayout(form);
+      form = nullptr;
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>คลิกบนกรอบหรือกระจกของชุดประตูหน้าต่าง (ใส่จาก 'ชุดประตูหน้าต่าง' ก่อน) · เห็นเส้นแบ่งตัวอย่างก่อนคลิก<br><br>"
+                             "แต่ละช่องเป็น ช่องแสงติดตาย บานเลื่อน บานเปิด บานกระทุ้ง หรือบานประตู (แถวล่าง) · "
+                             "แก้ระยะเป๊ะๆ ได้ในแผงค่าเมื่อคลิกกรอบ · บานพับ มือจับ ล็อค ขึ้นในรายการอุปกรณ์เอง");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
+    }
     case Tool::Panel:
     case Tool::Sheet: {
       QString pre = t == Tool::Panel ? "acp." : "sheet.";
@@ -1416,7 +1467,49 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       }
       pnum("เลื่อนหน้าตัดแนวขวาง", "ox", 0, -1e5, 1e5, 1, mm);
       pnum("เลื่อนหน้าตัดแนวตั้ง", "oy", 0, -1e5, 1e5, 1, mm);
-      info(QString("ความยาวรวม %1 มม. · %2 ช่วง").arg(num(L)).arg(std::max(0, int(f.p3.size()) - 1)));
+      if (g != "rc") {
+        QPushButton* lib = new QPushButton("เลือกหน้าตัดจากคลัง…");
+        lib->setToolTip("ดูรูปหน้าตัด น้ำหนัก กก./ม. และค่า Ix Iy แล้วเปลี่ยนหน้าตัดของชิ้นนี้");
+        const int body = f.body;
+        connect(lib, &QPushButton::clicked, this, [this, body] { QTimer::singleShot(0, this, [this, body] { showProfileLibrary(body); }); });
+        form->addRow(lib);
+        const QString sec = f.s("sec");
+        Alu::SecProps sp = Alu::secProps(sec, model, Alu::densityOf(sec, g));
+        if (sp.ok)
+          info(QString("ความยาวรวม %1 มม. · %2 ช่วง · หน้าตัด %3 ตร.มม. · <b>%4 กก./ม.</b> · ชิ้นนี้หนัก %5 กก.")
+                   .arg(num(L)).arg(std::max(0, int(f.p3.size()) - 1)).arg(num(std::round(sp.area)))
+                   .arg(sp.kgm, 0, 'f', 3).arg(sp.kgm * L / 1000, 0, 'f', 2));
+        else
+          info(QString("ความยาวรวม %1 มม. · %2 ช่วง").arg(num(L)).arg(std::max(0, int(f.p3.size()) - 1)));
+      } else {
+        info(QString("ความยาวรวม %1 มม. · %2 ช่วง").arg(num(L)).arg(std::max(0, int(f.p3.size()) - 1)));
+      }
+      break;
+    }
+    case FT::Corner: {
+      const Body* a = model.body(int(f.p("a")));
+      const Body* b = model.body(int(f.p("b")));
+      info(QString("ต่อ <b>%1</b> (ชิ้นหลัก) กับ <b>%2</b>").arg(a ? a->name : "?", b ? b->name : "?"));
+      choice("แบบต่อมุม", Alu::cornerKinds(), Alu::cornerKindIndex(f.s("kind", "miter")),
+             [](Feature& g, int v) { g.S["kind"] = Alu::cornerKindKey(v); });
+      choice("ฉากยึด + สกรู", {"ไม่ใส่", "ใส่ด้านในมุม"}, f.p("cleat") > 0.5 ? 1 : 0, [this](Feature& g, int v) {
+        g.P["cleat"] = v;
+        if (v && !g.body) {
+          g.body = model.addBody(nextName("ฉากยึด"), "alu_raw");
+          model.body(g.body)->layer = "อุปกรณ์อลูมิเนียม";
+          g.body2 = model.addBody(nextName("สกรู"), "ss_hairline");
+          model.body(g.body2)->layer = "อุปกรณ์อลูมิเนียม";
+        }
+      });
+      choice("ชิ้นหลัก (ชิ้นที่วิ่งผ่าน)", {a ? a->name : QString("ชิ้นแรก"), b ? b->name : QString("ชิ้นที่สอง")}, 0, [](Feature& g, int v) {
+        if (v == 1) std::swap(g.P["a"], g.P["b"]);
+      });
+      Alu::CornerGeo cg = Alu::cornerGeo(model, f, model.indexOf(f.id));
+      if (cg.ok) {
+        auto cut = [](const Alu::EndCut& e) { return e.kind == 0 ? QString("วิ่งผ่าน") : e.kind == 2 ? QString("บากตามรูป") : QString("ตัด %1°").arg(num(e.angle)); };
+        info(QString("%1: %2 · %3: %4%5").arg(a ? a->name : "?", cut(cg.cutA), b ? b->name : "?", cut(cg.cutB),
+                                             cg.cleats ? QString(" · ฉากยึด %1 ตัว สกรู %2 ตัว").arg(cg.cleats).arg(cg.screws) : QString()));
+      }
       break;
     }
     case FT::Plate:
@@ -1499,7 +1592,58 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       pnum("วงกบ ลึก", "fd", 100, 30, 300, 1, mm);
       pnum("กระจกหนา", "gl", 6, 3, 30, 0, mm);
       choice("วงกบอยู่", {"กลางผนัง", "ชิดผิวนอก", "ชิดผิวใน"}, std::clamp(int(f.p("pos")), 0, 2), [](Feature& g, int v) { g.P["pos"] = v; });
-      info("ช่องในผนังเจาะให้อัตโนมัติ · ลบขั้นนี้ ช่องผนังก็ปิดคืน · ดูความยาววงกบ/บานใน 'รายการตัด'");
+      auto needLeaf = [this](Feature& g) {
+        if (!g.body3) {
+          g.body3 = model.addBody(nextName("บานและอุปกรณ์"), "alu_black");
+          model.body(g.body3)->layer = "ประตูหน้าต่าง";
+        }
+      };
+      choice("แบ่งช่อง", {"ตามแบบที่เลือก", "แบ่งช่องเอง (เสากลาง คานกลาง ชนิดแต่ละช่อง)"}, Alu::hasGrid(f) ? 1 : 0, [needLeaf](Feature& g, int v) {
+        if (v) {
+          Alu::setGrid(g, Alu::gridOf(g));
+          needLeaf(g);
+        } else {
+          for (const char* k : {"grid", "rows", "cols", "cells"}) g.S.remove(k);
+        }
+      });
+      if (Alu::hasGrid(f)) {
+        const Alu::Grid gr = Alu::gridOf(f);
+        auto join = [](const QVector<double>& v) {
+          QStringList l;
+          for (double x : v) l << num(x);
+          return l.join(", ");
+        };
+        text("คานกลางที่ระดับ", join(gr.rows), "ระยะจากล่างวงกบ (มม.) คั่นด้วย , เช่น 900, 2100 · เว้นว่าง = ไม่มีคานกลาง",
+             [](Feature& g, const QString& v) { g.S["rows"] = v; });
+        for (int r = gr.rows.size(); r >= 0; --r) {
+          const QString row = gr.rows.isEmpty() ? QString() : QString("แถว %1 ").arg(r + 1);
+          text(row + "เสากลางที่", join(gr.cols[r]), "ระยะจากซ้ายวงกบ (มม.) คั่นด้วย , เช่น 600, 1200 · เว้นว่าง = ช่องเดียว", [r](Feature& g, const QString& v) {
+            QStringList cols = g.s("cols").split('|');
+            while (cols.size() <= r) cols << QString();
+            cols[r] = QString(v).replace(" ", "");
+            g.S["cols"] = cols.join("|");
+          });
+          for (int c = 0; c < gr.cells[r].size(); ++c) {
+            const int k = std::max(0, int(Alu::cellCodes().indexOf(gr.cells[r][c])));
+            choice(QString("  %1ช่อง %2").arg(row).arg(c + 1), Alu::cellNames(), k, [r, c, needLeaf](Feature& g, int v) {
+              Alu::Grid q = Alu::gridOf(g);
+              if (r < q.cells.size() && c < q.cells[r].size()) q.cells[r][c] = Alu::cellCodes().value(v, "F");
+              Alu::setGrid(g, q);
+              needLeaf(g);
+            });
+          }
+        }
+        QPushButton* eq = new QPushButton("จัดเสากลาง/คานกลางให้ห่างเท่ากัน");
+        connect(eq, &QPushButton::clicked, this, [this, id, later] {
+          later([this, id] {
+            if (Feature* g = model.feat(id)) Alu::gridSpread(*g);
+          });
+        });
+        form->addRow(eq);
+        info("แบ่งช่องด้วยการคลิกบนกรอบได้ที่เครื่องมือ 'แบ่งช่อง' · บานพับ มือจับ ล็อค ยางขึ้นใน 'รายการผลิต' เอง");
+      } else {
+        info("ช่องในผนังเจาะให้อัตโนมัติ · ลบขั้นนี้ ช่องผนังก็ปิดคืน · แบ่งช่องด้วยเครื่องมือ 'แบ่งช่อง' · ดูความยาวใน 'รายการผลิต'");
+      }
       break;
     }
     case FT::Clad:
@@ -1725,112 +1869,6 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
     default:
       break;
   }
-}
-
-// ---------------------------------------------------------------- cut list (รายการตัด)
-void MainWindow::showCutList() {
-  QVector<Build::CutRow> rows = Build::cutList(model);
-  QDialog dlg(this);
-  dlg.setWindowTitle("รายการตัดอลูมิเนียม / เหล็ก");
-  dlg.resize(820, 560);
-  QVBoxLayout* v = new QVBoxLayout(&dlg);
-  if (rows.isEmpty()) {
-    QLabel* l = new QLabel("ยังไม่มีชิ้นอลูมิเนียมหรือเหล็กในงานนี้<br>วางโปรไฟล์ เสา/คานเหล็ก หรือชุดประตูหน้าต่างก่อน แล้วเปิดรายการตัดอีกครั้ง");
-    l->setWordWrap(true);
-    v->addWidget(l);
-    QDialogButtonBox* bb = new QDialogButtonBox(QDialogButtonBox::Close);
-    connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    v->addWidget(bb);
-    dlg.exec();
-    return;
-  }
-  QHBoxLayout* top = new QHBoxLayout;
-  top->addWidget(new QLabel("ความยาวเส้น"));
-  QDoubleSpinBox* stock = new QDoubleSpinBox;
-  stock->setRange(1000, 12000);
-  stock->setDecimals(0);
-  stock->setSuffix(" มม.");
-  stock->setValue(QSettings().value("cut/stock", 6000).toDouble());
-  top->addWidget(stock);
-  top->addSpacing(12);
-  top->addWidget(new QLabel("เผื่อใบเลื่อย"));
-  QDoubleSpinBox* kerf = new QDoubleSpinBox;
-  kerf->setRange(0, 20);
-  kerf->setDecimals(1);
-  kerf->setSuffix(" มม.");
-  kerf->setValue(QSettings().value("cut/kerf", 5).toDouble());
-  top->addWidget(kerf);
-  top->addStretch(1);
-  v->addLayout(top);
-  QTableWidget* t = new QTableWidget(rows.size(), 5);
-  t->setHorizontalHeaderLabels({"หน้าตัด", "ยาว (มม.)", "มุมตัดหัว", "จำนวน", "จากชิ้น"});
-  t->verticalHeader()->setVisible(false);
-  t->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  t->setSelectionBehavior(QAbstractItemView::SelectRows);
-  for (int i = 0; i < rows.size(); ++i) {
-    const Build::CutRow& r = rows[i];
-    t->setItem(i, 0, new QTableWidgetItem(r.sec));
-    QTableWidgetItem* len = new QTableWidgetItem(QString::number(r.len));
-    len->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    t->setItem(i, 1, len);
-    t->setItem(i, 2, new QTableWidgetItem(r.ends));
-    QTableWidgetItem* q = new QTableWidgetItem(QString::number(r.qty));
-    q->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    t->setItem(i, 3, q);
-    t->setItem(i, 4, new QTableWidgetItem(r.from));
-  }
-  t->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-  t->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
-  v->addWidget(t, 1);
-  QLabel* sum = new QLabel;
-  sum->setWordWrap(true);
-  sum->setTextFormat(Qt::RichText);
-  v->addWidget(sum);
-  auto summary = [rows, stock, kerf, sum] {
-    QMap<QString, QVector<double>> bySec;
-    for (const Build::CutRow& r : rows)
-      for (int k = 0; k < r.qty; ++k) bySec[r.sec].push_back(double(r.len));
-    QString s = "<b>ต้องใช้</b><br>";
-    for (auto it = bySec.begin(); it != bySec.end(); ++it) {
-      double total = 0, waste = 0;
-      for (double x : it.value()) total += x;
-      bool tooLong = false;
-      for (double x : it.value()) tooLong |= x > stock->value();
-      int bars = Build::barsNeeded(it.value(), stock->value(), kerf->value(), &waste);
-      s += QString("%1 : %2 ท่อน รวม %3 ม. → <b>%4 เส้น</b> (เศษ %5 ม.)%6<br>")
-               .arg(it.key().toHtmlEscaped())
-               .arg(it.value().size())
-               .arg(total / 1000, 0, 'f', 2)
-               .arg(bars)
-               .arg(waste / 1000, 0, 'f', 2)
-               .arg(tooLong ? " <span style='color:#b00020'>มีท่อนยาวกว่าเส้น ต้องต่อ</span>" : "");
-    }
-    sum->setText(s);
-    QSettings().setValue("cut/stock", stock->value());
-    QSettings().setValue("cut/kerf", kerf->value());
-  };
-  summary();
-  connect(stock, &QDoubleSpinBox::valueChanged, &dlg, summary);
-  connect(kerf, &QDoubleSpinBox::valueChanged, &dlg, summary);
-  QDialogButtonBox* bb = new QDialogButtonBox(QDialogButtonBox::Close);
-  QPushButton* csv = bb->addButton("ส่งออก CSV (Excel)…", QDialogButtonBox::ActionRole);
-  connect(csv, &QPushButton::clicked, &dlg, [this, rows, &dlg] {
-    QString path = QFileDialog::getSaveFileName(&dlg, "บันทึกรายการตัด", "cut-list.csv", "CSV (*.csv)");
-    if (path.isEmpty()) return;
-    QSaveFile f(path);
-    if (!f.open(QIODevice::WriteOnly)) return;
-    QTextStream ts(&f);
-    ts.setEncoding(QStringConverter::Utf8);
-    ts << QChar(0xFEFF);  // Excel reads Thai correctly with the byte order mark
-    ts << "section,length_mm,end_cuts,qty,parts\n";
-    auto q = [](QString s) { return "\"" + s.replace("\"", "\"\"") + "\""; };
-    for (const Build::CutRow& r : rows) ts << q(r.sec) << "," << r.len << "," << q(r.ends) << "," << r.qty << "," << q(r.from) << "\n";
-    ts.flush();
-    if (f.commit()) toast("บันทึกรายการตัดแล้ว: " + QFileInfo(path).fileName());
-  });
-  connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-  v->addWidget(bb);
-  dlg.exec();
 }
 
 // ---------------------------------------------------------------- 1-click yellow toolbar parts & safety check

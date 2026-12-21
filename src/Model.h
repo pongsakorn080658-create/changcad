@@ -67,7 +67,8 @@ enum class FT {
   Clad,     // composite (ACP) panels wrapped round a part (src), any shape: curved, sloped
   Boolean,  // union / subtract / intersect two bodies
   Pattern,  // linear / circular / helical pattern of a body
-  Part      // parametric quick parts (shaft, bolt, bearing, spring, handle, lid, loft, divider, wheel, joint, snap, pip, text)
+  Part,     // parametric quick parts (shaft, bolt, bearing, spring, handle, lid, loft, divider, wheel, joint, snap, pip, text)
+  Corner    // two aluminium / steel members joined at a corner: mitre, butt or cope, with angle cleats and screws
 };
 enum Mode { M_AUTO = 0, M_ADD = 1, M_CUT = 2, M_NEW = 3 };
 

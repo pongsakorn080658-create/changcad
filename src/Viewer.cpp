@@ -469,7 +469,11 @@ void Viewer::applyModes() {
     case Tool::Glass:
     case Tool::Stair:
     case Tool::Spiral:
-    case Tool::CutList: whole = true; break;
+    case Tool::CutList:
+    case Tool::Corner:
+    case Tool::Divide:
+    case Tool::ProfLib:
+    case Tool::Wind: whole = true; break;
     case Tool::Plate:
     case Tool::AluProfile:
     case Tool::Panel:
@@ -890,8 +894,9 @@ void Viewer::sayHint() {
                                 "คัดลอก", "เสา", "คาน", "เสาเหล็ก", "คานเหล็ก", "แผ่นเหล็ก + น็อต", "ตัดชนเชื่อม", "พื้น",
                                 "ดรอปพื้น", "โปรไฟล์อลูมิเนียม", "ผนังกระจก (Curtain wall)", "กระจก", "แผ่นคอมโพสิต", "แผ่นชีทอลูมิเนียม",
                                 "หมุน", "สะท้อน (Mirror)", "เสาเอ็น", "ตัดเจาะ",
-                                "บันได", "บันไดวน", "ชุดประตูหน้าต่าง", "หุ้มคอมโพสิต", "บากอลูมิเนียม", "เจาะรูอลูมิเนียม", "รายการตัด"};
-  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::CutList) + 1, "a name for every tool");
+                                "บันได", "บันไดวน", "ชุดประตูหน้าต่าง", "หุ้มคอมโพสิต", "บากอลูมิเนียม", "เจาะรูอลูมิเนียม", "รายการตัด",
+                                "ต่อมุมอลูมิเนียม", "แบ่งช่องกรอบ", "คลังหน้าตัด", "ตรวจแรงลม"};
+  static_assert(sizeof(names) / sizeof(names[0]) == int(Tool::Wind) + 1, "a name for every tool");
   emit hint(QString::fromUtf8(names[int(cur)]), toolHint());
 }
 

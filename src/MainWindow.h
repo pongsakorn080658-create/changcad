@@ -161,7 +161,12 @@ private:
   QToolButton* wsLabel = nullptr;   // the trade panel's name, opens a menu of all its tools
   bool showToolNames = false;        // option: names under the tool icons
   void applyToolNames();
-  void showCutList();
+  // aluminium production (AluUi.cpp): cut list, bar plan, sheet nesting, hardware, shop drawings; profile library; wind check
+  void showProduction();
+  void showProfileLibrary(int body);
+  void showWindCheck();
+  void onDivide(int feat, double x, double y);
+  void autoCorners();
   QTreeWidget* tree = nullptr;
   QLabel* treeSub = nullptr;
   QLabel* hintTitle = nullptr;

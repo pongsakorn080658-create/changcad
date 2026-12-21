@@ -1,14 +1,17 @@
 // ChangCAD - viewer tools for the ready-made kits: stairs and spiral stairs, door / window sets put into a wall,
 // composite cladding round a part, aluminium notches and drilled holes.
 #include "Viewer.h"
+#include "Alu.h"
 #include "Build.h"
 #include "Kits.h"
 #include "ViewerPrs.h"
 
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 
@@ -26,7 +29,9 @@ bool Viewer::kitTool() const {
     case Tool::DoorWin:
     case Tool::Clad:
     case Tool::Notch:
-    case Tool::Drill: return true;
+    case Tool::Drill:
+    case Tool::Corner:
+    case Tool::Divide: return true;
     default: return false;
   }
 }
@@ -200,8 +205,122 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       setStatus(what + " แล้ว · คลิกชิ้นต่อไปได้");
       return true;
     }
+    case Tool::Corner: {
+      if (!h.body) return false;
+      if (!Alu::axisOf(*model, h.body).ok) {
+        setStatus("ชิ้นนี้ต่อมุมไม่ได้ · ต่อมุมได้เฉพาะโปรไฟล์อลูมิเนียม / เหล็กที่วางเป็นท่อน");
+        return true;
+      }
+      if (!weldFirst) {
+        weldFirst = h.body;
+        showAsmPick(model->shape.value(h.body));
+        setStatus("ต่อไป: คลิกชิ้นที่มาชน (ชิ้นที่จะถูกตัดหัว)");
+        return true;
+      }
+      if (h.body == weldFirst) return true;
+      Feature f;
+      f.type = FT::Corner;
+      f.P["a"] = weldFirst;
+      f.P["b"] = h.body;
+      f.S["kind"] = Alu::cornerKindKey(int(tp.value("cor.kind")));
+      f.P["cleat"] = tp.value("cor.cleat");
+      weldFirst = 0;
+      clearPicks();
+      Alu::CornerGeo g = Alu::cornerGeo(*model, f, model->feats.size());
+      if (!g.ok) {
+        setStatus(g.err.isEmpty() ? QString("สองชิ้นนี้ไม่ได้มาชนกัน") : g.err);
+        return true;
+      }
+      QApplication::setOverrideCursor(Qt::WaitCursor);
+      emit commit(f);
+      QApplication::restoreOverrideCursor();
+      setStatus(QString("ต่อมุมแล้ว: ตัด %1° / %2°%3 · คลิกคู่ต่อไปได้")
+                    .arg(n0(g.cutA.kind ? g.cutA.angle : 90), n0(g.cutB.kind ? g.cutB.angle : 90),
+                         g.cleats ? QString(" · ฉากยึด %1 ตัว สกรู %2 ตัว").arg(g.cleats).arg(g.screws) : QString()));
+      return true;
+    }
+    case Tool::Divide: {
+      const int fid = h.body ? Build::openingOf(*model, h.body) : 0;
+      const Feature* f = fid ? model->feat(fid) : nullptr;
+      if (!f || !h.hasP) {
+        setStatus("คลิกบนวงกบหรือกระจกของชุดประตูหน้าต่าง ตรงที่จะแบ่งช่อง");
+        return true;
+      }
+      double x, y;
+      Build::openingXY(*model, *f, h.body, h.p, x, y);
+      clearPreview();
+      emit divideAt(fid, x, y);
+      return true;
+    }
     default: return false;
   }
+}
+
+// the divide tool: what a click here would do, shown on the frame
+void Viewer::divideHover(const QPoint& pos) {
+  Hit h = hitTest(pos);
+  const int fid = h.body ? Build::openingOf(*model, h.body) : 0;
+  const Feature* f = fid ? model->feat(fid) : nullptr;
+  if (!f || !h.hasP) {
+    clearPreview();
+    return;
+  }
+  double x, y;
+  Build::openingXY(*model, *f, h.body, h.p, x, y);
+  const int mode = int(tp.value("div.mode"));
+  const QString cell = Alu::cellCodes().value(int(tp.value("div.cell")), "F");
+  if (mode == 2) {
+    int r, c;
+    QRectF rc;
+    if (!Alu::gridCellAt(*f, x, y, r, c, rc)) {
+      clearPreview();
+      return;
+    }
+    showPreview(Build::openingRect(*model, *f, h.body, rc, -2), true, rgb(BLUE2));
+    setStatus(QString("ช่องกว้าง %1 สูง %2 · คลิก = เปลี่ยนเป็น%3").arg(n0(std::round(rc.width())), n0(std::round(rc.height())),
+                                                                    Alu::cellNames().value(int(tp.value("div.cell")))));
+    return;
+  }
+  Feature g = *f;
+  QString what;
+  if (!Alu::gridEdit(g, mode, x, y, cell, tp.value("div.equal") > 0.5, tp.value("div.snap"), &what)) {
+    clearPreview();
+    setStatus(what);
+    return;
+  }
+  // the dividers that appear (or go)
+  const Alu::GridLayout a = Alu::layoutOf(mode == 3 ? g : *f), b = Alu::layoutOf(mode == 3 ? *f : g);
+  BRep_Builder bb;
+  TopoDS_Compound comp;
+  bb.MakeCompound(comp);
+  int n = 0;
+  for (const QRectF& r : b.bars) {
+    bool seen = false;
+    for (const QRectF& q : a.bars)
+      seen |= std::abs(q.left() - r.left()) < 0.5 && std::abs(q.right() - r.right()) < 0.5 && std::abs(q.top() - r.top()) < 0.5 &&
+              std::abs(q.bottom() - r.bottom()) < 0.5;
+    if (seen) continue;
+    TopoDS_Shape s = Build::openingRect(*model, *f, h.body, r, 1);
+    if (!s.IsNull()) bb.Add(comp, s), ++n;
+  }
+  if (!n) {
+    // sliding sashes share one opening (no bar between them): show the sashes that change instead
+    for (const Alu::Bay& bay : b.bays) {
+      bool seen = false;
+      for (const Alu::Bay& q : a.bays) seen |= q.type == bay.type && std::abs(q.sash.left() - bay.sash.left()) < 0.5 && std::abs(q.sash.right() - bay.sash.right()) < 0.5 &&
+                                          std::abs(q.sash.top() - bay.sash.top()) < 0.5 && std::abs(q.sash.bottom() - bay.sash.bottom()) < 0.5;
+      if (seen) continue;
+      const QRectF r = bay.sash;
+      for (const QRectF& e : {QRectF(r.left(), r.top(), r.width(), 12), QRectF(r.left(), r.bottom() - 12, r.width(), 12), QRectF(r.left(), r.top(), 12, r.height()),
+                              QRectF(r.right() - 12, r.top(), 12, r.height())}) {
+        TopoDS_Shape s = Build::openingRect(*model, *f, h.body, e, 1);
+        if (!s.IsNull()) bb.Add(comp, s), ++n;
+      }
+    }
+  }
+  if (n) showPreview(comp, true, rgb(mode == 3 ? CUTC : BLUE2));
+  else clearPreview();
+  setStatus(what + " · คลิกเพื่อทำ");
 }
 
 void Viewer::kitMove(const QPoint& pos) {
@@ -216,6 +335,10 @@ void Viewer::kitMove(const QPoint& pos) {
     if (!pr.a.IsNull()) showPreview(pr.a, true, rgb(BLUE2));
     double ang = std::fmod(std::atan2(d.Y(), d.X()) * 180 / M_PI + 360, 360);
     setStatus(QString("ทิศขึ้นบันได %1° · คลิกเพื่อวาง").arg(n0(std::round(ang))));
+    return;
+  }
+  if (cur == Tool::Divide) {
+    divideHover(pos);
     return;
   }
   hitTest(pos);
@@ -244,6 +367,15 @@ QString Viewer::kitHint() const {
     case Tool::Drill:
       return tp.value("drill.mode") > 0.5 ? QString("คลิกจุดที่จะเจาะรู Ø%1").arg(T("drill.d"))
                                           : QString("คลิกหน้าอลูมิเนียม เจาะรู Ø%1 เรียงตามยาว ห่างปลาย %2 ระยะรู %3 มม.").arg(T("drill.d"), T("drill.e"), T("drill.s"));
+    case Tool::Corner:
+      return QString("คลิกชิ้นหลัก (ชิ้นที่วิ่งผ่าน) แล้วคลิกชิ้นที่มาชน · %1%2 · หรือกด 'ต่อมุมทุกจุดอัตโนมัติ' ในแผงค่า")
+          .arg(Alu::cornerKinds().value(int(tp.value("cor.kind"))), tp.value("cor.cleat") > 0.5 ? QString(" + ฉากยึดและสกรู") : QString());
+    case Tool::Divide: {
+      static const char* modes[] = {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง (แบ่งแนวนอน)", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง"};
+      const int m = std::clamp(int(tp.value("div.mode")), 0, 3);
+      return QString("คลิกบนกรอบประตูหน้าต่างตรงที่จะ%1%2 · เห็นตัวอย่างก่อนคลิก")
+          .arg(modes[m], m == 2 ? QString(" เป็น") + Alu::cellNames().value(int(tp.value("div.cell"))) : QString());
+    }
     default: return QString();
   }
 }

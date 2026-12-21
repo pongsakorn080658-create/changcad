@@ -1,5 +1,6 @@
 // ChangCAD - main window.
 #include "MainWindow.h"
+#include "Alu.h"
 
 #include "FileIO.h"
 #include "Materials.h"
@@ -266,16 +267,20 @@ const QVector<Ws>& workspaces() {
         {"clad", "หุ้มคอมโพสิต", Tool::Clad, true, ""}}},
       {"alu", "อลูมิเนียม", "ws_alu", "alu_white", 10, 1500, 1,
        {{"profile", "โปรไฟล์", Tool::AluProfile, true, ""},
+        {"proflib", "คลังหน้าตัด", Tool::ProfLib, true, ""},
+        {"corner", "ต่อมุม", Tool::Corner, true, ""},
         {"curtain", "Curtain wall", Tool::Curtain, true, ""},
         {"glass", "กระจก", Tool::Glass, true, ""},
+        {"doorset", "ชุดประตูหน้าต่าง", Tool::DoorWin, true, ""},
+        {"divide", "แบ่งช่อง", Tool::Divide, true, ""},
         {"acp", "คอมโพสิต", Tool::Panel, true, ""},
         {"sheet", "แผ่นชีท", Tool::Sheet, true, ""},
         {"clad", "หุ้มคอมโพสิต", Tool::Clad, true, ""},
-        {"doorset", "ชุดประตูหน้าต่าง", Tool::DoorWin, true, ""},
         {"notch", "บาก", Tool::Notch, true, ""},
         {"drill", "เจาะรู", Tool::Drill, true, ""},
-        {"cutlist", "รายการตัด", Tool::CutList, true, ""},
-        {"plate", "เพลท", Tool::Plate, true, ""}}},
+        {"plate", "เพลท", Tool::Plate, true, ""},
+        {"wind", "ตรวจแรงลม", Tool::Wind, true, ""},
+        {"cutlist", "รายการผลิต", Tool::CutList, true, ""}}},
       {"mech", "เครื่องกล", "gear", "alu_raw", 10, 200, 1,
        {{"gear", "เฟือง", Tool::Gear, true, "วางเฟืองฟันอินโวลูต แก้จำนวนฟันและโมดูลในแผงค่า"},
         {"hole", "รูเจาะ", Tool::Hole, true, "คลิกบนหน้าชิ้นงานเพื่อเจาะรู (H)"},
@@ -389,6 +394,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(view, &Viewer::toolSettingsChanged, this, [this] { fillProps(); });
   connect(view, &Viewer::pickMany, this, &MainWindow::onPickMany);
   connect(view, &Viewer::contextAt, this, &MainWindow::viewMenu);
+  connect(view, &Viewer::divideAt, this, &MainWindow::onDivide);
   connect(view, &Viewer::addDim, this, [this](Dim d) {
     pushUndo();
     model.dims.push_back(d);
@@ -1691,8 +1697,13 @@ void MainWindow::closeEvent(QCloseEvent* e) {
 
 // ---------------------------------------------------------------- viewer events
 void MainWindow::setTool(Tool t) {
-  if (t == Tool::CutList) {
-    QTimer::singleShot(0, this, [this] { showCutList(); });
+  // the list and check windows open as dialogs: the tool in the view stays a plain pick
+  if (t == Tool::CutList || t == Tool::ProfLib || t == Tool::Wind) {
+    QTimer::singleShot(0, this, [this, t] {
+      if (t == Tool::CutList) showProduction();
+      else if (t == Tool::ProfLib) showProfileLibrary(selBody);
+      else showWindCheck();
+    });
     t = Tool::Select;
   }
   // assembly edits work on the parts at rest: stop the motion and gather exploded parts first
@@ -2089,7 +2100,9 @@ void MainWindow::fillProps() {
   }
   // hide at once: the old rows must not show through the new ones until Qt gets round to deleting them
   std::function<void(QLayout*)> clearLay = [&](QLayout* lay) {
-    while (QLayoutItem* it = lay->takeAt(0)) {
+    while (lay->count() > 0) {
+      QLayoutItem* it = lay->takeAt(0);  // an empty form layout warns on takeAt
+      if (!it) break;
       if (QWidget* w = it->widget()) {
         w->hide();
         w->deleteLater();
@@ -2292,17 +2305,24 @@ void MainWindow::fillProps() {
   auto stepsOf = [this](int bodyId) {
     QVector<int> out;
     int maker = 0, last = 0;
+    QVector<int> corners;  // the joints at its ends (ต่อมุม)
     for (const Feature& g : model.feats) {
       if (g.type == FT::Sketch || g.type == FT::Move || g.type == FT::Import) continue;
+      if (g.type == FT::Corner && (int(g.p("a")) == bodyId || int(g.p("b")) == bodyId)) {
+        corners << g.id;
+        continue;
+      }
       if (g.body != bodyId && g.body2 != bodyId && g.body3 != bodyId) continue;
       if (!maker) maker = g.id;
       last = g.id;
     }
-    if (!maker) return out;
+    if (!maker) return corners;
     const Feature* m = model.feat(maker);
     if (m && (m->type == FT::Extrude || m->type == FT::Revolve) && !m->fromFace && m->sketch && model.feat(m->sketch)) out << m->sketch;
     out << maker;
     if (last != maker) out << last;
+    for (int c : corners)
+      if (!out.contains(c)) out << c;
     return out;
   };
 
@@ -2958,6 +2978,95 @@ void MainWindow::loadDemo(const QString& which) {
       op.body2 = mk(QString("กระจก %1").arg(i + 1), "glass_tint", "กระจก");
       if (kinds[i] <= 1) op.body3 = mk(QString("บานประตู %1").arg(i + 1), "teak", "ประตูหน้าต่าง");
       add(op);
+    }
+    filePath.clear();
+  }
+  if (which == "alu") {
+    // aluminium shop: a frame of members not joined yet, a window divided into bays, a door with a side light,
+    // a tall aluminium post for the wind check, a stick curtain wall and composite panels
+    model.reset();
+    model.ws = "alu";
+    auto mk = [&](const QString& name, const QString& mat, const QString& layer) {
+      int id = model.addBody(name, mat);
+      model.body(id)->layer = layer;
+      return id;
+    };
+    int n = 0;
+    auto member = [&](gp_Pnt p0, gp_Pnt p1, const QString& sec) {
+      Feature f;
+      f.type = FT::Member;
+      f.S["group"] = "alu";
+      f.S["kind"] = "alu";
+      f.S["sec"] = sec;
+      f.p3 = {p0, p1};
+      f.body = mk(QString("อลูมิเนียม %1").arg(++n), "alu_white", "อลูมิเนียม");
+      add(f);
+      return f.body;
+    };
+    const QString box = "ALU 44.5x101.6x1.6";
+    member({0, 0, 0}, {1800, 0, 0}, box);
+    member({1800, 0, 0}, {1800, 0, 1500}, box);
+    member({1800, 0, 1500}, {0, 0, 1500}, box);
+    member({0, 0, 1500}, {0, 0, 0}, box);
+    member({900, 0, 0}, {900, 0, 1500}, box);
+    member({-900, 0, 0}, {-900, 0, 3600}, "ALU 50.8x101.6x1.8");
+    Feature w;
+    w.type = FT::Wall;
+    w.pts = {{-600, 1500}, {5400, 1500}};
+    w.th = 200;
+    w.h = 2800;
+    w.body = mk("ผนัง 1", "plaster", "ผนัง");
+    add(w);
+    for (int i = 0; i < 2; ++i) {
+      Feature op;
+      op.type = FT::Opening;
+      op.src = w.body;
+      op.pl.o = gp_Pnt(i ? 3800 : 1000, 1400, i ? 0 : 800);
+      op.pl.n = gp_Dir(0, -1, 0);
+      op.pl.x = gp_Dir(1, 0, 0);
+      op.P["kind"] = i ? 0 : 3;
+      op.P["w"] = i ? 1600 : 2000;
+      op.P["h"] = i ? 2400 : 1600;
+      op.P["wt"] = 200;
+      Alu::Grid g;
+      if (i) {
+        g.rows = {2100};
+        g.cols = {{900}, {}};
+        g.cells = {{"D", "F"}, {"F"}};
+      } else {
+        g.rows = {1150};
+        g.cols = {{1000}, {700, 1300}};
+        g.cells = {{"S", "S"}, {"F", "A", "F"}};
+      }
+      Alu::setGrid(op, g);
+      op.body = mk(QString("วงกบ %1").arg(i + 1), "alu_black", "ประตูหน้าต่าง");
+      op.body2 = mk(QString("กระจก %1").arg(i + 1), "glass_tint", "กระจก");
+      op.body3 = mk(QString("บานและอุปกรณ์ %1").arg(i + 1), "alu_black", "ประตูหน้าต่าง");
+      add(op);
+    }
+    Feature cw;
+    cw.type = FT::Curtain;
+    cw.pts = {{6400, 1500}, {10600, 1500}};
+    cw.h = 7000;
+    cw.P["sp"] = 1400;
+    cw.P["fh"] = 3500;
+    cw.body = mk("โครงผนังกระจก 1", "alu_silver", "อลูมิเนียม");
+    cw.body2 = mk("กระจก ผนังกระจก", "glass_blue", "กระจก");
+    cw.body3 = mk("เหล็กฉากยึด 1", "steel_galv", "ขายึดเหล็ก");
+    add(cw);
+    for (int k = 0; k < 4; ++k) {
+      Feature pn;
+      pn.type = FT::Panel;
+      pn.pl.o = gp_Pnt(k < 2 ? -1300 - k * 1250 : -3800 - (k - 2) * 650, 1700, 300);
+      pn.pl.n = gp_Dir(0, -1, 0);
+      pn.pl.x = gp_Dir(1, 0, 0);
+      pn.S["kind"] = "acp";
+      pn.P["w"] = k < 2 ? 1150 : 560;
+      pn.P["h"] = k < 2 ? 2350 : 1150;
+      pn.P["t"] = 4;
+      for (int e = 0; e < 4; ++e) pn.S[QString("e%1").arg(e)] = "25";
+      pn.body = mk(QString("แผ่นคอมโพสิต %1").arg(k + 1), "acp_grey", "แผ่นคอมโพสิต");
+      add(pn);
     }
     filePath.clear();
   }

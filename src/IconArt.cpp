@@ -613,6 +613,44 @@ const QHash<QString, Maker>& makers() {
                      "<path d='M7 7h10M7 11h10M7 15h10M7 19h6' stroke='#4f8fdc' stroke-width='1.3'/>"
                      "<path d='M6 7h.01M6 11h.01M6 15h.01' stroke='#2d3440' stroke-width='1.6' stroke-linecap='round'/>");
        }},
+      {"corner", [] {
+         // a frame corner mitred at 45° with a cleat inside
+         Art a;
+         a.box(0, 4, 0, 2.6, 6.6, 10, kAlu);
+         a.box(2.6, 4, 7.4, 10, 6.6, 10, kAlu);
+         a.box(2.6, 6.6, 5.2, 3.2, 6.9, 7.4, QColor(0xf3a63b));
+         a.box(3.2, 6.6, 6.8, 5.4, 6.9, 7.4, QColor(0xf3a63b));
+         a.over = QString("<path d='M%1L%2' stroke='#e5484d' stroke-width='1.1'/>").arg(pt(Art::P(0, 6.6, 10)), pt(Art::P(2.6, 6.6, 7.4)));
+         return a.svg();
+       }},
+      {"divide", [] {
+         // a window frame with a mullion and a transom, bays of glass
+         Art a;
+         a.box(0.9, 4.95, 0.9, 9.1, 5.15, 9.1, kGlass, 0.85);
+         a.box(0, 4.6, 0, 1, 5.6, 10, kAlu);
+         a.box(9, 4.6, 0, 10, 5.6, 10, kAlu);
+         a.box(1, 4.6, 0, 9, 5.6, 1, kAlu);
+         a.box(1, 4.6, 9, 9, 5.6, 10, kAlu);
+         a.box(1, 4.6, 5.6, 9, 5.6, 6.4, kAlu);
+         a.box(4.6, 4.6, 1, 5.4, 5.6, 5.6, kAlu);
+         a.over = QString("<path d='M%1L%2' stroke='#2f6fe4' stroke-width='1' stroke-dasharray='1.2 .8'/>").arg(pt(Art::P(5, 5.6, 6.4)), pt(Art::P(5, 5.6, 9)));
+         return a.svg();
+       }},
+      {"proflib", [] {
+         return wrap("<rect x='2.5' y='2.5' width='19' height='19' rx='2' fill='#fff' stroke='#56616d' stroke-width='.9'/>"
+                     "<path d='M12 2.5v19M2.5 12h19' stroke='#c9d0d8' stroke-width='.7'/>"
+                     "<path d='M4.6 4.6h5.2v5.2H4.6Z M5.8 5.8v2.8h2.8V5.8Z' fill='#8e9aa8' fill-rule='evenodd' stroke='#47515c' stroke-width='.4'/>"
+                     "<path d='M14.6 4.4h5v1.2h-1.8v3.6h1.8v1.2h-5V9.2h1.8V5.6h-1.8Z' fill='#8e9aa8' stroke='#47515c' stroke-width='.4'/>"
+                     "<path d='M4.6 14.4h5.2v1.1H5.7v4.1H4.6Z' fill='#8e9aa8' stroke='#47515c' stroke-width='.4'/>"
+                     "<circle cx='17.1' cy='17' r='2.6' fill='#8e9aa8' stroke='#47515c' stroke-width='.4'/><circle cx='17.1' cy='17' r='1.6' fill='#fff'/>");
+       }},
+      {"wind", [] {
+         // a mullion bending under wind
+         return wrap("<path d='M15.5 2.5C18.3 8 18.3 16 15.5 21.5' fill='none' stroke='#8e9aa8' stroke-width='3.2' stroke-linecap='round'/>"
+                     "<path d='M15.5 2.5C18.3 8 18.3 16 15.5 21.5' fill='none' stroke='#47515c' stroke-width='.6' stroke-dasharray='1.4 1'/>"
+                     "<path d='M2.5 7.5h8M2.5 12h10M2.5 16.5h8' stroke='#4f8fdc' stroke-width='1.5' stroke-linecap='round'/>"
+                     "<path d='M9 5.6l2.2 1.9L9 9.4M11 10.1l2.2 1.9-2.2 1.9M9 14.6l2.2 1.9L9 18.4' fill='none' stroke='#4f8fdc' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/>");
+       }},
       {"doorset", [] {
          Art a;
          a.box(0, 4.2, 0, 4.6, 5.8, 10, kAlu);
