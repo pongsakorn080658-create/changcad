@@ -438,7 +438,7 @@ QVector<Board> boardsFor(const Cfg& c, int motorCh, int servos) {
   if (c.ctl == 1) {
     if (servos > 2) b << Board{"rx", "รีซีฟเวอร์ 2.4GHz 6 ช่อง", "pcb_black", 47, 26, 15};
     else b << Board{"rx", "รีซีฟเวอร์ 2.4GHz", "pcb_black", 37, 22, 9};
-    b << Board{"esc", motorCh > 1 ? "ESC แปรงถ่าน 2 ช่อง (ซ้าย-ขวา)" : "ESC แปรงถ่าน", "pcb_blue", motorCh > 1 ? 35 : 30, motorCh > 1 ? 25 : 20, 9};
+    b << Board{"esc", motorCh > 1 ? "ESC แปรงถ่าน 2 ช่อง (ซ้าย-ขวา)" : "ESC แปรงถ่าน", "pcb_blue", motorCh > 1 ? 35.0 : 30.0, motorCh > 1 ? 25.0 : 20.0, 9};
   } else if (c.ctl == 2) {
     b << Board{"mcu", "ESP32-C3 SuperMini", "pcb_black", 22.5, 18, 4.5};
     b << Board{"drv", "บอร์ดขับมอเตอร์ MX1508", "pcb_red", 24.7, 21.5, 5};
