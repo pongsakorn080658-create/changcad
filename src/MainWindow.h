@@ -116,6 +116,8 @@ private:
   void deleteBody(int id);
   void deleteBodies(QVector<int> ids, const QString& what = QString());
   void deleteSelection();
+  void groupSelection();
+  void ungroupSelection();
   // several parts picked: box, Ctrl / Shift click, a whole layer or every part of one kind
   void setSelection(const QVector<int>& ids);
   void onPickMany(QVector<int> ids, int mode);

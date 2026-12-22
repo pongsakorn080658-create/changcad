@@ -282,7 +282,7 @@ void MainWindow::onCommitMany(QVector<Feature> fs, QString what) {
     assignParts(f);
     if (f.type == FT::Copy && f.S.contains("grp")) {
       int& sid = setOf[f.S["grp"]];
-      if (!sid) sid = f.body;
+      if (!sid) sid = model.newSetId();
       if (Body* b = model.body(f.body)) b->set = sid;
       f.S.remove("grp");
     }
@@ -351,6 +351,17 @@ void MainWindow::deleteBodies(QVector<int> ids, const QString& what) {
 }
 
 void MainWindow::deleteSelection() {
+  // the glass of one cell picked on a curtain wall: only that pane goes
+  if (view->cwSelF && view->cwSelPane && view->cwBrkK < 0 && selMany.size() <= 1) {
+    if (const Feature* cw = model.feat(view->cwSelF); cw && selBody && selBody == cw->body2) {
+      Feature g = *cw;
+      Build::curtainSetPane(g, view->cwSelSide, view->cwSelBay, view->cwSelOrg, false);
+      view->cwSelF = 0;
+      view->cwSelPane = false;
+      emit view->editFeature(g, "ลบกระจกบานนี้ (ลบทั้งผนัง: แผงค่า > กระจก > ไม่ใส่)");
+      return;
+    }
+  }
   if (selMany.size() > 1) {
     deleteBodies(selMany);
     return;
@@ -362,6 +373,54 @@ void MainWindow::deleteSelection() {
   else if (f) deleteFeature(selFeature);
   else if (selBody) deleteBody(selBody);
   else toast("คลิกเลือกชิ้นงานก่อน แล้วกด Delete");
+}
+
+// ---------------------------------------------------------------- groups: parts that move together
+void MainWindow::groupSelection() {
+  QVector<int> ids;
+  for (int id : selMany.isEmpty() && selBody ? QVector<int>{selBody} : selMany)
+    for (int k : model.partSet(id))
+      if (!ids.contains(k)) ids.push_back(k);
+  if (ids.size() < 2) {
+    toast("เลือกชิ้นงานอย่างน้อย 2 ชิ้น (Ctrl+คลิก หรือลากกรอบ) แล้วกด Ctrl+G", true);
+    return;
+  }
+  pushUndo();
+  const int sid = model.newSetId();
+  for (int id : ids)
+    if (Body* b = model.body(id)) b->set = sid;
+  setTitle();
+  if (undoBtn) undoBtn->setEnabled(true);
+  fillProps();
+  toast(QString("รวมเป็นกลุ่มแล้ว %1 ชิ้น · ย้าย / หมุน / คัดลอก ไปด้วยกัน · แยกกลุ่ม: Ctrl+Shift+G").arg(ids.size()));
+}
+
+void MainWindow::ungroupSelection() {
+  QVector<int> ids = selMany.isEmpty() && selBody ? QVector<int>{selBody} : selMany;
+  QSet<int> sets;
+  QVector<int> makers;
+  for (int id : ids) {
+    const QString g = model.groupKey(id);
+    if (g.startsWith('s')) sets.insert(g.mid(1).toInt());
+    else if (g.startsWith('f')) makers.push_back(g.mid(1).toInt());
+  }
+  if (sets.isEmpty() && makers.isEmpty()) {
+    toast("ชิ้นที่เลือกไม่ได้อยู่ในกลุ่ม · ย้ายทีละชิ้นได้อยู่แล้ว");
+    return;
+  }
+  pushUndo();
+  int n = 0;
+  for (Body& b : model.bodies)
+    if (b.set && sets.contains(b.set)) b.set = 0, ++n;
+  for (int fid : makers)
+    if (Feature* f = model.feat(fid)) {
+      f->P["loose"] = 1;
+      n += 1 + (f->body2 ? 1 : 0) + (f->body3 ? 1 : 0);
+    }
+  setTitle();
+  if (undoBtn) undoBtn->setEnabled(true);
+  fillProps();
+  toast(QString("แยกกลุ่มแล้ว (%1 ชิ้น) · ย้ายทีละชิ้นได้ · รวมใหม่: เลือกแล้วกด Ctrl+G").arg(n));
 }
 
 // ---------------------------------------------------------------- picking several parts
@@ -476,9 +535,15 @@ void MainWindow::viewMenu(int body, const QPoint& global) {
                 [this, sel] { deleteBodies(sel); });
     if (body) {
       const QVector<int> set = model.partSet(body);
-      if (set.size() > 1)
-        m.addAction(QString("ลบทั้งชุด (%1 ชิ้น: โครง กระจก ขายึด)").arg(set.size()), this, [this, set] { deleteBodies(set); });
+      if (set.size() > 1) {
+        m.addAction(QString("เลือกทั้งกลุ่ม (%1 ชิ้น)").arg(set.size()), this, [this, set] { setSelection(set); });
+        m.addAction(QString("ลบทั้งกลุ่ม (%1 ชิ้น)").arg(set.size()), this, [this, set] { deleteBodies(set); });
+      }
     }
+    if (sel.size() > 1) m.addAction(QString("รวมเป็นกลุ่ม (%1 ชิ้น)\tCtrl+G").arg(sel.size()), this, [this] { groupSelection(); });
+    bool inGroup = false;
+    for (int id : sel) inGroup = inGroup || !model.groupKey(id).isEmpty();
+    if (inGroup) m.addAction("แยกกลุ่ม (ย้ายทีละชิ้น)\tCtrl+Shift+G", this, [this] { ungroupSelection(); });
     m.addSeparator();
     addGroupMenus(m, sel);
     m.addSeparator();
@@ -1713,9 +1778,10 @@ void MainWindow::fillToolSettings() {
           for (const Build::CwLayout::BrkSet& o : c.brkSets)
             if (o.side == sd && o.k == k && o.lv == lv) cur = o;
           const bool post = c.corner == 2 && k == 0 && c.sides[sd].c0;
-          QLabel* hd = new QLabel(QString("<b>เหล็กยึดที่เลือก</b> ด้าน %1 %2 ระดับที่ %3 · ล่างเหล็กที่ +%4%5")
+          QLabel* hd = new QLabel(QString(b.lying ? "<b>เหล็กยึดที่เลือก</b> ด้าน %1 %2 ระดับที่ %3 · ท่านอน วางบนพื้นที่ %4%5"
+                                                  : "<b>เหล็กยึดที่เลือก</b> ด้าน %1 %2 ระดับที่ %3 · ล่างเหล็กที่ %4%5")
                                       .arg(sd + 1).arg(post ? QString("เสามุม") : QString("เสาเส้นที่ %1").arg(k + 1)).arg(lv + 1)
-                                      .arg(num(std::round(b.z0))).arg(b.moved ? QString(" (หลบทรานซัม)") : QString()));
+                                      .arg(Build::levelText((b.lying ? b.zf : b.z0) + Build::curtainBase(*bwf))).arg(b.moved ? QString(" (หลบทรานซัม)") : QString()));
           hd->setWordWrap(true);
           form->addRow(hd);
           QCheckBox* lc = new QCheckBox(post ? "เพลทฝั่งด้านก่อนมุม" : "ฉากฝั่งซ้าย (ก่อนเสา)");
@@ -1731,6 +1797,12 @@ void MainWindow::fillToolSettings() {
           dz->setValue(cur.dz);
           dz->setToolTip("เลื่อนเหล็กยึดขึ้น (+) / ลง (−) จากที่โปรแกรมวางให้");
           form->addRow("เลื่อนขึ้น / ลง", dz);
+          QComboBox* pz = new QComboBox;
+          pz->addItems({QString("ตามผนัง (%1)").arg(c.bpose ? "นอน" : "ตั้ง"), "ตั้ง · แนบหน้าคาน", "นอน · วางบนพื้น"});
+          pz->setCurrentIndex(cur.pose + 1);
+          pz->setEnabled(!post);
+          pz->setToolTip(post ? "เสามุมใช้เพลทพับแนบหน้าคาน" : "หมุนเหล็กฉากตัวนี้เป็นท่าตั้ง (แนบหน้าคาน) หรือท่านอน (วางบนพื้น ขาตั้งหนีบข้างเสา)");
+          form->addRow("ท่าเหล็กฉาก", pz);
           QComboBox* sc = new QComboBox;
           sc->addItems({"เฉพาะระดับนี้", "ทุกระดับของเสาเส้นนี้"});
           form->addRow("ใช้กับ", sc);
@@ -1743,7 +1815,7 @@ void MainWindow::fillToolSettings() {
           bl->addWidget(ap);
           bl->addWidget(rs);
           form->addRow(bw);
-          auto apply = [this, fid, sd, k, lv, lc, rc, dz, sc](bool reset) {
+          auto apply = [this, fid, sd, k, lv, lc, rc, dz, sc, pz](bool reset) {
             Feature* g0 = model.feat(fid);
             if (!g0) return;
             Feature g = *g0;
@@ -1759,7 +1831,7 @@ void MainWindow::fillToolSettings() {
                 Build::curtainSetBracket(g, one);
               }
             }
-            if (!reset) b.left = lc->isChecked() ? 1 : 0, b.right = rc->isChecked() ? 1 : 0, b.dz = dz->value();
+            if (!reset) b.left = lc->isChecked() ? 1 : 0, b.right = rc->isChecked() ? 1 : 0, b.dz = dz->value(), b.pose = pz->currentIndex() - 1;
             Build::curtainSetBracket(g, b);
             emit view->editFeature(g, reset ? QString("คืนเหล็กยึดเป็นค่าเดิม") : QString("แก้เหล็กยึด%1").arg(all ? " ทุกระดับของเสานี้" : ""));
           };
@@ -1801,7 +1873,9 @@ void MainWindow::fillToolSettings() {
       if (dm == 2 && view->cwSelF && model.feat(view->cwSelF)) ventEditor(view->cwSelF, view->cwSelSide, view->cwSelBay, view->cwSelOrg, form);
       if (dm < 2) tcheck("แบ่งช่องเท่ากันทั้งแถว (ประตูหน้าต่าง)", "div.equal");
       if (dm == 1) {
-        tchoice("ทรานซัมผนังกระจก", "div.bay", {"ยาวทั้งแนว", "เฉพาะช่องที่คลิก"}, {0, 1});
+        tchoice("ทรานซัมผนังกระจก", "div.bay", {"ยาวทั้งแนว", "เฉพาะช่องที่คลิก (ทีละตัว)"}, {0, 1});
+        tchoice("ระดับที่ใส่", "div.zm", {"ตามจุดที่คลิก", "ตามระดับที่พิมพ์"}, {0, 1}, true);
+        if (view->tp.value("div.zm") > 0.5) tnum("ระดับ (อ้างอิง ±0.00)", "div.z", -1e5, 1e6, 0, " มม.");
         tnum("เอียง (ผนังกระจก)", "div.ang", -60, 60, 1, "°");
       }
       if (dm < 2 || dm == 4) tnum("ปัดระยะทุก", "div.snap", 0, 500, 0, mm);
@@ -2091,9 +2165,10 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   const bool end = !all.isEmpty() && (std::abs(all.first().org - cut.org) < 1 || std::abs(all.last().org - cut.org) < 1);
   const double org = cut.org;
   const QString wallT = cwf->s("t", "TR 65x100x2.2");
-  QLabel* what = new QLabel(QString("<b>ทรานซัมที่เลือก</b> ด้านที่ %1 ช่องที่ %2 · ตอนนี้ +%3%4%5")
-                                .arg(sd + 1).arg(bay + 1).arg(num(std::round((cut.zL + cut.zR) / 2)))
-                                .arg(cut.changed ? QString(" (เดิม +%1)").arg(num(std::round(org))) : QString())
+  const double base = Build::curtainBase(*cwf);
+  QLabel* what = new QLabel(QString("<b>ทรานซัมที่เลือก</b> ด้านที่ %1 ช่องที่ %2 · ตอนนี้ %3%4%5")
+                                .arg(sd + 1).arg(bay + 1).arg(Build::levelText((cut.zL + cut.zR) / 2 + base))
+                                .arg(cut.changed ? QString(" (เดิม %1)").arg(Build::levelText(org + base)) : QString())
                                 .arg(end ? QString(" · คานล่าง / คานบน") : QString()));
   what->setWordWrap(true);
   form->addRow(what);
@@ -2118,8 +2193,8 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   zb->setRange(-1e5, 1e6);
   zb->setDecimals(0);
   zb->setSuffix(mm);
-  zb->setValue(std::round((cut.zL + cut.zR) / 2));
-  zb->setToolTip("ระดับกึ่งกลางทรานซัม นับจากล่างผนัง");
+  zb->setValue(std::round((cut.zL + cut.zR) / 2 + base));
+  zb->setToolTip("ระดับกึ่งกลางทรานซัม อ้างอิง ±0.00");
   form->addRow("ระดับ (กึ่งกลาง)", zb);
   QComboBox* sc = new QComboBox;
   sc->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -2139,7 +2214,7 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   bl->addWidget(rs);
   form->addRow(bw);
   form->addRow(del);
-  auto apply = [this, fid, sd, bay, org, pc, zb, sc](int act) {
+  auto apply = [this, fid, sd, bay, org, pc, zb, sc, base](int act) {
     Feature* g0 = model.feat(fid);
     if (!g0) return;
     Feature g = *g0;
@@ -2153,7 +2228,7 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
       Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, org, "-");
       if (view->cwSelF == fid) view->cwSelF = 0;
     } else {
-      Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, zb->value(), prof);
+      Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, zb->value() - base, prof);
     }
     emit view->editFeature(g, act == 1   ? QString("คืนทรานซัมเป็นค่าเดิม")
                               : act == 2 ? QString("ลบทรานซัม%1").arg(row ? " ทั้งแนวระดับนี้" : "ช่องนี้")
@@ -2662,8 +2737,29 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         emit view->editFeature(g, what);
       };
 
-      // ---- the transom clicked with Select (or picked by the divide tool)
-      if (view->cwSelF == f.id && view->cwBrkK < 0 && view->cwSelVent) {
+      // ---- the pane / transom clicked with Select (or picked by the divide tool)
+      if (view->cwSelF == f.id && view->cwBrkK < 0 && view->cwSelPane) {
+        head("กระจกที่คลิก", "cw.pickg");
+        const int sd = view->cwSelSide, bay = view->cwSelBay;
+        const double org = view->cwSelOrg;
+        info(QString("ด้าน %1 ช่องที่ %2 · ล่างบานที่ %3 · Delete = ลบกระจกบานนี้").arg(sd + 1).arg(bay + 1).arg(Build::levelText(org + Build::curtainBase(f))));
+        toolRow({{"ลบบานนี้", [this, setDirect, sd, bay, org] {
+                    view->cwSelF = 0;
+                    setDirect([sd, bay, org](Feature& g) { Build::curtainSetPane(g, sd, bay, org, false); }, "ลบกระจกบานนี้");
+                  }},
+                 {"ลบทั้งแนวตั้ง", [this, setDirect, sd, bay, id] {
+                    const Feature* g0 = model.feat(id);
+                    if (!g0) return;
+                    const Build::CwLayout c = Build::curtainLayout(*g0, model);
+                    view->cwSelF = 0;
+                    setDirect(
+                        [c, sd, bay](Feature& g) {
+                          for (const Build::CwLayout::Pane& p : c.panes())
+                            if (p.side == sd && p.bay == bay) Build::curtainSetPane(g, sd, bay, p.org, false);
+                        },
+                        "ลบกระจกทั้งช่องแนวตั้ง");
+                  }}});
+      } else if (view->cwSelF == f.id && view->cwBrkK < 0 && view->cwSelVent) {
         head("บาน / ประตูที่คลิก", "cw.pickv");
         if (!ventEditor(f.id, view->cwSelSide, view->cwSelBay, view->cwSelOrg, form)) info("คลิกที่บานหรือประตูของผนังนี้เพื่อแก้");
       } else if (view->cwSelF == f.id && view->cwBrkK < 0) {
@@ -2847,25 +2943,28 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           for (double z : v) p << QString::number(z, 'f', 0);
           g.S["tr"] = p.isEmpty() ? QString("0") : p.join(", ");
         };
+        // shown and typed as levels from ±0.00 of the job; kept as heights up the wall
+        const double base = Build::curtainBase(f);
+        if (std::abs(base) > 0.5) info(QString("ระดับทรานซัมอ้างอิง ±0.00 · ล่างผนังอยู่ที่ %1").arg(Build::levelText(base)));
         for (int j = 0; j < levels.size(); ++j) {
           QWidget* w = new QWidget;
           QHBoxLayout* h = new QHBoxLayout(w);
           h->setContentsMargins(0, 0, 0, 0);
           QDoubleSpinBox* zb = new QDoubleSpinBox;
-          zb->setRange(1, 1e5);
+          zb->setRange(base + 1, base + 1e5);
           zb->setDecimals(0);
           zb->setSuffix(mm);
-          zb->setValue(levels[j]);
+          zb->setValue(levels[j] + base);
           zb->setKeyboardTracking(false);
-          zb->setToolTip("ระดับกึ่งกลางทรานซัม นับจากพื้นของแต่ละชั้น (ทุกช่อง ทุกชั้น)");
+          zb->setToolTip("ระดับกึ่งกลางทรานซัม อ้างอิง ±0.00 (ทุกช่องตลอดแนว)");
           QToolButton* x = new QToolButton;
           x->setText("✕");
           x->setToolTip("ลบทรานซัมระดับนี้ (ทุกช่อง)");
           h->addWidget(zb, 1);
           h->addWidget(x);
-          connect(zb, &QDoubleSpinBox::valueChanged, this, [setDirect, setLevels, levels, j](double v) {
+          connect(zb, &QDoubleSpinBox::valueChanged, this, [setDirect, setLevels, levels, j, base](double v) {
             QVector<double> nv = levels;
-            nv[j] = v;
+            nv[j] = v - base;
             setDirect([setLevels, nv](Feature& g) { setLevels(g, nv); }, "เลื่อนทรานซัมทั้งแนว");
           });
           connect(x, &QToolButton::clicked, this, [setDirect, setLevels, levels, j] {
@@ -2897,22 +2996,32 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         QWidget* w = new QWidget;
         QHBoxLayout* h = new QHBoxLayout(w);
         h->setContentsMargins(0, 0, 0, 0);
+        const double base = Build::curtainBase(f);
         QDoubleSpinBox* z = new QDoubleSpinBox;
-        z->setRange(0, 1e6);
+        z->setRange(base, base + 1e6);
         z->setDecimals(0);
-        z->setValue(2400);
+        z->setValue(base + 2400);
         z->setSuffix(mm);
-        z->setToolTip("ความสูงที่ต้นแนว");
+        z->setToolTip("ระดับที่ต้นแนว อ้างอิง ±0.00");
         QDoubleSpinBox* a = new QDoubleSpinBox;
         a->setRange(-80, 80);
         a->setDecimals(1);
         a->setValue(3);
         a->setSuffix("°");
         a->setToolTip("องศาเอียง (+ ขึ้นไปทางปลายแนว)");
-        QPushButton* add = new QPushButton("เพิ่ม");
+        QPushButton* add = new QPushButton("ทั้งแนว");
         add->setToolTip("เพิ่มทรานซัมเอียงยาวตลอดแนว ระบบคำนวณระยะแต่ละช่องและตัดกระจกให้");
-        connect(add, &QPushButton::clicked, this, [this, id, z, a, later] {
-          const double z0 = z->value(), ang = a->value();
+        QPushButton* one = new QPushButton("คลิกทีละช่อง");
+        one->setToolTip("คลิกที่ช่องบนผนัง: ใส่ทรานซัมเอียงองศานี้เฉพาะช่องที่คลิก ผ่านจุดที่คลิก");
+        connect(one, &QPushButton::clicked, this, [this, a] {
+          view->tp["div.mode"] = 1;
+          view->tp["div.bay"] = 1;
+          view->tp["div.zm"] = 0;
+          view->tp["div.ang"] = a->value();
+          QTimer::singleShot(0, this, [this] { setTool(Tool::Divide); });
+        });
+        connect(add, &QPushButton::clicked, this, [this, id, z, a, later, base] {
+          const double z0 = z->value() - base, ang = a->value();
           later([this, id, z0, ang] {
             Feature* g = model.feat(id);
             if (!g) return;
@@ -2924,9 +3033,18 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         h->addWidget(z, 1);
         h->addWidget(a, 1);
         h->addWidget(add);
+        h->addWidget(one);
         form->addRow("ทรานซัมเอียงตามองศา", w);
       }
-      toolRow({{"คลิกเพิ่ม", divide(1)}, {"วาด 2 จุด", divide(4)}});
+      auto addBy = [this](bool bay) {
+        return [this, bay] {
+          view->tp["div.mode"] = 1;
+          view->tp["div.bay"] = bay ? 1 : 0;
+          view->tp["div.ang"] = 0;
+          setTool(Tool::Divide);
+        };
+      };
+      toolRow({{"คลิกเพิ่มทีละช่อง", addBy(true)}, {"คลิกเพิ่มทั้งแนว", addBy(false)}, {"วาด 2 จุด", divide(4)}});
       toolRow({{"คลิกลบ", divide(3)}, {"คลิกเลือกแก้", divide(5)}});
       if (!f.s("to").isEmpty()) {
         const int n = f.s("to").split(';', Qt::SkipEmptyParts).size();
@@ -2943,7 +3061,11 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       pnum("กระจกเข้า-ออก (หลังกระจกถึงหน้าเสา)", "gy", 15, -500, 500, 1, mm);
       pnum(unit ? "กระจกห่างร่องยูนิต" : "กระจกห่างจากกรอบ (รอบตัว)", "gc", 6, 0, 100, 1, mm);
       if (!unit && L.noseM <= 0) pnum("จมูกกรอบรับกระจก (กว้าง)", "gb", 12, 0, 200, 1, mm);
-      info(QString("กระจก %1 แผ่น").arg(L.panes().size()));
+      info(QString("กระจก %1 แผ่น").arg(L.panes().size()) +
+           (L.noGlass.isEmpty() ? QString() : QString(" · เอาออก %1 แผ่น").arg(L.noGlass.size())) +
+           " · ลบทีละบาน: คลิกที่กระจกแล้วกด Delete");
+      if (!L.noGlass.isEmpty())
+        toolRow({{"ใส่กระจกที่ลบกลับคืนทั้งหมด", [setDirect] { setDirect([](Feature& g) { g.S.remove("ng"); }, "ใส่กระจกคืนทั้งหมด"); }}});
 
       // ---- brackets / hooks
       head(unit ? "ขายึด / ขอเกี่ยว" : "เหล็กยึด", "cw.brk");
@@ -2958,10 +3080,13 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         pnum("ระดับ bracket เหนือพื้นแต่ละชั้น", "bk", 0, -1000, 1000, 0, mm);
       } else if (f.p("br", 1) > 0.5) {
         // two angles on the beam face clamping the mullion (sizes and distances as on the detail)
-        pnum("เหล็กฉาก: ขาแนบหน้าคาน", "ba", 100, 30, 500, 0, mm);
-        pnum("เหล็กฉาก: ขาหนีบเสา", "bb", 120, 30, 1000, 0, mm);
+        const bool lie = f.p("bpose", 0) > 0.5;
+        choice("ท่าเหล็กฉาก (ทั้งผนัง)", {"ตั้ง · แนบหน้าคาน", "นอน · วางบนพื้น หนีบข้างเสา"}, lie ? 1 : 0, [](Feature& g, int v) { g.P["bpose"] = v; });
+        pnum(lie ? "เหล็กฉาก: ขาวางบนพื้น (กว้าง)" : "เหล็กฉาก: ขาแนบหน้าคาน", "ba", 100, 30, 500, 0, mm);
+        pnum(lie ? "เหล็กฉาก: ขาตั้งหนีบเสา (สูง)" : "เหล็กฉาก: ขาหนีบเสา", "bb", 120, 30, 1000, 0, mm);
         pnum("เหล็กฉาก: หนา", "bt", 8, 2, 40, 1, mm);
-        pnum("เหล็กฉาก: ยาว (สูง)", "bh", 150, 40, 1000, 0, mm);
+        if (lie) pnum("เหล็กฉากท่านอน: ยาวเข้าไปบนพื้น (จากขอบพื้น)", "bly", 120, 40, 2000, 0, mm);
+        pnum(lie ? "เหล็กฉากท่าตั้ง (ที่ตั้งทีละตัว): ยาว (สูง)" : "เหล็กฉาก: ยาว (สูง)", "bh", 150, 40, 1000, 0, mm);
         pnum("ระดับบนเหล็กฉาก จากระดับพื้นแต่ละชั้น", "bz", -25, -2000, 2000, 0, mm);
         pnum("ระยะรอง (EPDM) เสาถึงเหล็กฉาก", "bp", 2, 0, 50, 1, mm);
         pnum("น็อตทะลุเสา M", "bd", 12, 4, 48, 0, "");
@@ -3020,7 +3145,7 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           const double z = g.v->z;
           connect(b, &QPushButton::clicked, this, [this, id, sd, bay, z] {
             QTimer::singleShot(0, this, [this, id, sd, bay, z] {
-              view->cwSelF = id, view->cwSelSide = sd, view->cwSelBay = bay, view->cwSelOrg = z, view->cwSelVent = true, view->cwBrkK = -1;
+              view->cwSelF = id, view->cwSelSide = sd, view->cwSelBay = bay, view->cwSelOrg = z, view->cwSelVent = true, view->cwSelPane = false, view->cwBrkK = -1;
               view->showCwSel();
               fillProps();
             });

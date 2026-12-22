@@ -443,7 +443,7 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
             setStatus(what);
             return true;
           }
-          if (!fam.isEmpty()) cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = org, cwSelVent = true;
+          if (!fam.isEmpty()) cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = org, cwSelVent = true, cwSelPane = false;
           emit editFeature(g, what);
           return true;
         }
@@ -479,9 +479,9 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
             setStatus("ชี้ที่ทรานซัม (หรือคานบน / คานล่าง) ของช่องที่จะแก้ แล้วคลิก");
             return true;
           }
-          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelVent = false;
+          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelVent = false, cwSelPane = false;
           showCwSel();
-          setStatus(QString("เลือกทรานซัมช่องนี้ที่ +%1 แล้ว · เปลี่ยนโปรไฟล์ / ระดับในแผงค่าทางขวา").arg(n0(std::round((cut.zL + cut.zR) / 2))));
+          setStatus(QString("เลือกทรานซัมช่องนี้ที่ %1 แล้ว · เปลี่ยนโปรไฟล์ / ระดับในแผงค่าทางขวา").arg(Build::levelText((cut.zL + cut.zR) / 2 + Build::curtainBase(*f))));
           emit transomPicked();
           return true;
         }
@@ -538,11 +538,11 @@ bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, dou
     return false;
   }
   if (mode == 4) {
-    const double sn = tp.value("div.snap");
-    if (sn > 0.5) z = std::round(z / sn) * sn;
+    const double sn = tp.value("div.snap"), base = Build::curtainBase(f);
+    if (sn > 0.5) z = std::round((z + base) / sn) * sn - base;  // a round level from ±0.00
     if (cwFid != f.id) {
       cwFid = f.id, cwS = s, cwZ = z;
-      setStatus(QString("จุดแรกที่ +%1 · คลิกจุดที่สองของทรานซัม (เส้นตรงหรือเอียง) · Esc ยกเลิก").arg(n0(std::round(z))));
+      setStatus(QString("จุดแรกที่ %1 · คลิกจุดที่สองของทรานซัม (เส้นตรงหรือเอียง) · Esc ยกเลิก").arg(Build::levelText(z + base)));
       return true;
     }
     cwFid = 0;
@@ -555,7 +555,10 @@ bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, dou
     what = std::abs(ang) > 0.05 ? QString("เพิ่มทรานซัมเอียง %1°").arg(QString::number(std::abs(ang), 'f', 1)) : QString("เพิ่มทรานซัม");
     return true;
   }
-  return Build::curtainEdit(g, *model, mode, s, z, tp.value("div.ang"), tp.value("div.bay") > 0.5, tp.value("div.snap"), line, &what);
+  // a level typed in the tool's settings (from ±0.00) instead of where the click is
+  const bool typed = mode == 1 && tp.value("div.zm") > 0.5;
+  if (typed) z = tp.value("div.z") - Build::curtainBase(f);
+  return Build::curtainEdit(g, *model, mode, s, z, tp.value("div.ang"), tp.value("div.bay") > 0.5, typed ? 0 : tp.value("div.snap"), line, &what);
 }
 
 // the picked transom shown on its wall
@@ -577,6 +580,12 @@ void Viewer::showCwSel() {
     return;
   }
   const Build::CwSide& S = c.sides[cwSelSide];
+  if (cwSelPane) {
+    TopoDS_Shape p = Build::curtainPaneShape(*f, *model, cwSelSide, cwSelBay, cwSelOrg);
+    if (!p.IsNull()) showPreview(p, true, rgb(ORANGE));
+    else clearPreview();
+    return;
+  }
   if (cwSelVent) {
     // the window / door: its frame's top and bottom lines
     for (const Build::CwLayout::VentGeo& g : c.ventGeos())
@@ -618,8 +627,9 @@ void Viewer::divideHover(const QPoint& pos) {
       int sd = -1, bay = -1;
       Build::CwCut bot, top;
       if (Build::curtainCellAt(*model->feat(cf), *model, cs, cz, sd, bay, bot, top))
-        setStatus(QString("ช่อง %1 ด้าน %2 · +%3 ถึง +%4 · คลิกเพื่อใส่ %5").arg(bay + 1).arg(sd + 1)
-                      .arg(n0(std::round((bot.zL + bot.zR) / 2)), n0(std::round((top.zL + top.zR) / 2)), cwFamilyName()));
+        setStatus(QString("ช่อง %1 ด้าน %2 · %3 ถึง %4 · คลิกเพื่อใส่ %5").arg(bay + 1).arg(sd + 1)
+                      .arg(Build::levelText((bot.zL + bot.zR) / 2 + Build::curtainBase(*model->feat(cf))),
+                           Build::levelText((top.zL + top.zR) / 2 + Build::curtainBase(*model->feat(cf))), cwFamilyName()));
       return;
     }
   }
@@ -651,7 +661,7 @@ void Viewer::divideHover(const QPoint& pos) {
       const Build::CwSide& S = c.sides[sd];
       TopoDS_Shape st = Build::curtainStrip(*f, *model, S.s + S.pos[bay], cut.zL, S.s + S.pos[bay + 1], cut.zR);
       if (!st.IsNull()) showPreview(st, true, rgb(BLUE2));
-      setStatus(QString("ทรานซัม +%1 · %2 · คลิกเพื่อเลือกแก้").arg(n0(std::round((cut.zL + cut.zR) / 2)), cut.prof.isEmpty() ? f->s("t", "TR 65x100x2.2") : cut.prof));
+      setStatus(QString("ทรานซัม %1 · %2 · คลิกเพื่อเลือกแก้").arg(Build::levelText((cut.zL + cut.zR) / 2 + Build::curtainBase(*f)), cut.prof.isEmpty() ? f->s("t", "TR 65x100x2.2") : cut.prof));
     } else {
       showCwSel();
     }
@@ -662,16 +672,16 @@ void Viewer::divideHover(const QPoint& pos) {
     const int mode = int(std::lround(tp.value("div.mode")));
     double line[4];
     if (mode == 4) {
-      const double sn = tp.value("div.snap");
-      const double z = sn > 0.5 ? std::round(cz / sn) * sn : cz;
+      const double sn = tp.value("div.snap"), base = Build::curtainBase(*f);
+      const double z = sn > 0.5 ? std::round((cz + base) / sn) * sn - base : cz;
       if (cwFid == f->id) {
         TopoDS_Shape st = Build::curtainStrip(*f, *model, cwS, cwZ, cs, z);
         if (!st.IsNull()) showPreview(st, true, rgb(BLUE2));
         const double ang = std::atan2(z - cwZ, cs - cwS) * 180 / M_PI;
-        setStatus(QString("ทรานซัมจาก +%1 ถึง +%2 · เอียง %3° · คลิกเพื่อทำ").arg(n0(std::round(cwZ)), n0(std::round(z)), QString::number(std::abs(ang), 'f', 1)));
+        setStatus(QString("ทรานซัมจาก %1 ถึง %2 · เอียง %3° · คลิกเพื่อทำ").arg(Build::levelText(cwZ + base), Build::levelText(z + base), QString::number(std::abs(ang), 'f', 1)));
       } else {
         clearPreview();
-        setStatus(QString("ผนังกระจก +%1 · คลิกจุดแรกของทรานซัม").arg(n0(std::round(z))));
+        setStatus(QString("ผนังกระจก ระดับ %1 · คลิกจุดแรกของทรานซัม").arg(Build::levelText(z + base)));
       }
       return;
     }
@@ -685,7 +695,9 @@ void Viewer::divideHover(const QPoint& pos) {
       setStatus(what);
       return;
     }
-    if (!Build::curtainEdit(probe, *model, mode, cs, cz, tp.value("div.ang"), tp.value("div.bay") > 0.5, tp.value("div.snap"), line, &what)) {
+    const bool typed = mode == 1 && tp.value("div.zm") > 0.5;
+    if (typed) cz = tp.value("div.z") - Build::curtainBase(*f);
+    if (!Build::curtainEdit(probe, *model, mode, cs, cz, tp.value("div.ang"), tp.value("div.bay") > 0.5, typed ? 0 : tp.value("div.snap"), line, &what)) {
       clearPreview();
       setStatus(what);
       return;

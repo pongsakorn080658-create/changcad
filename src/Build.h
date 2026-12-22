@@ -132,10 +132,16 @@ bool cwSection(const QString& name, const Model& m, const Feature& f, double rot
 
 struct CwLayout {
   bool unit = false;
-  double H = 0, wM = 65, dM = 150, wT = 65, gt = 10, ug = 12, sillH = 70, gutH = 90;
+  double H = 0, wM = 65, dM = 150, wT = 65, dT = 100, gt = 10, ug = 12, sillH = 70, gutH = 90;
   QVector<double> levels, trs;
   QVector<CwSide> sides;
   QVector<QVector<double>> lines;  // drawn transoms: s0, z0, s1, z1 along the whole wall
+  QVector<QVector<double>> noGlass;  // panes taken out: side, bay, the cell's bottom transom (its level as made)
+  bool paneGone(int side, int bay, double org) const {
+    for (const auto& q : noGlass)
+      if (int(q[0]) == side && int(q[1]) == bay && std::abs(q[2] - org) < 1) return true;
+    return false;
+  }
   struct TrChange {                // one transom (a bay's, or one level in every bay: side = bay = -1) moved / given a profile
     int side = -1, bay = -1;
     double z0 = 0, z1 = 0;
@@ -202,12 +208,22 @@ struct CwLayout {
   double gs = 200;                 // the slab / beam face from the wall line
   double ba = 100, bb = 120, bt = 8, bh = 150, bo = 85, bd = 12, bp = 2, bae = 60, bad = 10, bsl = 30, bsa = 0, bz = -25;
   int bn = 1;
+  // the angles' pose: 0 standing on the slab / beam face (long side up), 1 lying on the slab top (long side into the
+  // building, the flat leg anchored down, the upright leg bolted through the mullion); bly its length on the slab
+  int bpose = 0;
+  double bly = 120;
+  // a lying angle starts behind the transoms (so it never meets one) and its bolt goes through the mullion behind them
+  double lyFront() const { return std::max({2.0, dT + 3, std::min(boltY() - std::max(25.0, 2 * bd), gs - 10)}); }
+  double lyBolt() const { return std::max(boltY(), lyFront() + bd / 2 + 10); }
+  double lyBack() const { return gs + bly; }
   QVector<double> brkZ;            // each bracket level's bottom as wanted: every floor, then the top (kept on the mullions)
+  QVector<double> brkF;            // the slab top each level's lying angles sit on (the top one: the head, hung under it)
   // one mullion's bracket at one level (or all its levels: lv -1) changed by hand: an angle left out / put back
   // (-1 = as by default), moved up / down
   struct BrkSet {
     int side = 0, k = 0, lv = -1, left = -1, right = -1;
     double dz = 0;
+    int pose = -1;  // -1 as the wall, 0 standing, 1 lying
   };
   QVector<BrkSet> brkSets;
   struct Brk {
@@ -215,6 +231,11 @@ struct CwLayout {
     double z0 = 0;                 // its bottom
     bool left = true, right = true;  // the angle before / after the line (along the side); a corner post: its two plates
     bool moved = false;            // moved off where it was wanted, clear of a transom
+    bool lying = false, down = false;  // lying on the slab top (down: hung under the head, the upright leg down)
+    double zf = 0;                 // lying: the slab top / head it sits on
+    double zb = 0;                 // the through bolt's height
+    double yb = 0;                 // and its distance in from the wall line (through the mullion)
+    double zMin = 0, zMax = 0;     // how far it reaches up and down
   };
   // the brackets on mullion line k of a side (k = 0 at a corner post: the post), every level: clear of the transoms
   // there (unless the mullion runs on past them), only the inside angle on an end mullion; changes by hand applied
@@ -233,8 +254,10 @@ struct CwLayout {
   struct Pane {
     int side = 0;
     QVector<QPointF> sz;
+    int bay = -1;
+    double org = 0;  // the cell's bottom transom
   };
-  QVector<Pane> panes() const;
+  QVector<Pane> panes(bool all = false) const;  // all: the panes taken out too
 };
 CwLayout curtainLayout(const Feature& f, const Model& m);
 QStringList cornerKinds();
@@ -248,6 +271,10 @@ bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, doubl
 bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& bottom, CwCut& top);
 // put, change or take out (kind 0) the window of a cell
 void curtainSetVent(Feature& f, const CwLayout::Vent& v);
+// the glass of one cell taken out (on = false) or put back; side -1: every pane back
+void curtainSetPane(Feature& f, int side, int bay, double org, bool on);
+// one pane (taken out or not) as a thin slab, to show it picked
+TopoDS_Shape curtainPaneShape(const Feature& f, const Model& m, int side, int bay, double org);
 // the widths of the bays along a run of length Le: lay 0 equal (want bays, or by the spacing; the last one `last` wide
 // when given), 1 full bays of the spacing with the rest shared by both ends, 2 the rest in the first bay, 3 in the last
 QVector<double> bayWidths(double Le, double sp, int want, int lay, double last = 0);
@@ -324,6 +351,10 @@ void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, con
 TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0, double s1, double z1);
 // where a point of the wall lies: side, s along the whole wall, height
 bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z);
+// the wall's bottom as a level from ±0.00 of the job (heights up the wall + this = the level)
+double curtainBase(const Feature& f);
+// a level as written on drawings: ±0, +4,700, -350
+QString levelText(double z);
 
 // ---- roofs: prefab steel trusses (lattice, any slope), purlins, roof sheet; a steel gutter on its frame
 struct RoofBar {

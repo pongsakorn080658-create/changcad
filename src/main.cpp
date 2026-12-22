@@ -739,6 +739,103 @@ static int selftest(const QString& outDir) {
                   .arg(cuts0).arg(cuts1).arg(cutsN).arg(panes0).arg(panes1).arg(cutsS).arg(left).arg(L2.panes().size()));
       }
       {
+        // one pane of glass taken out (the frame stays), put back; the levels of a wall up on a floor read from ±0.00;
+        // a transom clicked into one bay only, level and sloped
+        Model xm;
+        Feature f = cwF(xm, 0, 0);
+        const Build::CwLayout L0 = Build::curtainLayout(f, xm);
+        const double org = L0.cuts(0, 1).first().org;
+        Build::curtainSetPane(f, 0, 1, org, false);
+        const Build::CwLayout L1 = Build::curtainLayout(f, xm);
+        const bool shape = !Build::curtainPaneShape(f, xm, 0, 1, org).IsNull();
+        f.id = xm.newId();
+        xm.feats.push_back(f);
+        xm.rebuild();
+        const int glass = count(xm, f.body2);
+        Feature back = f;
+        Build::curtainSetPane(back, -1, 0, 0, true);
+        check(L1.panes().size() == L0.panes().size() - 1 && L1.panes(true).size() == L0.panes().size() && shape &&
+                  glass == L0.panes().size() - 1 && !back.S.contains("ng") && xm.feats[0].err.isEmpty(),
+              QString("pane taken out: %1 → %2 panes, %3 built, put back %4").arg(L0.panes().size()).arg(L1.panes().size()).arg(glass).arg(!back.S.contains("ng")));
+        Feature up = cwF(xm, 0, 0);
+        up.pl.o = gp_Pnt(0, 0, 3500);
+        double line[4];
+        QString what;
+        const bool one = Build::curtainEdit(up, xm, 1, 2250, 1203, 0, true, 10, line, &what);
+        const Build::CwLayout Lu = Build::curtainLayout(up, xm);
+        const bool onlyThere = Lu.cuts(0, 1).size() == L0.cuts(0, 1).size() + 1 && Lu.cuts(0, 0).size() == L0.cuts(0, 0).size();
+        const bool lv = std::abs(line[1] - 1200) < 0.01 && what.contains("+4,700") && Build::curtainBase(up) == 3500 && Build::levelText(0) == QString::fromUtf8("±0");
+        Feature sl = cwF(xm, 0, 0);
+        const bool slope = Build::curtainEdit(sl, xm, 1, 750, 2000, 10, true, 0, line, &what);
+        const Build::CwLayout Ls = Build::curtainLayout(sl, xm);
+        int sloped = 0;
+        for (int i = 0; i < Ls.sides.size(); ++i)
+          for (int k = 0; k + 1 < Ls.sides[i].pos.size(); ++k)
+            for (const Build::CwCut& q : Ls.cuts(i, k)) sloped += std::abs(q.zL - q.zR) > 1;
+        check(one && onlyThere && lv && slope && sloped == 1,
+              QString("transom clicked into one bay: %1, only there %2, level from ±0.00 %3 (%4) · sloped in one bay %5").arg(one).arg(onlyThere).arg(lv).arg(what).arg(sloped));
+      }
+      {
+        // groups: a wall's frame, glass and brackets move together until ungrouped; a group made by hand
+        Model gm;
+        Feature f = cwF(gm, 0, 0);
+        f.id = gm.newId();
+        gm.feats.push_back(f);
+        Feature f2 = cwF(gm, 0, 0);
+        f2.id = gm.newId();
+        f2.body2 = f2.body3 = 0;
+        gm.feats.push_back(f2);
+        const int lone = f2.body;
+        gm.rebuild();
+        const bool wall = gm.groupKey(f.body2) == QString("f%1").arg(f.id) && gm.groupKey(lone).isEmpty();
+        gm.feats[0].P["loose"] = 1;
+        const bool loose = gm.groupKey(f.body2).isEmpty() && gm.partSet(f.body2).size() == 1;
+        const int sid = gm.newSetId();
+        if (Body* b = gm.body(lone)) b->set = sid;
+        if (Body* b = gm.body(f.body)) b->set = sid;
+        const bool made = gm.groupKey(lone) == QString("s%1").arg(sid) && gm.partSet(lone).size() == 2 && gm.newSetId() == sid + 1;
+        check(wall && loose && made, QString("groups: a wall's parts %1, ungrouped %2, made by hand %3").arg(wall).arg(loose).arg(made));
+      }
+      {
+        // brackets lying on the slab top (the flat leg anchored down, the upright leg bolted through the mullion), one
+        // turned back to standing by hand; the corner mullion's stay standing (2 levels)
+        Model bm;
+        Feature f = cwF(bm, 0, 0);
+        f.P["br"] = 1;
+        f.P["bpose"] = 1;
+        Build::CwLayout::BrkSet one;
+        one.side = 0, one.k = 1, one.lv = 0, one.pose = 0;
+        Build::curtainSetBracket(f, one);
+        const Build::CwLayout L = Build::curtainLayout(f, bm);
+        int lying = 0, standing = 0;
+        bool onSlab = true;
+        for (int i = 0; i < L.sides.size(); ++i)
+          for (int k = 0; k < L.sides[i].pos.size(); ++k)
+            for (const Build::CwLayout::Brk& b : L.bracketsAt(i, k)) {
+              (b.lying ? lying : standing) += 1;
+              if (b.lying && !b.down) onSlab = onSlab && std::abs(b.zMin - L.levels.value(b.lv, b.zf)) < 0.01 && b.zb > b.zf;
+            }
+        f.id = bm.newId();
+        bm.feats.push_back(f);
+        bm.rebuild();
+        int listed = 0;
+        for (const Alu::HwRow& r : Alu::hardware(bm))
+          if (r.item.contains("ท่านอน")) listed += r.qty;
+        // the lying angles stay out of the mullions (only the through bolts pass through them)
+        double inside = 0;
+        for (TopExp_Explorer ex(bm.shape[f.body3], TopAbs_SOLID); ex.More(); ex.Next()) {
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(ex.Current(), g);
+          if (std::abs(g.Mass()) < 20000) continue;  // bolts, nuts, anchors
+          BRepAlgoAPI_Common op(ex.Current(), bm.shape[f.body]);
+          GProp_GProps gc;
+          if (op.IsDone() && !op.HasErrors()) BRepGProp::VolumeProperties(op.Shape(), gc);
+          inside = std::max(inside, std::abs(gc.Mass()));
+        }
+        check(lying > 0 && standing == 3 && onSlab && listed > 0 && count(bm, f.body3) > 0 && inside < 1 && bm.feats[0].err.isEmpty(),
+              QString("lying brackets: %1 lying, %2 standing, on the slab %3, listed %4, in the frame %5").arg(lying).arg(standing).arg(onSlab).arg(listed).arg(inside));
+      }
+      {
         // sets: a double door from the list clicked into bay 2 (on the floor, its transom raised to the door, the sill gone),
         // an awning set above it; a set saved by the user and removed again
         Model dm;

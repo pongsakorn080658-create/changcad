@@ -2,6 +2,7 @@
 #include "Build.h"
 
 #include <QElapsedTimer>
+#include <QLocale>
 #include <functional>
 #include <QHash>
 #include <QMutex>
@@ -1080,6 +1081,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     }
     if (cwSection(f.s("t", "TR 65x100x2.2"), m, f, f.p("trot"), f.p("tflip") > 0.5, toGlass, !c.unit, s)) {
       c.wT = s.w;
+      c.dT = s.d;
       c.noseT = s.nose;
       c.turnT = s.turned;
     }
@@ -1095,6 +1097,10 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     if (z > c.wT && z < c.H - c.wT) c.trs.push_back(z);
   std::sort(c.trs.begin(), c.trs.end());
   c.lines = transomLines(f.s("tl"));
+  for (const QString& part : f.s("ng").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() >= 3) c.noGlass.push_back({q[0].toDouble(), q[1].toDouble(), q[2].toDouble()});
+  }
   for (const QString& part : f.s("to").split(';', Qt::SkipEmptyParts)) {
     const QStringList q = part.split('|');
     if (q.size() < 4) continue;
@@ -1171,6 +1177,8 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   c.bsa = std::max(0.0, f.p("bsa", 0));
   c.bz = f.p("bz", -25);
   c.bn = std::clamp(int(std::lround(f.p("bn", 1))), 1, 4);
+  c.bpose = f.p("bpose", 0) > 0.5 ? 1 : 0;
+  c.bly = std::clamp(f.p("bly", 120), 40.0, 2000.0);
   // each floor's bracket and one at the top: its top bz from the floor (the beam / slab face), kept on the mullion
   // the top one mirrors the bottom: on the mullion's extension over the head when it has one, else under the head
   for (double zl : c.levels) {
@@ -1178,15 +1186,19 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     z0 = std::max(z0, -c.me0);
     z0 = std::min(z0, c.H + c.me1 - c.bh);
     c.brkZ.push_back(z0);
+    c.brkF.push_back(zl);
   }
-  if (!c.unit && (c.levels.isEmpty() || c.H - c.levels.last() > 2 * c.bh))
+  if (!c.unit && (c.levels.isEmpty() || c.H - c.levels.last() > 2 * c.bh)) {
     c.brkZ.push_back(std::max(-c.me0, std::min(c.H - c.bz, c.H + c.me1 - c.bh)));
+    c.brkF.push_back(c.H);
+  }
   for (const QString& part : f.s("brk").split(';', Qt::SkipEmptyParts)) {
     const QStringList q = part.split('|');
     if (q.size() < 6) continue;
     CwLayout::BrkSet b;
     b.side = q[0].trimmed().toInt(), b.k = q[1].trimmed().toInt(), b.lv = q[2].trimmed().toInt();
     b.left = q[3].trimmed().toInt(), b.right = q[4].trimmed().toInt(), b.dz = q[5].trimmed().toDouble();
+    if (q.size() >= 7) b.pose = q[6].trimmed().toInt();
     c.brkSets.push_back(b);
   }
   const double side = f.p("side", 1) >= 0 ? 1 : -1;
@@ -1338,11 +1350,31 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
     // the end mullion of a straight run: only the angle on the inside
     b.left = !(k == 0 && !S.c0);
     b.right = !(k + 1 == S.pos.size() && !S.c1);
+    // a corner mullion: a lying angle would run into the next side's transoms, so it stands unless set by hand
+    const bool atCorner = (k == 0 && S.c0) || (k + 1 == S.pos.size() && S.c1);
+    int pose = atCorner ? 0 : bpose;
+    double dz = 0;
     for (const BrkSet& o : brkSets) {
       if (o.side != side || o.k != k || (o.lv >= 0 && o.lv != lv)) continue;
       if (o.left >= 0) b.left = o.left > 0;
       if (o.right >= 0) b.right = o.right > 0;
-      b.z0 += o.dz;
+      if (o.pose >= 0) pose = o.pose;
+      dz += o.dz;
+    }
+    b.z0 += dz;
+    b.zb = b.z0 + bh / 2;
+    b.yb = boltY();
+    b.zMin = b.z0, b.zMax = b.z0 + bh;
+    // lying on the slab top (a corner post keeps its bent plates): where the slab is, not moved off the transoms
+    if (pose == 1 && !post && lv < brkF.size()) {
+      b.lying = true;
+      b.zf = brkF[lv] + dz;
+      b.down = lv + 1 == brkF.size() && brkF[lv] >= H - 1 && me1 < bb + 10;  // the head: hung under it
+      b.moved = false;
+      const double sg = b.down ? -1 : 1;
+      b.zb = b.zf + sg * (bt + (bb - bt) / 2);
+      b.yb = lyBolt();
+      b.zMin = std::min(b.zf, b.zf + sg * bb), b.zMax = std::max(b.zf, b.zf + sg * bb);
     }
     out.push_back(b);
   }
@@ -1356,8 +1388,8 @@ void curtainSetBracket(Feature& f, const CwLayout::BrkSet& b) {
     if (q.size() >= 3 && q[0].trimmed().toInt() == b.side && q[1].trimmed().toInt() == b.k && q[2].trimmed().toInt() == b.lv) continue;
     keep << part;
   }
-  if (b.left >= 0 || b.right >= 0 || std::abs(b.dz) > 1e-6)
-    keep << QString("%1|%2|%3|%4|%5|%6").arg(b.side).arg(b.k).arg(b.lv).arg(b.left).arg(b.right).arg(b.dz, 0, 'f', 1);
+  if (b.left >= 0 || b.right >= 0 || std::abs(b.dz) > 1e-6 || b.pose >= 0)
+    keep << QString("%1|%2|%3|%4|%5|%6|%7").arg(b.side).arg(b.k).arg(b.lv).arg(b.left).arg(b.right).arg(b.dz, 0, 'f', 1).arg(b.pose);
   if (keep.isEmpty()) f.S.remove("brk");
   else f.S["brk"] = keep.join(";");
 }
@@ -1378,6 +1410,11 @@ TopoDS_Shape curtainBracketBox(const Feature& f, const Model& m, int side, int k
     return block(o, S.px, S.pb, Z, std::abs(u1 - u0), c.bb, h);
   }
   const double a = S.pos[k] + sd * (c.wM / 2 + c.bp - 4), b = a + sd * (c.ba + 8);
+  if (bs[lv].lying) {
+    const double y0 = c.lyFront() - 4, y1 = c.lyBack() + 4;
+    const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * y0 + gp_Vec(Z) * (bs[lv].zMin - 4));
+    return block(o, S.d, S.n, Z, std::abs(b - a), y1 - y0, bs[lv].zMax - bs[lv].zMin + 8);
+  }
   const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * (c.gs - c.bb - 4) + gp_Vec(Z) * z0);
   return block(o, S.d, S.n, Z, std::abs(b - a), c.bb + c.bt + 8, h);
 }
@@ -1391,7 +1428,7 @@ bool curtainBracketAt(const Feature& f, const Model& m, double s, double z, int&
       const double ds = s - (S.s + S.pos[q]);
       if (std::abs(ds) > c.wM / 2 + c.bp + c.ba + 150) continue;
       for (const CwLayout::Brk& b : c.bracketsAt(i, q)) {
-        const double dz = z < b.z0 ? b.z0 - z : z > b.z0 + c.bh ? z - b.z0 - c.bh : 0;
+        const double dz = z < b.zMin ? b.zMin - z : z > b.zMax ? z - b.zMax : 0;
         const double d = std::abs(ds) + 2 * dz;
         if (d < best) best = d, side = i, k = q, lv = b.lv, leftOne = ds < 0;
       }
@@ -1644,6 +1681,37 @@ bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& si
     }
   }
   return false;
+}
+
+void curtainSetPane(Feature& f, int side, int bay, double org, bool on) {
+  QStringList keep;
+  if (side >= 0)
+    for (const QString& part : f.s("ng").split(';', Qt::SkipEmptyParts)) {
+      const QStringList q = part.split('|');
+      if (q.size() >= 3 && q[0].toInt() == side && q[1].toInt() == bay && std::abs(q[2].toDouble() - org) < 1) continue;
+      keep << part.trimmed();
+    }
+  if (!on && side >= 0) keep << QString("%1|%2|%3").arg(side).arg(bay).arg(org, 0, 'f', 1);
+  if (keep.isEmpty()) f.S.remove("ng");
+  else f.S["ng"] = keep.join(";");
+}
+
+TopoDS_Shape curtainPaneShape(const Feature& f, const Model& m, int side, int bay, double org) {
+  const CwLayout c = curtainLayout(f, m);
+  for (const CwLayout::Pane& p : c.panes(true)) {
+    if (p.side != side || p.bay != bay || std::abs(p.org - org) > 1 || p.sz.size() < 4) continue;
+    const CwSide& S = c.sides[p.side];
+    const gp_Dir Z = f.pl.n;
+    const double y0 = -(c.gy + c.gt) - 4, y1 = -c.gy + 4;
+    BRepBuilderAPI_MakePolygon mp;
+    for (const QPointF& q : p.sz) mp.Add(S.A.Translated(gp_Vec(S.d) * q.x() + gp_Vec(Z) * q.y() + gp_Vec(S.n) * y0));
+    mp.Close();
+    if (!mp.IsDone()) return TopoDS_Shape();
+    BRepBuilderAPI_MakeFace mf(mp.Wire(), Standard_True);
+    if (!mf.IsDone()) return TopoDS_Shape();
+    return BRepPrimAPI_MakePrism(mf.Face(), gp_Vec(S.n) * (y1 - y0)).Shape();
+  }
+  return TopoDS_Shape();
 }
 
 void curtainSetVent(Feature& f, const CwLayout::Vent& v) {
@@ -1934,7 +2002,7 @@ void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, con
   else f.S["to"] = keep.join("; ");
 }
 
-QVector<CwLayout::Pane> CwLayout::panes() const {
+QVector<CwLayout::Pane> CwLayout::panes(bool all) const {
   QVector<Pane> out;
   const double gOut = gy + gt, e = edge();
   for (int i = 0; i < sides.size(); ++i) {
@@ -1963,12 +2031,25 @@ QVector<CwLayout::Pane> CwLayout::panes() const {
           const double bl = zAt(cc[j], g0) + ee, br = zAt(cc[j], g1) + ee;
           const double tl = zAt(cc[j + 1], g0) - ee, tr = zAt(cc[j + 1], g1) - ee;
           if (tl - bl < 20 || tr - br < 20) continue;
-          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}});
+          if (!all && !unit && paneGone(i, k, cc[j].org)) continue;  // taken out by hand
+          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, k, cc[j].org});
         }
       }
     }
   }
   return out;
+}
+
+double curtainBase(const Feature& f) {
+  if (f.pts.isEmpty()) return 0;
+  const gp_Pnt A = f.pl.at(f.pts[0].x(), f.pts[0].y());
+  return std::abs(f.pl.n.Z()) > 0.99 ? A.Z() : 0;
+}
+
+QString levelText(double z) {
+  const double r = std::round(z);
+  if (std::abs(r) < 0.5) return QString::fromUtf8("±0");
+  return (r > 0 ? QString("+") : QString("-")) + QLocale(QLocale::English).toString(std::abs(r), 'f', 0);
 }
 
 bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z) {
@@ -2066,7 +2147,8 @@ bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, doubl
     return true;
   }
   if (mode != 1) return false;
-  if (snap > 0.5) z = std::round(z / snap) * snap;
+  const double base = curtainBase(f);
+  if (snap > 0.5) z = std::round((z + base) / snap) * snap - base;  // a round level from ±0.00
   double s0 = 0, s1 = total;
   if (bayOnly) {
     bool found = false;
@@ -2085,7 +2167,7 @@ bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, doubl
     return false;
   }
   line[0] = s0, line[1] = z0, line[2] = s1, line[3] = z1;
-  const QString at = QString(" ที่ระดับ +%1").arg(QString::number(std::round(z)));
+  const QString at = QString(" ที่ระดับ %1").arg(levelText(z + base));
   const QString sl = std::abs(ang) > 0.01 ? QString(" เอียง %1°").arg(QString::number(ang, 'g', 3)) : QString();
   if (!bayOnly && std::abs(ang) < 0.01) {
     QVector<double> trs = nums(f.s("tr", "1200"));
@@ -2487,8 +2569,38 @@ static Parts curtain(const Feature& f, const Model& m) {
       for (const CwLayout::Brk& bk : c.bracketsAt(i, k)) {
         if (!bk.left && !bk.right) continue;
         const double z0 = bk.z0;
-        const double zc = z0 + c.bh / 2;
+        const double zc = bk.zb;
         QVector<AngleHole> h1, h2;
+        if (bk.lying) {
+          // lying on the slab top: the long side into the building, the flat leg anchored down into the slab, the
+          // upright leg against the mullion's side with the through bolt (slotted in / out)
+          const double yF = c.lyFront(), yB = c.lyBack(), len = yB - yF;
+          const gp_Dir up = bk.down ? gp_Dir(-gp_Vec(Z)) : Z;
+          const double on0 = std::max(c.gs - yF + 20, 15.0), on1 = len - 20;
+          if (c.bn <= 1) h1.push_back({c.bae, (on0 + on1) / 2, c.bad + 2, c.bsa, true});
+          else
+            for (int q = 0; q < c.bn; ++q) h1.push_back({c.bae, on0 + q * (on1 - on0) / (c.bn - 1), c.bad + 2, c.bsa, true});
+          h2.push_back({c.bt + (c.bb - c.bt) / 2, bk.yb - yF, c.bd + 2, c.bsl, true});
+          for (int sd : {-1, 1}) {
+            if ((sd < 0 && !bk.left) || (sd > 0 && !bk.right)) continue;
+            const gp_Dir u1 = sd > 0 ? dd : gp_Dir(-gp_Vec(dd));
+            const gp_Pnt heel = A.Translated(gp_Vec(dd) * (sc + sd * (w / 2 + c.bp)) + gp_Vec(nn) * yF + gp_Vec(Z) * bk.zf);
+            TopoDS_Shape ang = angleBracket(heel, u1, up, nn, c.ba, c.bb, c.bt, len, h1, h2);
+            if (!ang.IsNull()) brk.push_back(ang);
+            for (const AngleHole& q : h1) {
+              const gp_Pnt ac = heel.Translated(gp_Vec(u1) * q.x + gp_Vec(nn) * q.z);
+              const gp_Dir dn(-gp_Vec(up));
+              brk.push_back(cylAt(ac.Translated(gp_Vec(up) * (c.bt + 12)), dn, c.bad / 2, c.bt + 12 + 90));
+              brk.push_back(cylAt(ac.Translated(gp_Vec(up) * (c.bt + 10)), dn, c.bad, 10));
+            }
+          }
+          const double reach = w / 2 + c.bp + c.bt;
+          const gp_Pnt bc = A.Translated(gp_Vec(dd) * (sc - reach - 14) + gp_Vec(nn) * bk.yb + gp_Vec(Z) * zc);
+          brk.push_back(cylAt(bc, dd, c.bd / 2, 2 * reach + 28));
+          for (double e : {0.0, 2 * reach + 18})
+            brk.push_back(cylAt(bc.Translated(gp_Vec(dd) * e), dd, c.bd * 0.9, 10));
+          continue;
+        }
         if (c.bn <= 1) h1.push_back({c.bae, c.bh / 2, c.bad + 2, c.bsa, true});
         else
           for (int q = 0; q < c.bn; ++q) h1.push_back({c.bae, 35 + q * (c.bh - 70) / (c.bn - 1), c.bad + 2, c.bsa, true});

@@ -1438,12 +1438,30 @@ QVector<int> Model::partSet(int id) const {
   }
   for (const Feature& f : feats) {
     if (!(f.body2 || f.body3) || (f.body != id && f.body2 != id && f.body3 != id)) continue;
+    if (f.p("loose") > 0.5) break;  // ungrouped: each part on its own
     for (int x : {f.body, f.body2, f.body3})
       if (x && shape.contains(x) && !out.contains(x)) out.push_back(x);
     break;
   }
   if (!out.contains(id)) out.push_back(id);
   return out;
+}
+
+QString Model::groupKey(int id) const {
+  for (const Body& b : bodies)
+    if (b.id == id && b.set) return QString("s%1").arg(b.set);
+  for (const Feature& f : feats) {
+    if (!(f.body2 || f.body3) || (f.body != id && f.body2 != id && f.body3 != id)) continue;
+    if (f.p("loose") > 0.5) return QString();
+    return QString("f%1").arg(f.id);
+  }
+  return QString();
+}
+
+int Model::newSetId() const {
+  int n = 0;
+  for (const Body& b : bodies) n = std::max(n, b.set);
+  return n + 1;
 }
 
 void Model::prunePlanStore() {

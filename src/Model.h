@@ -127,7 +127,7 @@ struct Body {
   bool visible = true;
   QString layer;                    // object layer, e.g. "เสา", "อลูมิเนียม"
   gp_Trsf place;                    // where the part sits in the assembly (identity = where it was modelled)
-  int set = 0;                      // parts copied together keep moving together (frame + glass + brackets)
+  int set = 0;                      // a group made by the user (Ctrl+G): its parts move together
 };
 
 // Assembly: how a part is connected to the ground or to another part, and how it moves.
@@ -217,6 +217,10 @@ public:
   // the parts that move with this one: made by the same step (curtain wall frame + glass + brackets,
   // plate + bolts) or copied together
   QVector<int> partSet(int id) const;
+  // the group a part moves with: "s<n>" a group made by the user (Body.set), "f<id>" the parts one step made together
+  // (a curtain wall's frame, glass and brackets) unless that step was ungrouped, "" on its own
+  QString groupKey(int id) const;
+  int newSetId() const;
   int indexOf(int fid) const;
   int addBody(const QString& name, const QString& mat);
   void clear();                                     // keeps planStore (undo); reset() empties everything

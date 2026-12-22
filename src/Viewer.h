@@ -293,6 +293,7 @@ private:
 public:
   // the divide tool's picked transom (mode 5): its wall, side, bay and centre before any change
   bool cwSelVent = false;  // the pick is the window / door of the cell (cwSelOrg = its bottom transom), not a transom
+  bool cwSelPane = false;  // the pick is the glass of the cell (cwSelOrg = its bottom transom)
   int cwSelF = 0, cwSelSide = -1, cwSelBay = -1;
   double cwSelOrg = 0;
   int cwBrkK = -1, cwBrkLv = -1, cwBrkSd = 0;  // the bracket picked (divide tool, brackets): its line, level, angle

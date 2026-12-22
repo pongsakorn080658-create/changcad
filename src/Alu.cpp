@@ -1140,18 +1140,23 @@ QVector<HwRow> hardware(const Model& m) {
       if (brackets) {
         if (!unit) {
           // every bracket as placed: angles on the mullions, bent plates on the corner posts (some left out by hand)
-          int angles = 0, plates = 0, bolts = 0;
+          int angles = 0, lying = 0, plates = 0, bolts = 0;
           for (int i = 0; i < c.sides.size(); ++i)
             for (int k = 0; k < c.sides[i].pos.size(); ++k) {
               const bool post = c.corner == 2 && k == 0 && c.sides[i].c0;
               for (const Build::CwLayout::Brk& b : c.bracketsAt(i, k)) {
                 const int n = (b.left ? 1 : 0) + (b.right ? 1 : 0);
-                (post ? plates : angles) += n;
+                (post ? plates : b.lying ? lying : angles) += n;
                 bolts += n > 0 ? 1 : 0;
               }
             }
           const QString ang = QString("L %1×%2×%3 ยาว %4%5").arg(n0(c.ba), n0(c.bb), n0(c.bt), n0(c.bh), c.bsl > 0 ? QString(" รูสลอต") : QString());
-          add(G2, "เหล็กฉากยึดมัลเลียน ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", ang, "ตัว", angles, who);
+          if (angles > 0) add(G2, "เหล็กฉากยึดมัลเลียน ท่าตั้ง ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", ang, "ตัว", angles, who);
+          if (lying > 0)
+            add(G2, "เหล็กฉากยึดมัลเลียน ท่านอน วางบนพื้น (ชุบกัลวาไนซ์) คู่หนีบเสา",
+                QString("L %1×%2×%3 ยาว %4%5").arg(n0(c.ba), n0(c.bb), n0(c.bt), n0(std::round(c.lyBack() - c.lyFront())), c.bsl > 0 ? QString(" รูสลอต") : QString()),
+                "ตัว", lying, who);
+          angles += lying;
           if (plates > 0)
             add(G2, "เพลทเหล็กพับยึดเสามุม ยึดหน้าคานด้านละแผ่น (ชุบกัลวาไนซ์)",
                 QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(c.bt), n0(c.ba), n0(c.bb), n0(c.bh)), "แผ่น", plates, who);
@@ -1563,14 +1568,15 @@ QVector<Piece> pieces(const Model& m) {
       auto boltHoles = [&](int side, int line, double z0, double z1, double y0, double y1) {
         QVector<Hole> hs;
         const double mid = (y0 + y1) / 2;
-        if (!brk || c.boltY() < y0 + 3 || c.boltY() > y1 - 3) return hs;
+        if (!brk) return hs;
         for (const Build::CwLayout::Brk& b : c.bracketsAt(side, line)) {
           if (!b.left && !b.right) continue;
-          const double zc = b.z0 + c.bh / 2;
+          if (b.yb < y0 + 3 || b.yb > y1 - 3) continue;
+          const double zc = b.zb;
           if (zc < z0 || zc >= z1) continue;
           Hole h;
           h.at = zc - z0;
-          h.off = c.boltY() - mid;
+          h.off = b.yb - mid;
           h.dia = c.bd + 2;
           h.face = "ข้าง (ทะลุซ้าย-ขวา)";
           hs.push_back(h);

@@ -500,6 +500,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   });
   sc(QKeySequence("Space"), [this] { setTool(Tool::Select); });
   sc(QKeySequence("Ctrl+0"), [this] { view->fitAll(); });
+  sc(QKeySequence("Ctrl+G"), [this] {
+    if (!asmStage) groupSelection();
+  });
+  sc(QKeySequence("Ctrl+Shift+G"), [this] {
+    if (!asmStage) ungroupSelection();
+  });
 
   MatLib::get().init();
   curMat = defaultMat();
@@ -2484,7 +2490,7 @@ void MainWindow::fillProps() {
     // a different part, transom, window or tool picked: show the panel from its top (its own section is there)
     static QString lastPick;
     const QString pick = QString("%1|%2|%3|%4|%5|%6|%7|%8|%9").arg(view->selectedBody()).arg(view->cwSelF).arg(view->cwSelSide).arg(view->cwSelBay)
-                             .arg(view->cwSelOrg).arg(view->cwSelVent).arg(view->cwBrkK).arg(int(view->tool())).arg(selFeature);
+                             .arg(view->cwSelOrg).arg(int(view->cwSelVent) + 2 * int(view->cwSelPane)).arg(view->cwBrkK).arg(int(view->tool())).arg(selFeature);
     const int to = pick != lastPick ? 0 : keepScroll;
     lastPick = pick;
     if (propsArea)
@@ -2855,6 +2861,27 @@ void MainWindow::fillProps() {
                                     .arg(fmt(x1 - x0), fmt(y1 - y0), fmt(z1 - z0), fmt(std::abs(g.Mass()) / 1000.0)));
       info->setObjectName("muted");
       propsLay->addWidget(info);
+    }
+    {
+      // its group: what moves with it
+      const QVector<int> set = model.partSet(id);
+      QHBoxLayout* gl = new QHBoxLayout;
+      QLabel* gi = new QLabel(set.size() > 1 ? QString("อยู่ในกลุ่ม %1 ชิ้น · ย้ายไปด้วยกัน").arg(set.size()) : QString("ชิ้นเดี่ยว · ย้ายชิ้นเดียว"));
+      gi->setObjectName("muted");
+      gi->setWordWrap(true);
+      gl->addWidget(gi, 1);
+      QPushButton* gb = new QPushButton(set.size() > 1 ? "แยกกลุ่ม" : "รวมกลุ่ม…");
+      gb->setToolTip(set.size() > 1 ? "แยกเป็นชิ้นเดี่ยว ย้ายทีละชิ้น (Ctrl+Shift+G)" : "เลือกหลายชิ้น (Ctrl+คลิก / ลากกรอบ) แล้วกด Ctrl+G");
+      const bool grouped = set.size() > 1;
+      connect(gb, &QPushButton::clicked, this, [this, grouped] {
+        QTimer::singleShot(0, this, [this, grouped] {
+          if (grouped) ungroupSelection();
+          else if (selMany.size() > 1) groupSelection();
+          else toast("เลือกชิ้นที่จะรวมเพิ่ม: Ctrl+คลิก หรือลากกรอบ แล้วกด Ctrl+G");
+        });
+      });
+      gl->addWidget(gb);
+      propsLay->addLayout(gl);
     }
     QHBoxLayout* mv = new QHBoxLayout;
     QPushButton* bm = new QPushButton("ย้าย (M)");

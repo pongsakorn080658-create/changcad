@@ -1033,7 +1033,11 @@ QVector<Feature> Viewer::placeFeats(int body, const gp_Trsf& t, bool copy, int s
     if (copy) f.src = id;
     else f.body = id;
     f.trsf = t;
-    if (copy && set.size() > 1) f.S["grp"] = QString::number(step);
+    // copies of a group make a new group; pieces picked together but loose stay loose
+    if (copy && set.size() > 1) {
+      const QString g = model->groupKey(id);
+      if (!g.isEmpty()) f.S["grp"] = QString("%1:%2").arg(step).arg(g);
+    }
     fs.push_back(f);
   }
   return fs;
@@ -2024,7 +2028,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"notch.l", 50}, {"notch.d", 20}, {"notch.w", 0}, {"notch.both", 0},
         {"drill.d", 8}, {"drill.e", 50}, {"drill.s", 300}, {"drill.mode", 0}, {"drill.depth", 0}, {"drill.mid", 1},
         // aluminium: corners, dividing frames, wind check, production lists
-        {"cor.kind", 0}, {"cor.cleat", 1}, {"div.mode", 0}, {"div.cell", 0}, {"div.fam", 1}, {"div.equal", 0}, {"div.snap", 10}, {"div.bay", 0}, {"div.ang", 0}, {"div.rep", 0},
+        {"cor.kind", 0}, {"cor.cleat", 1}, {"div.mode", 0}, {"div.cell", 0}, {"div.fam", 1}, {"div.equal", 0}, {"div.snap", 10}, {"div.bay", 1}, {"div.ang", 0}, {"div.zm", 0}, {"div.z", 3000}, {"div.rep", 0},
         {"wind.q", 150}, {"wind.lim", 0}, {"wind.fy", 110}, {"wind.trib", 1200},
         // roofs
         {"roof.z", 3000}, {"roof.kind", 0}, {"roof.sl", 15}, {"roof.ts", 3000}, {"roof.pw", 1200}, {"roof.ps", 1000}, {"roof.oh", 600},

@@ -1229,7 +1229,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
           pendingMods = Qt::NoModifier;
         } else {
           // a stick wall: the transom (or a window in a cell) under the click is picked too, for its own panel section
-          cwSelF = 0, cwBrkK = -1, cwSelVent = false;
+          cwSelF = 0, cwBrkK = -1, cwSelVent = false, cwSelPane = false;
           if (hasP)
             for (const Feature& cf : model->feats)
               if (cf.type == FT::Curtain && !cf.off && (cf.body == b || cf.body2 == b || cf.body3 == b)) {
@@ -1237,6 +1237,12 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
                 int sd = -1, bay = -1;
                 Build::CwCut cut, top;
                 if (!Build::curtainPoint(cf, hp, cs, cz)) break;
+                // the glass clicked: that one pane (Delete takes only it out)
+                if (b == cf.body2 && Build::curtainCellAt(cf, *model, cs, cz, sd, bay, cut, top) &&
+                    !Build::curtainLayout(cf, *model).ventAt(sd, bay, cut.org)) {
+                  cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelPane = true;
+                  break;
+                }
                 if (Build::curtainTransomAt(cf, *model, cs, cz, sd, bay, cut)) cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org;
                 else if (Build::curtainCellAt(cf, *model, cs, cz, sd, bay, cut, top) && Build::curtainLayout(cf, *model).ventAt(sd, bay, cut.org))
                   cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelVent = true;
