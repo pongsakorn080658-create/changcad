@@ -41,7 +41,9 @@ enum class Tool {
   // every page: a section plane put where it is clicked (a face, or a line of two points)
   Section,
   // architecture: a roof on a rectangle (prefab steel trusses, purlins, sheet, gutters)
-  Roof
+  Roof,
+  // aluminium: reinforcement steel inside a mullion / transom / profile
+  Reinf
 };
 
 class BodyPrs;

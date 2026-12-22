@@ -312,7 +312,12 @@ void drawPiece(QPainter& g, const Alu::Piece& p, const Alu::SecProps& sp, const 
     const double cx = x0 + h.at * sL, cy = std::clamp(yc - h.off * sD, yt + 3, yb - 3);
     g.setPen(QPen(BAD, 1.1));
     g.setBrush(Qt::white);
-    if (h.dia > 0) {
+    if (h.dia > 0 && h.slot > 0) {
+      // a slot: a rounded strip, along the piece or across it
+      const double r = std::max(3.0, h.dia / 2 * sL), half = h.slot / 2 * (h.slotAlong ? sL : sD);
+      const QRectF sr = h.slotAlong ? QRectF(cx - half - r, cy - r, 2 * (half + r), 2 * r) : QRectF(cx - r, cy - half - r, 2 * r, 2 * (half + r));
+      g.drawRoundedRect(sr, r, r);
+    } else if (h.dia > 0) {
       const double r = std::max(3.0, h.dia / 2 * sL);
       g.drawEllipse(QPointF(cx, cy), r, r);
       g.drawLine(QPointF(cx - r - 3, cy), QPointF(cx + r + 3, cy));
@@ -362,7 +367,10 @@ void drawPiece(QPainter& g, const Alu::Piece& p, const Alu::SecProps& sp, const 
   t.right = {2, 3};
   for (int k = 0; k < p.holes.size(); ++k) {
     const Alu::Hole& h = p.holes[k];
-    t.rows.push_back({QString::number(k + 1), h.face, n0(h.at), n0(h.off), h.dia > 0 ? QString("Ø%1").arg(n0(h.dia)) : QString("%1×%2").arg(n0(h.w), n0(h.h))});
+    t.rows.push_back({QString::number(k + 1), h.face, n0(h.at), n0(h.off),
+                      h.dia > 0 && h.slot > 0 ? QString("สลอต %1×%2 %3").arg(n0(h.dia), n0(h.slot + h.dia), h.slotAlong ? "ตามยาว" : "ตามขวาง")
+                      : h.dia > 0             ? QString("Ø%1").arg(n0(h.dia))
+                                              : QString("%1×%2").arg(n0(h.w), n0(h.h))});
   }
   const QRectF tr(secBox.right() + 30, secBox.top(), 380, secBox.height());
   if (!t.rows.isEmpty()) {
@@ -931,8 +939,23 @@ void MainWindow::showProduction() {
       d.poly("CUT", {QPointF(0, y), QPointF(p.len, y), QPointF(p.len - ob, y + h), QPointF(oa, y + h)});
       for (const Alu::Hole& k : p.holes) {
         const QPointF c(k.at, y + h / 2 + k.off);
-        if (k.dia > 0) d.circle("HOLE", c, k.dia / 2);
-        else d.rect("HOLE", QRectF(c.x() - k.w / 2, c.y() - k.h / 2, k.w, k.h));
+        if (k.dia > 0 && k.slot > 0) {
+          // a slot: two half circles joined, as one closed outline
+          QVector<QPointF> o;
+          const double r = k.dia / 2, half = k.slot / 2;
+          const QPointF u = k.slotAlong ? QPointF(1, 0) : QPointF(0, 1), v(-u.y(), u.x());
+          for (int e = 0; e < 2; ++e)
+            for (int i = 0; i <= 12; ++i) {
+              const double a = M_PI * i / 12 + (e ? M_PI : 0);
+              const QPointF cc = c + u * (e ? -half : half);
+              o.push_back(cc + v * (-r * std::cos(a)) + u * (r * std::sin(a)));
+            }
+          d.poly("HOLE", o);
+        } else if (k.dia > 0) {
+          d.circle("HOLE", c, k.dia / 2);
+        } else {
+          d.rect("HOLE", QRectF(c.x() - k.w / 2, c.y() - k.h / 2, k.w, k.h));
+        }
       }
       d.text("TEXT", QPointF(0, y + h + 20), 25,
              ascii(QString("%1  %2  L=%3  A=%4  B=%5  x%6").arg(p.mark, p.spec, n0(p.len), n0(p.angA), n0(p.angB)).arg(p.qty)));

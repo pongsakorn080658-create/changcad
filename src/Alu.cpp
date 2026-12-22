@@ -344,6 +344,47 @@ Axis axisOf(const Model& m, int body, int before) {
   return a;
 }
 
+bool memberReinf(const Model& m, int body, const Build::ReinfOpt& o, Feature& out, QString* why) {
+  auto fail = [&](const QString& w) {
+    if (why) *why = w;
+    return false;
+  };
+  const Axis ax = axisOf(m, body);
+  if (!ax.ok || ax.group != "alu" || ax.segs() < 1) return fail("คลิกที่มัลเลียน ทรานซัม หรือโปรไฟล์อลูมิเนียมที่วางเป็นท่อน");
+  QRectF hole;
+  if (!Build::hollowOf(ax.loops, hole)) return fail("หน้าตัดนี้ตัน ไม่มีช่องให้ใส่เหล็กเสริม");
+  const QString spec = Build::reinfSpec(o, hole.width(), hole.height(), hole.height() >= hole.width());
+  if (spec.isEmpty()) return fail("ช่องในโปรไฟล์เล็กเกินไปสำหรับระยะเผื่อนี้");
+  // the steel's frame on the same axis as the profile's (its own roll may differ: copies turned in place)
+  gp_Dir x0;
+  frameOf(ax.d[0], 0, x0);
+  const double roll = std::atan2(gp_Vec(x0).Crossed(gp_Vec(ax.xs[0])).Dot(gp_Vec(ax.d[0])), gp_Vec(x0).Dot(gp_Vec(ax.xs[0]))) * 180 / M_PI;
+  QString name;
+  for (const Body& b : m.bodies)
+    if (b.id == body) name = b.name;
+  out = Feature();
+  out.type = FT::Member;
+  out.S["group"] = "steel";
+  out.S["kind"] = "reinf";
+  out.S["sec"] = spec;
+  out.S["in"] = name.isEmpty() ? QString("โปรไฟล์") : name;
+  out.S["fit"] = QString("%1,%2,%3,%4").arg(hole.left()).arg(hole.top()).arg(hole.right()).arg(hole.bottom());
+  out.P["roll"] = roll;
+  out.P["ox"] = hole.center().x();
+  out.P["oy"] = hole.center().y();
+  if (ax.segs() == 1) {
+    const gp_Pnt A = ax.path[0], B = ax.path[1];
+    out.S["ax"] = QString("%1,%2,%3,%4,%5,%6").arg(A.X(), 0, 'f', 3).arg(A.Y(), 0, 'f', 3).arg(A.Z(), 0, 'f', 3).arg(B.X(), 0, 'f', 3).arg(B.Y(), 0, 'f', 3).arg(B.Z(), 0, 'f', 3);
+    out.P["a0"] = 0;
+    out.P["len"] = A.Distance(B);
+    Build::reinfPlace(out);
+  } else {
+    out.p3 = ax.path;
+    out.P["closed"] = ax.closed ? 1 : 0;
+  }
+  return true;
+}
+
 bool stretchPlan(const Model& m, int body, int end, double len, int& index, Feature& out, QString* what) {
   auto fail = [&](const QString& w) {
     if (what) *what = w;
@@ -1227,6 +1268,34 @@ QVector<Piece> pieces(const Model& m) {
       if (b.id == id) return b.name;
     return def;
   };
+  // standalone steel angle brackets: a length of angle with its holes / slots on each leg
+  for (const Feature& f : m.feats) {
+    if (f.type != FT::Part || f.off || f.s("kind") != "angle" || !f.body || !m.shape.contains(f.body) || m.shape[f.body].IsNull()) continue;
+    const double t = std::max(1.0, f.p("t", 8));
+    const double a = std::max(t + 5, f.p("a", 100)), b = std::max(t + 5, f.p("b", 100)), h = std::max(10.0, f.p("h", 150));
+    Piece p;
+    p.spec = QString("L %1x%2x%3").arg(a).arg(b).arg(t);
+    p.sec = QString("เหล็กฉากยึด L %1×%2×%3").arg(a).arg(b).arg(t);
+    p.len = h;
+    p.qty = 1;
+    p.from << nameOf(f.body, "เหล็กฉาก");
+    p.kgm = secProps(p.spec, m, 7.85).kgm;
+    QVector<Build::AngleHole> ha, hb;
+    Build::angleHoles(f, ha, hb);
+    for (int leg = 0; leg < 2; ++leg)
+      for (const Build::AngleHole& q : leg == 0 ? ha : hb) {
+        Hole k;
+        k.at = q.z;
+        k.off = q.x - (leg == 0 ? a : b) / 2;
+        k.dia = q.d;
+        k.slot = q.slot;
+        k.slotAlong = q.vertical;
+        k.face = QString("ขา %1 (ห่างมุม %2)").arg(leg == 0 ? "A" : "B").arg(q.x);
+        p.holes.push_back(k);
+      }
+    std::sort(p.holes.begin(), p.holes.end(), [](const Hole& x, const Hole& y) { return x.at < y.at; });
+    raw.push_back(p);
+  }
   // members (and copies of them)
   for (const Body& b : m.bodies) {
     if (!m.shape.contains(b.id) || m.shape[b.id].IsNull()) continue;
@@ -1407,7 +1476,7 @@ QVector<Piece> pieces(const Model& m) {
       for (int i = 0; i < c.sides.size(); ++i) {
         const Build::CwSide& S = c.sides[i];
         for (int k = 0; k + 1 < S.pos.size(); ++k) {
-          const double run = S.pos[k + 1] - S.pos[k], span = run - c.wM;
+          const double run = S.pos[k + 1] - S.pos[k], span = c.transomTo(S, k) - c.transomFrom(S, k);
           if (span < 1) continue;
           for (int b = 0; b < c.bands(); ++b)
             for (const Build::CwCut& cut : c.cuts(i, k, unit ? b : -1)) {

@@ -107,6 +107,7 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Corner, "ต่อมุมอลูมิเนียม: คลิกชิ้นหลักแล้วคลิกชิ้นที่มาชน ตัดมุม 45° ชนฉาก หรือบากตามรูปหน้าตัด พร้อมฉากยึดและสกรู · กดต่อมุมทุกจุดอัตโนมัติได้"},
       {Tool::Roof, "หลังคาโครงเหล็ก: คลิกมุมหนึ่งแล้วคลิกมุมตรงข้าม ได้โครงถักสำเร็จรูป (ตามองศาลาด) แป แผ่นหลังคามีลอน ครอบสัน และรางน้ำบนโครงเหล็ก · แก้ได้ทุกค่าภายหลัง"},
       {Tool::Section, "ตัด Section (Shift+X): คลิกหน้าชิ้นงานแล้วเลื่อนเข้าไป หรือคลิก 2 จุดเป็นแนวตัด หรือพิมพ์ความสูงเพื่อตัดนอนดูแปลน"},
+      {Tool::Reinf, "เหล็กเสริม: คลิกมัลเลียน ทรานซัม หรือโปรไฟล์อลูมิเนียมที่กลวง ได้เหล็กเสริมในช่องพอดีขนาด เผื่อรอบตัว · แก้หน้าตัด ตำแหน่ง ความยาวได้"},
       {Tool::Stretch, "ยืด/หด (S): คลิกชิ้นเหล็ก / อลูมิเนียม / เสา / คาน ใกล้ปลายที่จะยืด แล้วคลิกจุดใหม่ หรือพิมพ์ความยาว"},
       {Tool::Divide, "แบ่งช่องกรอบ: คลิกบนกรอบประตูหน้าต่างเพื่อเพิ่มเสากลาง คานกลาง แล้วเลือกแต่ละช่องเป็น ช่องแสง บานเลื่อน บานเปิด บานกระทุ้ง หรือประตู"},
       {Tool::ProfLib, "คลังหน้าตัด: กล่อง มัลเลียน ทรานซัม ซีรีส์บานเลื่อน บานเปิด ประตู ฉาก ราง ท่อ พร้อมน้ำหนัก กก./ม. และค่า Ix Iy · กดใช้กับชิ้นที่เลือก"},
@@ -145,6 +146,7 @@ bool MainWindow::assignParts(Feature& f) {
         const QString n = k == "column" ? "เสา" : k == "tiecol" ? "เสาเอ็น" : "คาน";
         f.body = mk(n, "concrete", n);
       }
+      else if (g == "steel" && k == "reinf") f.body = mk("เหล็กเสริม", "steel_galv", "เหล็กเสริมในโปรไฟล์");
       else if (g == "steel") f.body = mk(k == "column" ? "เสาเหล็ก" : "คานเหล็ก", "steel_primer", "เหล็กรูปพรรณ");
       else f.body = mk("อลูมิเนียม", "alu_white", "อลูมิเนียม");
       return true;
@@ -225,7 +227,8 @@ bool MainWindow::assignParts(Feature& f) {
     case FT::Pattern: return true;
     case FT::Part: {
       if (f.body) return true;
-      f.body = mk(Model::featureTitle(f), defaultMat(), "ชิ้นส่วน");
+      if (f.s("kind") == "angle") f.body = mk("เหล็กฉาก", "steel_galv", "เหล็กฉากยึด");
+      else f.body = mk(Model::featureTitle(f), defaultMat(), "ชิ้นส่วน");
       return true;
     }
     default: return false;
@@ -1043,7 +1046,7 @@ void MainWindow::fillToolSettings() {
                                              {Tool::Glass, "กระจก"}, {Tool::Panel, "แผ่นคอมโพสิต (ACP)"}, {Tool::Sheet, "แผ่นชีทอลูมิเนียม"},
                                              {Tool::Stair, "บันได"}, {Tool::Spiral, "บันไดวน"}, {Tool::DoorWin, "ชุดประตูหน้าต่าง"},
                                              {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"},
-                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}, {Tool::Roof, "หลังคาโครงเหล็ก"}};
+                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}, {Tool::Roof, "หลังคาโครงเหล็ก"}, {Tool::Reinf, "เหล็กเสริมในโปรไฟล์"}};
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
@@ -1493,6 +1496,22 @@ void MainWindow::fillToolSettings() {
       propsLay->addWidget(i);
       break;
     }
+    case Tool::Reinf: {
+      tchoice("ชนิดเหล็กเสริม", "rf.kind", {"กล่องเหล็กเต็มช่อง", "เหล็กแบน (ตั้งตามด้านยาวของช่อง)", "กำหนดหน้าตัดเอง"}, {0, 1, 2}, true);
+      const int rk = int(std::lround(view->tp.value("rf.kind")));
+      tnum("ระยะเผื่อรอบตัว", "rf.clr", 0, 50, 1, mm);
+      if (rk == 1) tnum("ความหนาเหล็กแบน", "rf.ft", 2, 50, 1, mm);
+      if (rk == 2) ttext("หน้าตัด", "rf.spec", "เช่น BOX 40x80x3.2 · FLAT 10x80 · C 75x40x15x2.3 · RECT 30x60");
+      propsLay->addLayout(form);
+      form = nullptr;
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>คลิกมัลเลียนหรือทรานซัมของผนังกระจก (ช่องไหนก็ได้) หรือโปรไฟล์อลูมิเนียมที่กลวง · "
+                             "โปรแกรมหาช่องกลวงที่ใหญ่ที่สุดแล้วใส่เหล็กให้อยู่ในช่องพอดี · หลังวาง คลิกเหล็กเสริมเพื่อเปลี่ยนหน้าตัด "
+                             "เลื่อนตำแหน่งในหน้าตัด ตั้งระยะเริ่มและความยาว · ตรวจให้ว่าอยู่ในช่องหรือชนผนังโปรไฟล์ · ออกในรายการผลิตเป็นชิ้นเหล็ก");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
+    }
     case Tool::Stretch: {
       tcheck("ปัดความยาวเป็นมม. เต็ม", "stretch.round");
       propsLay->addLayout(form);
@@ -1781,6 +1800,60 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
   switch (f.type) {
     case FT::Member: {
       QString g = f.s("group");
+      if (f.s("kind") == "reinf") {
+        // steel inside a profile: its section, where it sits in the chamber, its start and length
+        info(QString("<b>เหล็กเสริมใน%1</b>").arg(f.s("in")));
+        section("หน้าตัดเหล็กเสริม", "sec", "steel", "BOX 40x80x3.2");
+        pnum("ตำแหน่งในหน้าตัด แนวขวาง", "ox", 0, -1e4, 1e4, 1, mm);
+        pnum("ตำแหน่งในหน้าตัด แนวลึก", "oy", 0, -1e4, 1e4, 1, mm);
+        const QStringList ax = f.s("ax").split(',');
+        double L = 0;
+        if (ax.size() >= 6) {
+          L = gp_Pnt(ax[0].toDouble(), ax[1].toDouble(), ax[2].toDouble()).Distance(gp_Pnt(ax[3].toDouble(), ax[4].toDouble(), ax[5].toDouble()));
+          num2("เริ่มห่างจากปลาย", f.p("a0"), 0, L, 0, mm, [](Feature& g, double v) {
+            g.P["a0"] = v;
+            Build::reinfPlace(g);
+          });
+          num2("ความยาวเหล็กเสริม", f.p("len", L), 1, L, 0, mm, [](Feature& g, double v) {
+            g.P["len"] = v;
+            Build::reinfPlace(g);
+          });
+          QPushButton* full = new QPushButton("ยาวเต็มชิ้น");
+          connect(full, &QPushButton::clicked, this, [later, id, this, L] {
+            later([this, id, L] {
+              if (Feature* g = model.feat(id)) {
+                g->P["a0"] = 0;
+                g->P["len"] = L;
+                Build::reinfPlace(*g);
+              }
+            });
+          });
+          form->addRow(full);
+        }
+        const QStringList fit = f.s("fit").split(',');
+        if (fit.size() >= 4) {
+          QPushButton* mid = new QPushButton("จัดกลางช่อง");
+          const double cx = (fit[0].toDouble() + fit[2].toDouble()) / 2, cy = (fit[1].toDouble() + fit[3].toDouble()) / 2;
+          connect(mid, &QPushButton::clicked, this, [later, id, this, cx, cy] {
+            later([this, id, cx, cy] {
+              if (Feature* g = model.feat(id)) g->P["ox"] = cx, g->P["oy"] = cy;
+            });
+          });
+          form->addRow(mid);
+          double room[4];
+          const bool in = Build::reinfFit(f, model, room);
+          info(QString("ช่องในโปรไฟล์ %1×%2 มม. · ").arg(num(fit[2].toDouble() - fit[0].toDouble()), num(fit[3].toDouble() - fit[1].toDouble())) +
+               (in ? QString("<span style='color:#1f8f4e'><b>อยู่ในช่อง</b></span> เหลือระยะ ซ้าย %1 ขวา %2 หน้า %3 หลัง %4 มม.")
+                         .arg(num(room[0]), num(room[1]), num(room[2]), num(room[3]))
+                   : QString("<span style='color:#d23c2c'><b>ชนผนังโปรไฟล์ / ล้นออกนอกช่อง</b></span> เกิน %1 มม. · ลดขนาดหรือเลื่อนตำแหน่ง")
+                         .arg(num(-std::min({room[0], room[1], room[2], room[3]})))));
+        }
+        const Alu::SecProps sp = Alu::secProps(f.s("sec"), model, 7.85);
+        double len = 0;
+        for (int i = 0; i + 1 < f.p3.size(); ++i) len += f.p3[i].Distance(f.p3[i + 1]);
+        if (sp.ok) info(QString("ยาว %1 มม. · %2 กก./ม. · หนัก %3 กก. · อยู่ในรายการผลิตเป็นชิ้นเหล็ก").arg(num(len)).arg(sp.kgm, 0, 'f', 2).arg(sp.kgm * len / 1000, 0, 'f', 2));
+        break;
+      }
       section("หน้าตัด", "sec", g == "rc" ? "concrete" : g == "steel" ? "steel" : "alu", "RECT 200x400");
       bool vertical = f.p3.size() == 2 && std::abs(f.p3[0].X() - f.p3[1].X()) < 1e-6 && std::abs(f.p3[0].Y() - f.p3[1].Y()) < 1e-6;
       double L = 0;
@@ -2373,6 +2446,25 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       } else if (k == "snap") {
         pnum("ความยาวขา", "l", 20, 8, 200, 1, mm); pnum("ความกว้าง", "w", 8, 3, 100, 1, mm);
         pnum("ความหนา", "t", 2.5, 1, 20, 1, mm);
+      } else if (k == "angle") {
+        pnum("ขา A กว้าง", "a", 100, 15, 1000, 1, mm); pnum("ขา B กว้าง", "b", 100, 15, 1000, 1, mm);
+        pnum("ความหนา", "t", 8, 1, 50, 1, mm); pnum("ความยาวฉาก", "h", 150, 10, 6000, 1, mm);
+        for (const char* leg : {"a", "b"}) {
+          const QString L = QString(leg).toUpper();
+          QLabel* hd = new QLabel(QString("<b>รูบนขา %1</b>").arg(L));
+          form->addRow(hd);
+          pnum("จำนวนรู", QString("n") + leg, 1, 0, 50, 0, " รู");
+          pnum("ขนาดรู Ø", QString("d") + leg, 14, 1, 100, 1, mm);
+          pnum("ห่างจากมุม (ถึงศูนย์รู)", QString("e") + leg, (QString(leg) == "a" ? f.p("a", 100) : f.p("b", 100)) * 0.6, 1, 1000, 1, mm);
+          pnum("ระยะห่างรู (ตามยาว)", QString("p") + leg, 80, 5, 6000, 1, mm);
+          pnum("ยาวสลอต (0 = รูกลม)", QString("s") + leg, 0, 0, 500, 1, mm);
+          const QString vk = QString("v") + leg;
+          choice("แนวสลอต", {"ขวางขา (ปรับเข้า-ออก)", "ตามยาวฉาก (ปรับขึ้น-ลง)"}, f.p(vk) > 0.5 ? 1 : 0, [vk](Feature& g, int v) { g.P[vk] = v; });
+        }
+        QLabel* fab = new QLabel("อยู่ในรายการผลิต (Cut list) เป็นชิ้นเหล็กฉาก พร้อมตำแหน่งรู/สลอตทุกรู · พิมพ์แบบผลิต PDF / ส่งออก DXF ได้ · ย้ายด้วยเครื่องมือย้าย/หมุน");
+        fab->setObjectName("muted");
+        fab->setWordWrap(true);
+        form->addRow(fab);
       } else if (k == "pip") {
         pnum("เส้นผ่านศูนย์กลางห่วง", "d", 30, 12, 300, 1, mm); pnum("ระยะเผื่อขยับ", "gap", 0.5, 0.3, 5, 2, mm);
       }

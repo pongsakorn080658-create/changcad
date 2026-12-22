@@ -17,6 +17,10 @@
 
 #include "Model.h"
 
+namespace Build {
+struct ReinfOpt;
+}
+
 namespace Alu {
 
 // ---------------------------------------------------------------- profile library
@@ -150,6 +154,8 @@ struct Hole {
   double dia = 0;     // round hole Ø; 0 = rectangular notch / opening
   double w = 0, h = 0;  // notch / opening: along, across
   QString face;
+  double slot = 0;       // a slot: its length between the centres of its two ends (0 = round)
+  bool slotAlong = false;  // the slot along the piece (else across it)
 };
 struct Piece {
   QString mark;       // A1, A2, B1 ...
@@ -163,6 +169,8 @@ struct Piece {
   double kgm = 0;
 };
 QVector<Piece> pieces(const Model& m);
+// steel inside the biggest chamber of an aluminium member, along its whole path · false + why
+bool memberReinf(const Model& m, int body, const Build::ReinfOpt& o, Feature& out, QString* why);
 
 // bars: pieces of one section laid along stock bars (first fit, longest first)
 struct Bar {

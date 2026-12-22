@@ -37,6 +37,7 @@ bool Viewer::kitTool() const {
     case Tool::Stretch:
     case Tool::Section:
     case Tool::Roof:
+    case Tool::Reinf:
     case Tool::Divide: return true;
     default: return false;
   }
@@ -287,6 +288,28 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       setStatus(QString("ต่อมุมแล้ว: ตัด %1° / %2°%3 · คลิกคู่ต่อไปได้")
                     .arg(n0(g.cutA.kind ? g.cutA.angle : 90), n0(g.cutB.kind ? g.cutB.angle : 90),
                          g.cleats ? QString(" · ฉากยึด %1 ตัว สกรู %2 ตัว").arg(g.cleats).arg(g.screws) : QString()));
+      return true;
+    }
+    case Tool::Reinf: {
+      // steel inside the chamber of a mullion / transom / aluminium profile, sized to it with a clearance
+      Build::ReinfOpt o;
+      o.kind = int(std::lround(tp.value("rf.kind")));
+      o.clr = tp.value("rf.clr", 2);
+      o.ft = tp.value("rf.ft", 10);
+      o.spec = ts.value("rf.spec");
+      Feature r;
+      QString why;
+      double cs = 0, cz = 0;
+      bool ok = false;
+      if (const int cf = curtainHit(pos, cs, cz)) ok = Build::curtainReinf(*model->feat(cf), *model, cs, cz, o, r, &why);
+      else if (h.body) ok = Alu::memberReinf(*model, h.body, o, r, &why);
+      else return false;
+      if (!ok) {
+        setStatus(why);
+        return true;
+      }
+      emit commit(r);
+      setStatus(QString("ใส่เหล็กเสริม %1 ใน%2 แล้ว · แก้หน้าตัด ตำแหน่ง ความยาว ได้ที่แผงค่า · คลิกชิ้นต่อไปได้").arg(r.s("sec"), r.s("in")));
       return true;
     }
     case Tool::Stretch: {
@@ -748,6 +771,9 @@ QString Viewer::kitHint() const {
     case Tool::Corner:
       return QString("คลิกชิ้นหลัก (ชิ้นที่วิ่งผ่าน) แล้วคลิกชิ้นที่มาชน · %1%2 · หรือกด 'ต่อมุมทุกจุดอัตโนมัติ' ในแผงค่า")
           .arg(Alu::cornerKinds().value(int(tp.value("cor.kind"))), tp.value("cor.cleat") > 0.5 ? QString(" + ฉากยึดและสกรู") : QString());
+    case Tool::Reinf:
+      return QString("คลิกมัลเลียน ทรานซัม หรือโปรไฟล์อลูมิเนียมที่กลวง · ใส่เหล็กเสริม%1 ในช่อง เผื่อรอบตัว %2 มม. · แก้ขนาด/ตำแหน่ง/ความยาวทีหลังได้")
+          .arg(tp.value("rf.kind") > 1.5 ? QString(" ") + ts.value("rf.spec") : tp.value("rf.kind") > 0.5 ? QString("แบน") : QString("กล่องเต็มช่อง"), T("rf.clr"));
     case Tool::Stretch:
       return strEnd < 0 ? QString("คลิกชิ้นใกล้ปลายที่จะยืด/หด (เหล็ก อลูมิเนียม เสา คาน) · ปลายนั้นจะขยับตามแนวชิ้น ปลายอีกข้างอยู่กับที่")
                         : QString("คลิกจุดใหม่ของปลาย (สแนปกับชิ้นอื่นได้) หรือพิมพ์ความยาวใหม่ เช่น 2400 / +200 / -150 แล้ว Enter");

@@ -1027,6 +1027,7 @@ bool Viewer::buildTool() const {
     case Tool::Drill:
     case Tool::Corner:
     case Tool::Roof:
+    case Tool::Reinf:
     case Tool::Divide: return true;
     case Tool::Move:
     case Tool::Rotate:
@@ -1921,8 +1922,8 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"wind.q", 150}, {"wind.lim", 0}, {"wind.fy", 110}, {"wind.trib", 1200},
         // roofs
         {"roof.z", 3000}, {"roof.kind", 0}, {"roof.sl", 15}, {"roof.ts", 3000}, {"roof.pw", 1200}, {"roof.ps", 1000}, {"roof.oh", 600},
-        {"roof.og", 300}, {"roof.hd", 200}, {"roof.dir", 0}, {"roof.rot", 0}, {"roof.gut", 1}, {"roof.gw", 150}, {"roof.gd", 150}, {"roof.bs", 1000}};
-  ts = {{"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
+        {"rf.kind", 0}, {"rf.clr", 2}, {"rf.ft", 10}, {"roof.og", 300}, {"roof.hd", 200}, {"roof.dir", 0}, {"roof.rot", 0}, {"roof.gut", 1}, {"roof.gw", 150}, {"roof.gd", 150}, {"roof.bs", 1000}};
+  ts = {{"rf.spec", "BOX 40x80x3.2"}, {"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
         {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
         {"cw.ms", "MUL 65x150x2.5"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"},
         {"roof.tc", "C 100x50x20x2.3"}, {"roof.tw", "C 75x45x15x2.3"}, {"roof.pu", "C 100x50x20x2.3"}};

@@ -827,6 +827,22 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   return c;
 }
 
+double CwLayout::transomFrom(const CwSide& S, int k) const {
+  const double s0 = S.pos[k];
+  if (k == 0 && S.c0 && corner == 2) return s0;
+  if (k == 0 && S.c0 && corner == 0 && S.convex0) {
+    // the side before ends on one mullion at the corner: it stands across the start of this side
+    const double th = 2 * std::atan(S.k0);
+    return s0 + std::max(wM / 2, wM / 2 * std::abs(std::cos(th)) + dM * std::sin(th));
+  }
+  return s0 + wM / 2;
+}
+
+double CwLayout::transomTo(const CwSide& S, int k) const {
+  const double s1 = S.pos[k + 1];
+  return s1 - (k + 2 == S.pos.size() && S.c1 && corner == 2 ? 0 : wM / 2);
+}
+
 int CwLayout::mullions() const {
   int n = 0;
   for (const CwSide& S : sides)
@@ -927,6 +943,111 @@ bool curtainTransomAt(const Feature& f, const Model& m, double s, double z, int&
     }
   }
   return false;
+}
+
+// the roll that turns a member's own frame (as Build::member sets it) onto the wanted x direction of its section
+static double rollFor(const gp_Dir& d, const gp_Dir& want) {
+  gp_Dir xs;
+  memberFrame(d, 0, xs);
+  return std::atan2(gp_Vec(xs).Crossed(gp_Vec(want)).Dot(gp_Vec(d)), gp_Vec(xs).Dot(gp_Vec(want))) * 180 / M_PI;
+}
+
+bool curtainReinf(const Feature& f, const Model& m, double s, double z, const ReinfOpt& o, Feature& out, QString* why) {
+  auto fail = [&](const QString& w) {
+    if (why) *why = w;
+    return false;
+  };
+  const CwLayout c = curtainLayout(f, m);
+  // the sections as the wall sets them (turned, flipped), front face on the line
+  auto placed = [&](const QString& name, double rot, bool flip, QVector<SkShape>& l, QRectF& b) {
+    if (!section(name, m, &f, l, b)) return false;
+    const int q = int(std::lround(rot / 90.0));
+    if ((q % 4 != 0) || flip) {
+      QRectF nb;
+      for (SkShape& sh : l) {
+        sh = turnFlip(sh, q, flip);
+        for (const QPointF& p : skPoints(sh)) nb = nb.isNull() ? QRectF(p, QSizeF(1e-9, 1e-9)) : nb.united(QRectF(p, QSizeF(1e-9, 1e-9)));
+      }
+      b = nb;
+    }
+    const double dx = -b.center().x(), dy = -b.top();
+    for (SkShape& sh : l) sh = moved(sh, dx, dy);
+    b.translate(dx, dy);
+    return true;
+  };
+  const gp_Dir Z = f.pl.n;
+  const double side = f.p("side", 1) >= 0 ? 1 : -1;
+  QVector<SkShape> lm;
+  QRectF bm;
+  if (!placed(f.s("m", "MUL 65x150x2.5"), f.p("mrot"), f.p("mflip") > 0.5, lm, bm)) return fail("อ่านหน้าตัดมัลเลียนไม่ได้");
+  const double wM = bm.width();
+  for (int i = 0; i < c.sides.size(); ++i) {
+    const CwSide& S = c.sides[i];
+    if (s < S.s - wM || s > S.s + S.L + wM) continue;
+    const gp_Dir xM = side > 0 ? S.d : gp_Dir(-gp_Vec(S.d));
+    // a mullion: the one nearest, when the point is on it
+    for (int k = 0; k < S.pos.size(); ++k) {
+      if (!S.mull[k] || std::abs(s - (S.s + S.pos[k])) > wM / 2 + 8) continue;
+      QRectF hole;
+      if (!hollowOf(lm, hole)) return fail("หน้าตัดมัลเลียนนี้ตัน ไม่มีช่องให้ใส่เหล็กเสริม");
+      const QString spec = reinfSpec(o, hole.width(), hole.height(), true);
+      if (spec.isEmpty()) return fail("ช่องในมัลเลียนเล็กเกินไปสำหรับระยะเผื่อนี้");
+      const double zLo = c.unit ? 0 : -c.me0, zHi = c.unit ? c.H : c.H + c.me1;
+      const gp_Pnt A = S.A.Translated(gp_Vec(S.d) * S.pos[k] + gp_Vec(Z) * zLo), B = A.Translated(gp_Vec(Z) * (zHi - zLo));
+      out = Feature();
+      out.type = FT::Member;
+      out.S["group"] = "steel";
+      out.S["kind"] = "reinf";
+      out.S["sec"] = spec;
+      out.S["in"] = QString("มัลเลียน ด้านที่ %1 เส้นที่ %2").arg(i + 1).arg(k + 1);
+      out.S["ax"] = QString("%1,%2,%3,%4,%5,%6").arg(A.X(), 0, 'f', 3).arg(A.Y(), 0, 'f', 3).arg(A.Z(), 0, 'f', 3).arg(B.X(), 0, 'f', 3).arg(B.Y(), 0, 'f', 3).arg(B.Z(), 0, 'f', 3);
+      out.S["fit"] = QString("%1,%2,%3,%4").arg(hole.left()).arg(hole.top()).arg(hole.right()).arg(hole.bottom());
+      out.P["roll"] = rollFor(Z, xM);
+      out.P["ox"] = hole.center().x();
+      out.P["oy"] = hole.center().y();
+      out.P["a0"] = 0;
+      out.P["len"] = zHi - zLo;
+      reinfPlace(out);
+      return true;
+    }
+    // a transom of the bay
+    int sd = -1, bay = -1;
+    CwCut cut;
+    if (!curtainTransomAt(f, m, s, z, sd, bay, cut) || sd != i) continue;
+    QVector<SkShape> lt;
+    QRectF bt;
+    if (!placed(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, f.p("trot"), f.p("tflip") > 0.5, lt, bt))
+      return fail("อ่านหน้าตัดทรานซัมไม่ได้");
+    QRectF hole;
+    if (!hollowOf(lt, hole)) return fail("หน้าตัดทรานซัมนี้ตัน ไม่มีช่องให้ใส่เหล็กเสริม");
+    const QString spec = reinfSpec(o, hole.width(), hole.height(), false);
+    if (spec.isEmpty()) return fail("ช่องในทรานซัมเล็กเกินไปสำหรับระยะเผื่อนี้");
+    const double s0 = S.pos[bay], s1 = S.pos[bay + 1], m0 = c.transomFrom(S, bay), m1 = c.transomTo(S, bay);
+    const double slope = (cut.zR - cut.zL) / (s1 - s0);
+    const gp_Pnt A = S.A.Translated(gp_Vec(S.d) * m0 + gp_Vec(Z) * (cut.zL + slope * (m0 - s0)));
+    const gp_Pnt B = S.A.Translated(gp_Vec(S.d) * m1 + gp_Vec(Z) * (cut.zL + slope * (m1 - s0)));
+    if (A.Distance(B) < 10) return fail("ทรานซัมสั้นเกินไป");
+    const gp_Dir ax(gp_Vec(A, B));
+    const gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
+    gp_Vec xv = gp_Vec(xT) - gp_Vec(ax) * gp_Vec(xT).Dot(gp_Vec(ax));
+    out = Feature();
+    out.type = FT::Member;
+    out.S["group"] = "steel";
+    out.S["kind"] = "reinf";
+    out.S["sec"] = spec;
+    out.S["in"] = QString("ทรานซัม ด้านที่ %1 ช่องที่ %2 ที่ +%3").arg(i + 1).arg(bay + 1).arg(std::round((cut.zL + cut.zR) / 2));
+    out.S["ax"] = QString("%1,%2,%3,%4,%5,%6").arg(A.X(), 0, 'f', 3).arg(A.Y(), 0, 'f', 3).arg(A.Z(), 0, 'f', 3).arg(B.X(), 0, 'f', 3).arg(B.Y(), 0, 'f', 3).arg(B.Z(), 0, 'f', 3);
+    out.S["fit"] = QString("%1,%2,%3,%4").arg(hole.left()).arg(hole.top()).arg(hole.right()).arg(hole.bottom());
+    out.P["roll"] = rollFor(ax, gp_Dir(xv));
+    out.P["ox"] = hole.center().x();
+    out.P["oy"] = hole.center().y();
+    // short of the mullions by the clearance at each end
+    out.P["a0"] = std::min(o.clr, A.Distance(B) / 4);
+    out.P["len"] = A.Distance(B) - 2 * out.p("a0");
+    reinfPlace(out);
+    return true;
+  }
+  return fail("คลิกที่มัลเลียน (เสา) หรือทรานซัมของผนังกระจก");
 }
 
 void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof) {
@@ -1181,6 +1302,86 @@ TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2
   return op.IsDone() && !op.HasErrors() ? op.Shape() : body;
 }
 
+void angleHoles(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB) {
+  const double t = std::max(1.0, f.p("t", 8)), h = std::max(10.0, f.p("h", 150));
+  auto leg = [&](const QString& k, double width, QVector<AngleHole>& out) {
+    const int n = std::clamp(int(std::lround(f.p("n" + k, 1))), 0, 50);
+    const double d = std::max(1.0, f.p("d" + k, 14)), sl = std::max(0.0, f.p("s" + k, 0));
+    const bool along = f.p("v" + k, 0) > 0.5;  // the slot along the length (else across the leg)
+    const double pitch = std::max(d + 2, f.p("p" + k, 80));
+    const double e = std::clamp(f.p("e" + k, width * 0.6), t + d / 2, std::max(t + d / 2, width - d / 2));
+    for (int i = 0; i < n; ++i) {
+      AngleHole q;
+      q.x = e;
+      q.z = std::clamp(h / 2 + (i - (n - 1) / 2.0) * pitch, d / 2, h - d / 2);
+      q.d = d;
+      q.slot = sl;
+      q.vertical = along;
+      out.push_back(q);
+    }
+  };
+  leg("a", std::max(10.0, f.p("a", 100)), legA);
+  leg("b", std::max(10.0, f.p("b", 100)), legB);
+}
+
+bool hollowOf(const QVector<SkShape>& loops, QRectF& hole) {
+  QVector<QRectF> boxes;
+  for (const SkShape& sh : loops) {
+    QRectF b;
+    for (const QPointF& p : skPoints(sh)) b = b.isNull() ? QRectF(p, QSizeF(1e-9, 1e-9)) : b.united(QRectF(p, QSizeF(1e-9, 1e-9)));
+    boxes.push_back(b);
+  }
+  int outer = -1;
+  for (int i = 0; i < boxes.size(); ++i)
+    if (outer < 0 || boxes[i].width() * boxes[i].height() > boxes[outer].width() * boxes[outer].height()) outer = i;
+  int best = -1;
+  for (int i = 0; i < boxes.size(); ++i) {
+    if (i == outer || !boxes[outer].contains(boxes[i])) continue;
+    if (best < 0 || boxes[i].width() * boxes[i].height() > boxes[best].width() * boxes[best].height()) best = i;
+  }
+  if (best < 0 || boxes[best].width() < 4 || boxes[best].height() < 4) return false;
+  hole = boxes[best];
+  return true;
+}
+
+QString reinfSpec(const ReinfOpt& o, double w, double h, bool alongH) {
+  if (o.kind == 2 && !o.spec.trimmed().isEmpty()) return o.spec.trimmed();
+  const double W = std::floor(w - 2 * o.clr), Hh = std::floor(h - 2 * o.clr);
+  if (W < 4 || Hh < 4) return QString();
+  if (o.kind == 1) {
+    const double t = std::min(o.ft, alongH ? W : Hh);
+    return alongH ? QString("FLAT %1x%2").arg(t).arg(Hh) : QString("FLAT %1x%2").arg(W).arg(t);
+  }
+  const double t = std::min(W, Hh) >= 50 ? 3.2 : 2.3;
+  if (2 * t >= std::min(W, Hh)) return QString("FLAT %1x%2").arg(W).arg(Hh);
+  return QString("BOX %1x%2x%3").arg(W).arg(Hh).arg(t);
+}
+
+void reinfPlace(Feature& r) {
+  const QStringList v = r.s("ax").split(',');
+  if (v.size() < 6) return;
+  const gp_Pnt A(v[0].toDouble(), v[1].toDouble(), v[2].toDouble()), B(v[3].toDouble(), v[4].toDouble(), v[5].toDouble());
+  const double L = A.Distance(B);
+  if (L < 1) return;
+  const gp_Vec u = gp_Vec(A, B) / L;
+  const double a0 = std::clamp(r.p("a0"), 0.0, L - 1), len = std::clamp(r.p("len", L), 1.0, L - a0);
+  r.p3 = {A.Translated(u * a0), A.Translated(u * (a0 + len))};
+}
+
+bool reinfFit(const Feature& r, const Model& m, double room[4]) {
+  const QStringList v = r.s("fit").split(',');
+  QVector<SkShape> l;
+  QRectF b;
+  if (v.size() < 4 || !section(r.s("sec"), m, &r, l, b)) return false;
+  const QRectF hole(QPointF(v[0].toDouble(), v[1].toDouble()), QPointF(v[2].toDouble(), v[3].toDouble()));
+  const QRectF at(r.p("ox") - b.width() / 2, r.p("oy") - b.height() / 2, b.width(), b.height());
+  room[0] = at.left() - hole.left();
+  room[1] = hole.right() - at.right();
+  room[2] = at.top() - hole.top();
+  room[3] = hole.bottom() - at.bottom();
+  return room[0] >= -0.01 && room[1] >= -0.01 && room[2] >= -0.01 && room[3] >= -0.01;
+}
+
 static Parts curtain(const Feature& f, const Model& m) {
   Parts out;
   if (f.pts.size() < 2) {
@@ -1396,7 +1597,7 @@ static Parts curtain(const Feature& f, const Model& m) {
     for (int k = 0; k < nb; ++k) {
       const double s0 = S.pos[k], s1 = S.pos[k + 1];
       // clear span between the mullions (a corner post's face is the bay line itself)
-      const double m0 = s0 + (k == 0 && S.c0 && c.corner == 2 ? 0 : wM / 2), m1 = s1 - (k == nb - 1 && S.c1 && c.corner == 2 ? 0 : wM / 2);
+      const double m0 = c.transomFrom(S, k), m1 = c.transomTo(S, k);
       if (m1 - m0 < 1) continue;
       // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
       auto member = [&](const CwCut& cut) {
@@ -2361,6 +2562,13 @@ static Parts quickPart(const Feature& f) {
     TopoDS_Shape arm = block(pl.at(0, -w / 2), X, Y, Z, t, w, l);
     TopoDS_Shape hook = block(pl.at(t, -w / 2).Translated(gp_Vec(Z) * (l - 3.5)), X, Y, Z, 3.0, w, 3.5);
     out.a = fuseAll({arm, hook});
+  } else if (k == "angle") {
+    // a steel angle bracket: leg A along x, leg B up (y), length along the plane's normal, holes or slots on each leg
+    const double t = std::max(1.0, f.p("t", 8));
+    const double a = std::max(t + 5, f.p("a", 100)), b = std::max(t + 5, f.p("b", 100)), h = std::max(10.0, f.p("h", 150));
+    QVector<AngleHole> ha, hb;
+    angleHoles(f, ha, hb);
+    out.a = angleBracket(pl.o, X, Y, Z, a, b, t, h, ha, hb);
   } else if (k == "pip") {
     double d = std::max(12.0, f.p("d", 30)), gap = std::max(0.3, f.p("gap", 0.5));
     TopoDS_Shape r1 = BRepPrimAPI_MakeTorus(gp_Ax2(pl.o.Translated(gp_Vec(Z) * 5), Z, X), d / 2, 4).Shape();

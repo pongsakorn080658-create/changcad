@@ -429,7 +429,7 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Wall: return QString("ผนัง หนา %1 สูง %2").arg(num(f.th), num(f.h));
     case FT::Member: {
       QString k = f.s("kind");
-      QString what = k == "column" ? "เสา" : k == "tiecol" ? "เสาเอ็น" : k == "beam" ? "คาน" : k == "steel" ? "เหล็ก" : k == "alu" ? "อลูมิเนียม" : "ท่อน";
+      QString what = k == "reinf" ? "เหล็กเสริม" : k == "column" ? "เสา" : k == "tiecol" ? "เสาเอ็น" : k == "beam" ? "คาน" : k == "steel" ? "เหล็ก" : k == "alu" ? "อลูมิเนียม" : "ท่อน";
       return QString("%1 %2").arg(what, f.s("sec"));
     }
     case FT::Plate: return QString("แผ่นเหล็ก %1×%2×%3").arg(num(f.p("w", 300)), num(f.p("h", 300)), num(f.p("t", 12)));
@@ -489,7 +489,7 @@ QString Model::featureTitle(const Feature& f) {
           {"shaft", "เพลา"}, {"bolt", "น็อต"}, {"bearing", "ลูกปืน"}, {"spring", "สปริง"},
           {"handle", "หูจับ"}, {"lid", "ฝา"}, {"text", "ป้ายอักษร"}, {"loft", "ผิวโค้ง (Loft)"},
           {"divider", "กล่องแบ่งช่อง"}, {"wheel", "ล้อ+เพลา"}, {"joint", "ข้อต่อบานพับ"},
-          {"snap", "สแนปล็อก"}, {"pip", "ข้อต่อขยับในชิ้นเดียว"}};
+          {"snap", "สแนปล็อก"}, {"pip", "ข้อต่อขยับในชิ้นเดียว"}, {"angle", "เหล็กฉากยึด"}};
       return QString::fromUtf8(pn.value(f.s("kind"), "ชิ้นส่วนสำเร็จรูป"));
     }
   }

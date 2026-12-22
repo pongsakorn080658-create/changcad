@@ -109,7 +109,11 @@ struct CwLayout {
   int bn = 1;
   QVector<double> brkZ;            // each floor's bracket bottom (kept on the mullion)
   double boltY() const { return gs - bo; }
-  int mullions() const;            // mullion lines (unitized: each is two halves)
+  int mullions() const;
+  // where a bay's transoms start and end along its side: at the mullion faces, a corner post's face, or past the
+  // mullion the side before put on a shared corner
+  double transomFrom(const CwSide& S, int k) const;
+  double transomTo(const CwSide& S, int k) const;            // mullion lines (unitized: each is two halves)
   int posts() const;
   // the horizontal members of one bay (and one unit band for unitized walls), bottom to top
   QVector<CwCut> cuts(int side, int bay, int band = -1) const;
@@ -136,6 +140,29 @@ struct AngleHole {
   double x = 0, z = 0, d = 12, slot = 0;
   bool vertical = false;
 };
+// a standalone angle bracket (FT::Part kind "angle"): its holes on each leg from its settings
+// a, b legs, t thickness, h length · per leg (A, B): n holes, Ø, distance from the heel, spacing, slot length and direction
+void angleHoles(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB);
+
+// ---------------------------------------------------------------- reinforcement steel inside a hollow profile
+// the free space inside a hollow section: its biggest chamber, in the section's own coordinates · false if solid
+bool hollowOf(const QVector<SkShape>& loops, QRectF& hole);
+struct ReinfOpt {
+  int kind = 0;        // 0 a steel box filling the chamber, 1 a flat bar, 2 a section given
+  double clr = 2;      // clearance all round
+  double ft = 10;      // flat bar thickness
+  QString spec;        // kind 2
+};
+// the steel section for a chamber (w across, h deep) · upright: the flat bar's long side along h, else along w
+QString reinfSpec(const ReinfOpt& o, double w, double h, bool alongH);
+// a reinforcement member (FT::Member group steel, kind reinf) inside the mullion or transom of a curtain wall nearest
+// a point of the wall (s along the wall, z up) · false + why
+bool curtainReinf(const Feature& cw, const Model& m, double s, double z, const ReinfOpt& o, Feature& out, QString* why);
+// a reinforcement member's fit: inside its chamber, and the room left on each side (negative = into the wall)
+bool reinfFit(const Feature& r, const Model& m, double room[4]);
+// put a reinforcement member's ends where its start (from the host's start) and length say
+void reinfPlace(Feature& r);
+
 TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t, double h,
                           const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
 // the transom of a bay nearest a point of the wall (s along the whole wall, z up)

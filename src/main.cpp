@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QElapsedTimer>
 
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <TopExp_Explorer.hxx>
@@ -655,6 +656,89 @@ static int selftest(const QString& outDir) {
         check(at && moved && other && heads == 4 && special == 5 && tm.feats[0].err.isEmpty() && !back.S.contains("to") && L.panes().size() == 8,
               QString("transom picked and changed: found %1, moved %2, others kept %3, heads %4, listed %5, undone %6")
                   .arg(at).arg(moved).arg(other).arg(heads).arg(special).arg(!back.S.contains("to")));
+      }
+      {
+        // reinforcement steel: in a curtain wall mullion, in a transom, in an aluminium profile; all inside the chamber
+        Model rm;
+        Feature cw = cwF(rm, 0, 0);
+        cw.id = rm.newId();
+        rm.feats.push_back(cw);
+        Build::ReinfOpt o;
+        Feature rM, rT, rA;
+        QString why;
+        const bool okM = Build::curtainReinf(cw, rm, 1500, 1000, o, rM, &why);
+        const bool okT = Build::curtainReinf(cw, rm, 2200, 1230, o, rT, &why);
+        Feature al;
+        al.type = FT::Member;
+        al.S["group"] = "alu";
+        al.S["sec"] = "ALU 50x100x2";
+        al.p3 = {gp_Pnt(5000, 0, 0), gp_Pnt(5000, 0, 2400)};
+        al.body = rm.addBody("alu", "alu_white");
+        al.id = rm.newId();
+        rm.feats.push_back(al);
+        rm.rebuild();
+        const bool okA = Alu::memberReinf(rm, al.body, o, rA, &why);
+        double room[4] = {0, 0, 0, 0}, roomT[4] = {0, 0, 0, 0};
+        const bool fitM = okM && Build::reinfFit(rM, rm, room), fitT = okT && Build::reinfFit(rT, rm, roomT);
+        rM.P["len"] = 1200;
+        rM.P["a0"] = 500;
+        Build::reinfPlace(rM);
+        const double lenM = rM.p3.size() == 2 ? rM.p3[0].Distance(rM.p3[1]) : 0;
+        int bodies[3] = {0, 0, 0};
+        Feature* rs[3] = {&rM, &rT, &rA};
+        for (int i = 0; i < 3; ++i) {
+          rs[i]->body = bodies[i] = rm.addBody("reinf", "steel_galv");
+          rs[i]->id = rm.newId();
+          rm.feats.push_back(*rs[i]);
+        }
+        rm.rebuild();
+        // inside: the steel does not touch the aluminium
+        auto clash = [&](int a, int b) {
+          if (!rm.shape.contains(a) || !rm.shape.contains(b) || rm.shape[a].IsNull()) return -1.0;
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(BRepAlgoAPI_Common(rm.shape[a], rm.shape[b]).Shape(), g);
+          return g.Mass();
+        };
+        const double cM = clash(bodies[0], cw.body), cT = clash(bodies[1], cw.body), cA = clash(bodies[2], al.body);
+        int steel = 0;
+        for (const Alu::Piece& p : Alu::pieces(rm))
+          if (p.spec == rM.s("sec") || p.spec == rT.s("sec") || p.spec == rA.s("sec")) steel += p.qty;
+        bool errs = false;
+        for (const Feature& f : rm.feats) errs |= !f.err.isEmpty();
+        check(okM && okT && okA && fitM && fitT && std::abs(lenM - 1200) < 0.01 && cM >= 0 && cM < 1 && cT >= 0 && cT < 1 && cA >= 0 && cA < 1 && steel == 3 && !errs,
+              QString("reinforcement inside: mullion %1 (%2), transom %3 (%4), profile %5 (%6), clash %7 / %8 / %9, listed %10 %11")
+                  .arg(okM).arg(rM.s("sec")).arg(okT).arg(rT.s("sec")).arg(okA).arg(rA.s("sec"))
+                  .arg(cM, 0, 'f', 1).arg(cT, 0, 'f', 1).arg(cA, 0, 'f', 1).arg(steel).arg(why));
+        // a standalone angle bracket: two slots on leg A, a round hole on leg B; in the cut list with its holes
+        Model am;
+        Feature ang;
+        ang.type = FT::Part;
+        ang.S["kind"] = "angle";
+        ang.P["a"] = 100;
+        ang.P["b"] = 80;
+        ang.P["t"] = 8;
+        ang.P["h"] = 150;
+        ang.P["na"] = 2;
+        ang.P["pa"] = 80;
+        ang.P["sa"] = 20;
+        ang.P["nb"] = 1;
+        ang.body = am.addBody("angle", "steel_galv");
+        ang.id = am.newId();
+        am.feats.push_back(ang);
+        am.rebuild();
+        GProp_GProps ga;
+        if (am.shape.contains(ang.body)) BRepGProp::VolumeProperties(am.shape[ang.body], ga);
+        const double full = (100 * 8 + 72 * 8) * 150.0;
+        const double slotV = 2 * (M_PI * 49 + 20 * 14) * 8 + M_PI * 49 * 8;
+        int nh = 0, nslot = 0;
+        QString spec;
+        for (const Alu::Piece& p : Alu::pieces(am)) {
+          spec = p.spec;
+          nh += p.holes.size();
+          for (const Alu::Hole& hh : p.holes) nslot += hh.slot > 0;
+        }
+        check(std::abs(ga.Mass() - (full - slotV)) < 5 && spec == "L 100x80x8" && nh == 3 && nslot == 2,
+              QString("angle bracket: volume %1 (want %2), %3, holes %4, slots %5").arg(ga.Mass(), 0, 'f', 0).arg(full - slotV, 0, 'f', 0).arg(spec).arg(nh).arg(nslot));
       }
       {
         // ACP drawn by its section (a U, then a closed box), unrolled with its grooves; the runs edited later
