@@ -1418,7 +1418,9 @@ QVector<Piece> pieces(const Model& m) {
               } else {
                 const double slope = (cut.zR - cut.zL) / run;
                 const double ang = 90 - std::atan(std::abs(slope)) * 180 / M_PI;
-                piece("", ts, pt.kgm, span * std::sqrt(1 + slope * slope), 1, std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
+                const QString spec = cut.prof.isEmpty() ? ts : cut.prof;
+                piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, span * std::sqrt(1 + slope * slope), 1,
+                      std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
               }
             }
         }

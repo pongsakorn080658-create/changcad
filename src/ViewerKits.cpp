@@ -375,6 +375,20 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       double cs = 0, cz = 0;
       if (const int cf = curtainHit(pos, cs, cz)) {
         const Feature* f = model->feat(cf);
+        if (std::lround(tp.value("div.mode")) == 5) {
+          // pick a transom to change: its profile and its level show in the panel
+          int sd = -1, bay = -1;
+          Build::CwCut cut;
+          if (!Build::curtainTransomAt(*f, *model, cs, cz, sd, bay, cut)) {
+            setStatus("ชี้ที่ทรานซัม (หรือคานบน / คานล่าง) ของช่องที่จะแก้ แล้วคลิก");
+            return true;
+          }
+          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org;
+          showCwSel();
+          setStatus(QString("เลือกทรานซัมช่องนี้ที่ +%1 แล้ว · เปลี่ยนโปรไฟล์ / ระดับในแผงค่าทางขวา").arg(n0(std::round((cut.zL + cut.zR) / 2))));
+          emit transomPicked();
+          return true;
+        }
         Feature g;
         double line[4];
         QString what;
@@ -393,8 +407,8 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
         setStatus("คลิกบนวงกบหรือกระจกของชุดประตูหน้าต่าง ตรงที่จะแบ่งช่อง");
         return true;
       }
-      if (std::lround(tp.value("div.mode")) == 4) {
-        setStatus("ลากทรานซัม 2 จุด ใช้กับผนังกระจก · กรอบประตูหน้าต่างใช้ เพิ่มคานกลาง");
+      if (std::lround(tp.value("div.mode")) >= 4) {
+        setStatus("โหมดนี้ใช้กับผนังกระจก · กรอบประตูหน้าต่างใช้ เพิ่มคานกลาง / เปลี่ยนชนิดช่อง");
         return true;
       }
       double x, y;
@@ -448,9 +462,48 @@ bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, dou
   return Build::curtainEdit(g, *model, mode, s, z, tp.value("div.ang"), tp.value("div.bay") > 0.5, tp.value("div.snap"), line, &what);
 }
 
+// the picked transom shown on its wall
+void Viewer::showCwSel() {
+  const Feature* f = cwSelF ? model->feat(cwSelF) : nullptr;
+  if (!f) {
+    clearPreview();
+    return;
+  }
+  const Build::CwLayout c = Build::curtainLayout(*f, *model);
+  if (cwSelSide < 0 || cwSelSide >= c.sides.size() || cwSelBay + 1 >= c.sides[cwSelSide].pos.size()) {
+    clearPreview();
+    return;
+  }
+  const Build::CwSide& S = c.sides[cwSelSide];
+  for (int bnd = 0; bnd < c.bands(); ++bnd)
+    for (const Build::CwCut& q : c.cuts(cwSelSide, cwSelBay, c.unit ? bnd : -1))
+      if (std::abs(q.org - cwSelOrg) < 1 && q.kind < 2) {
+        TopoDS_Shape st = Build::curtainStrip(*f, *model, S.s + S.pos[cwSelBay], q.zL, S.s + S.pos[cwSelBay + 1], q.zR);
+        if (!st.IsNull()) showPreview(st, true, rgb(ORANGE));
+        return;
+      }
+  clearPreview();
+}
+
 // the divide tool: what a click here would do, shown on the frame
 void Viewer::divideHover(const QPoint& pos) {
   double cs = 0, cz = 0;
+  if (std::lround(tp.value("div.mode")) == 5) {
+    const int cf = curtainHit(pos, cs, cz);
+    int sd = -1, bay = -1;
+    Build::CwCut cut;
+    const Feature* f = cf ? model->feat(cf) : nullptr;
+    if (f && Build::curtainTransomAt(*f, *model, cs, cz, sd, bay, cut)) {
+      const Build::CwLayout c = Build::curtainLayout(*f, *model);
+      const Build::CwSide& S = c.sides[sd];
+      TopoDS_Shape st = Build::curtainStrip(*f, *model, S.s + S.pos[bay], cut.zL, S.s + S.pos[bay + 1], cut.zR);
+      if (!st.IsNull()) showPreview(st, true, rgb(BLUE2));
+      setStatus(QString("ทรานซัม +%1 · %2 · คลิกเพื่อเลือกแก้").arg(n0(std::round((cut.zL + cut.zR) / 2)), cut.prof.isEmpty() ? f->s("t", "TR 65x100x2.2") : cut.prof));
+    } else {
+      showCwSel();
+    }
+    return;
+  }
   if (const int cf = curtainHit(pos, cs, cz)) {
     const Feature* f = model->feat(cf);
     const int mode = int(std::lround(tp.value("div.mode")));

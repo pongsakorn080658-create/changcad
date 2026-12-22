@@ -69,6 +69,9 @@ struct CwCut {
   double zL = 0, zR = 0;  // centre height at the bay's left and right line (different = sloped)
   double half = 0;        // half the member's height
   int kind = 0;           // 0 transom, 1 drawn / sloped transom, 2 unit sill, 3 unit gutter (stack joint)
+  double org = 0;         // its centre before a change made to this one (moved / other profile)
+  QString prof;           // its own profile (empty: the wall's transom)
+  bool changed = false;
 };
 struct CwSide {
   gp_Pnt A;
@@ -86,6 +89,13 @@ struct CwLayout {
   QVector<double> levels, trs;
   QVector<CwSide> sides;
   QVector<QVector<double>> lines;  // drawn transoms: s0, z0, s1, z1 along the whole wall
+  struct TrChange {                // one transom (a bay's, or one level in every bay: side = bay = -1) moved / given a profile
+    int side = -1, bay = -1;
+    double z0 = 0, z1 = 0;
+    QString prof;
+  };
+  QVector<TrChange> changes;
+  QMap<QString, double> profHalf;  // half the height of each profile given to a transom
   int corner = 0;                  // 0 one mullion, 1 two mullions, 2 corner post
   double cs = 100;
   QString post;                    // the corner post's section (a library profile, or ALU cs x cs x 3)
@@ -128,6 +138,10 @@ struct AngleHole {
 };
 TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t, double h,
                           const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
+// the transom of a bay nearest a point of the wall (s along the whole wall, z up)
+bool curtainTransomAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& cut);
+// move one transom (this bay, or this level in every bay) and / or give it its own profile; z1 = org and no profile undoes it
+void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof);
 // a strip along the wall from (s0, z0) to (s1, z1), for showing a transom before it is made
 TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0, double s1, double z1);
 // where a point of the wall lies: side, s along the whole wall, height

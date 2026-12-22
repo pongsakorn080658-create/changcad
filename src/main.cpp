@@ -623,6 +623,40 @@ static int selftest(const QString& outDir) {
         check(ok1 && ok2 && ok3 && ok4 && ok5 && panes == 4 * 4 + 1, QString("curtain divide: %1 %2 %3 %4 %5 panes %6 · %7").arg(ok1).arg(ok2).arg(ok3).arg(ok4).arg(ok5).arg(panes).arg(f.s("tr")));
       }
       {
+        // one transom picked: moved to +1500 in its bay with its own profile; then the head of every bay given a profile
+        Model tm;
+        Feature f = cwF(tm, 0, 0);
+        int sd = -1, bay = -1;
+        Build::CwCut cut;
+        const bool at = Build::curtainTransomAt(f, tm, 2000, 1230, sd, bay, cut) && sd == 0 && bay == 1 && std::abs(cut.org - 1200) < 0.5;
+        Build::curtainSetTransom(f, sd, bay, cut.org, 1500, "ALU 50x150x2");
+        Build::CwLayout L = Build::curtainLayout(f, tm);
+        bool moved = false, other = false;
+        for (const Build::CwCut& c : L.cuts(0, 1))
+          if (std::abs(c.zL - 1500) < 0.5 && c.prof == "ALU 50x150x2" && std::abs(c.half - 25) < 0.5) moved = true;
+        for (const Build::CwCut& c : L.cuts(0, 0))
+          if (std::abs(c.zL - 1200) < 0.5 && c.prof.isEmpty()) other = true;
+        const double head = L.cuts(0, 0).last().org;
+        Build::curtainSetTransom(f, -1, -1, head, head, "ALU 44.5x101.6x1.6");
+        L = Build::curtainLayout(f, tm);
+        int heads = 0;
+        for (int i = 0; i < L.sides.size(); ++i)
+          for (int k = 0; k + 1 < L.sides[i].pos.size(); ++k)
+            if (L.cuts(i, k).last().prof == "ALU 44.5x101.6x1.6") ++heads;
+        f.id = tm.newId();
+        tm.feats.push_back(f);
+        tm.rebuild();
+        int special = 0;
+        for (const Alu::Piece& p : Alu::pieces(tm))
+          if (p.spec == "ALU 50x150x2" || p.spec == "ALU 44.5x101.6x1.6") special += p.qty;
+        Feature back = f;
+        Build::curtainSetTransom(back, sd, bay, 1200, 1200, QString());
+        Build::curtainSetTransom(back, -1, -1, head, head, QString());
+        check(at && moved && other && heads == 4 && special == 5 && tm.feats[0].err.isEmpty() && !back.S.contains("to") && L.panes().size() == 8,
+              QString("transom picked and changed: found %1, moved %2, others kept %3, heads %4, listed %5, undone %6")
+                  .arg(at).arg(moved).arg(other).arg(heads).arg(special).arg(!back.S.contains("to")));
+      }
+      {
         // ACP drawn by its section (a U, then a closed box), unrolled with its grooves; the runs edited later
         Model sm;
         Feature u;

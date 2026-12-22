@@ -1546,9 +1546,87 @@ void MainWindow::fillToolSettings() {
     }
     case Tool::Divide: {
       sub->setText("แบ่งกรอบประตูหน้าต่าง / ผนังกระจก เป็นช่อง");
-      tchoice("คลิกแล้ว", "div.mode", {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง / ทรานซัม", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง / ทรานซัม", "ลากทรานซัม 2 จุด (ผนังกระจก)"},
-              {0, 1, 2, 3, 4}, true);
+      tchoice("คลิกแล้ว", "div.mode",
+              {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง / ทรานซัม", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง / ทรานซัม", "ลากทรานซัม 2 จุด (ผนังกระจก)",
+               "เลือกทรานซัม เปลี่ยนโปรไฟล์ / ระดับ (ผนังกระจก)"},
+              {0, 1, 2, 3, 4, 5}, true);
       const int dm = int(std::lround(view->tp.value("div.mode")));
+      const Feature* cwf = dm == 5 && view->cwSelF ? model.feat(view->cwSelF) : nullptr;
+      if (cwf) {
+        // the picked transom: its profile and level, for this bay or this level in every bay
+        const Build::CwLayout c = Build::curtainLayout(*cwf, model);
+        Build::CwCut cut;
+        bool found = false;
+        if (view->cwSelSide >= 0 && view->cwSelSide < c.sides.size())
+          for (int bnd = 0; bnd < c.bands() && !found; ++bnd)
+            for (const Build::CwCut& q : c.cuts(view->cwSelSide, view->cwSelBay, c.unit ? bnd : -1))
+              if (std::abs(q.org - view->cwSelOrg) < 1 && q.kind < 2) {
+                cut = q;
+                found = true;
+                break;
+              }
+        if (found) {
+          const int fid = cwf->id, sd = view->cwSelSide, bay = view->cwSelBay;
+          const double org = cut.org;
+          const QString wallT = cwf->s("t", "TR 65x100x2.2");
+          QLabel* what = new QLabel(QString("<b>ทรานซัมที่เลือก</b> ด้านที่ %1 ช่องที่ %2 · ตอนนี้ +%3%4")
+                                        .arg(sd + 1).arg(bay + 1).arg(num(std::round((cut.zL + cut.zR) / 2)))
+                                        .arg(cut.changed ? QString(" (เดิม +%1)").arg(num(std::round(org))) : QString()));
+          what->setWordWrap(true);
+          form->addRow(what);
+          QComboBox* pc = new QComboBox;
+          pc->setEditable(true);
+          pc->setInsertPolicy(QComboBox::NoInsert);
+          pc->addItem("ตามผนัง · " + wallT, QString());
+          for (const Build::Preset& p : Build::presets("transom")) pc->addItem(p.label, p.name);
+          for (const Build::Preset& p : Build::presets("alu")) pc->addItem(p.label, p.name);
+          for (const ProfileDef& p : model.profiles) pc->addItem("หน้าตัดของฉัน: " + p.name, "USER:" + p.name);
+          int ci = pc->findData(cut.prof);
+          if (ci < 0) {
+            pc->addItem(cut.prof, cut.prof);
+            ci = pc->count() - 1;
+          }
+          pc->setCurrentIndex(ci);
+          pc->setToolTip("เช่น กรอบบน/ล่างของบานกระทุ้งแทนทรานซัม · เลือกจากคลัง หรือพิมพ์เอง เช่น ALU 50x100x2");
+          form->addRow("โปรไฟล์", pc);
+          QDoubleSpinBox* zb = new QDoubleSpinBox;
+          zb->setRange(-1e5, 1e6);
+          zb->setDecimals(0);
+          zb->setSuffix(mm);
+          zb->setValue(std::round((cut.zL + cut.zR) / 2));
+          zb->setToolTip("ระดับกึ่งกลางทรานซัม นับจากล่างผนัง");
+          form->addRow("ระดับ (กึ่งกลาง)", zb);
+          QComboBox* sc = new QComboBox;
+          sc->addItems({"เฉพาะช่องนี้", "ทุกช่องที่ระดับเดียวกัน"});
+          form->addRow("ใช้กับ", sc);
+          QWidget* bw = new QWidget;
+          QHBoxLayout* bl = new QHBoxLayout(bw);
+          bl->setContentsMargins(0, 0, 0, 0);
+          QPushButton* ap = new QPushButton("ใช้");
+          ap->setObjectName("primary");
+          QPushButton* rs = new QPushButton("คืนค่าเดิม");
+          bl->addWidget(ap);
+          bl->addWidget(rs);
+          form->addRow(bw);
+          auto apply = [this, fid, sd, bay, org, pc, zb, sc](bool reset) {
+            Feature* g0 = model.feat(fid);
+            if (!g0) return;
+            Feature g = *g0;
+            QString prof = pc->currentData().toString();
+            if (pc->currentText() != pc->itemText(pc->currentIndex())) prof = pc->currentText().trimmed();
+            const bool row = sc->currentIndex() == 1;
+            if (reset) {
+              Build::curtainSetTransom(g, sd, bay, org, org, QString());
+              Build::curtainSetTransom(g, -1, -1, org, org, QString());
+            } else {
+              Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, zb->value(), prof);
+            }
+            emit view->editFeature(g, reset ? QString("คืนทรานซัมเป็นค่าเดิม") : QString("แก้ทรานซัม%1").arg(row ? " ทุกช่องระดับนี้" : "ช่องนี้"));
+          };
+          connect(ap, &QPushButton::clicked, this, [apply] { apply(false); });
+          connect(rs, &QPushButton::clicked, this, [apply] { apply(true); });
+        }
+      }
       if (dm == 2) tchoice("ชนิดช่อง", "div.cell", Alu::cellNames(), {0, 1, 2, 3, 4});
       if (dm < 2) tcheck("แบ่งช่องเท่ากันทั้งแถว (ประตูหน้าต่าง)", "div.equal");
       if (dm == 1) {
@@ -1561,7 +1639,8 @@ void MainWindow::fillToolSettings() {
       QLabel* i = new QLabel("<b>ประตูหน้าต่าง</b> คลิกบนกรอบหรือกระจกของชุดประตูหน้าต่าง · เห็นเส้นแบ่งตัวอย่างก่อนคลิก · "
                              "แต่ละช่องเป็น ช่องแสงติดตาย บานเลื่อน บานเปิด บานกระทุ้ง หรือบานประตู (แถวล่าง)<br><br>"
                              "<b>ผนังกระจก</b> เพิ่มคานกลาง = คลิกที่ความสูงที่ต้องการ (ทั้งแนว หรือเฉพาะช่อง ใส่มุมเอียงได้) · "
-                             "ลากทรานซัม 2 จุด = คลิกต้นและปลาย ได้ทรานซัมเอียงตามเส้น · ลบ = ชี้ที่ทรานซัมแล้วคลิก · Ctrl+Z ย้อนได้");
+                             "ลากทรานซัม 2 จุด = คลิกต้นและปลาย ได้ทรานซัมเอียงตามเส้น · ลบ = ชี้ที่ทรานซัมแล้วคลิก · "
+                             "เลือกทรานซัม = คลิกทรานซัมช่องไหนก็ได้ (คานบน/ล่างด้วย) แล้วเปลี่ยนโปรไฟล์ (เช่น กรอบบานกระทุ้งแทนทรานซัม) และระดับ · Ctrl+Z ย้อนได้");
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);

@@ -142,6 +142,7 @@ signals:
   void sectionChanged(int axis, int percent);  // the cut moved by the section tool (for the bottom bar)
   void planMoved(int planId, gp_Vec by);  // a CAD drawing moved by two points  // stretch / shorten a member at one end to a new length
   void divideAt(int feat, double x, double y);  // a click on a door / window frame with the divide tool (mm from its bottom left)
+  void transomPicked();                           // a curtain wall transom picked for changing (divide tool)
   void editFeature(Feature f, QString what);     // a step changed in place (as one undo step)
 
 protected:
@@ -272,6 +273,12 @@ private:
   int secStage = 0;
   // divide tool on a curtain wall: the first point of a two-point transom
   int cwFid = 0;
+public:
+  // the divide tool's picked transom (mode 5): its wall, side, bay and centre before any change
+  int cwSelF = 0, cwSelSide = -1, cwSelBay = -1;
+  double cwSelOrg = 0;
+  void showCwSel();
+private:
   double cwS = 0, cwZ = 0;
   int curtainHit(const QPoint& pos, double& s, double& z);
   bool curtainDivide(const Feature& f, double s, double z, Feature& g, double line[4], QString& what);

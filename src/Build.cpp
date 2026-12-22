@@ -706,6 +706,23 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     if (z > c.wT && z < c.H - c.wT) c.trs.push_back(z);
   std::sort(c.trs.begin(), c.trs.end());
   c.lines = transomLines(f.s("tl"));
+  for (const QString& part : f.s("to").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() < 4) continue;
+    CwLayout::TrChange ch;
+    ch.side = q[0].trimmed().toInt();
+    ch.bay = q[1].trimmed().toInt();
+    ch.z0 = q[2].trimmed().toDouble();
+    ch.z1 = q[3].trimmed().toDouble();
+    ch.prof = q.size() > 4 ? q[4].trimmed() : QString();
+    c.changes.push_back(ch);
+    if (!ch.prof.isEmpty() && !c.profHalf.contains(ch.prof)) {
+      QVector<SkShape> l;
+      QRectF b;
+      const bool qt = (int(std::lround(f.p("trot") / 90.0)) % 2) != 0;
+      c.profHalf[ch.prof] = section(ch.prof, m, &f, l, b) ? (qt ? b.height() : b.width()) / 2 : c.wT / 2;
+    }
+  }
   c.corner = std::clamp(int(std::lround(f.p("corner", 0))), 0, 2);
   c.cs = std::max(40.0, f.p("cs", 100));
   c.post = f.s("cp", QString("ALU %1x%1x3").arg(QString::number(std::round(c.cs))));
@@ -861,8 +878,68 @@ QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
   }
   if (unit) out.push_back(flat(zt - ug / 2 - gutH / 2, gutH / 2, 3));
   else out.push_back(flat(H - wT / 2, wT / 2, 0));
+  // transoms moved or given their own profile: this bay's change first, then one for the level in every bay
+  for (CwCut& c : out) {
+    c.org = (c.zL + c.zR) / 2;
+    if (c.kind >= 2) continue;
+    const TrChange* best = nullptr;
+    for (const TrChange& ch : changes) {
+      if (std::abs(ch.z0 - c.org) > 1) continue;
+      if (ch.side == side && ch.bay == bay) {
+        best = &ch;
+        break;
+      }
+      if (ch.side < 0 && !best) best = &ch;
+    }
+    if (!best) continue;
+    const double dz = best->z1 - best->z0;
+    c.zL += dz;
+    c.zR += dz;
+    c.prof = best->prof;
+    if (!c.prof.isEmpty()) c.half = profHalf.value(c.prof, c.half);
+    c.changed = true;
+  }
   std::sort(out.begin(), out.end(), [](const CwCut& a, const CwCut& b) { return a.zL + a.zR < b.zL + b.zR; });
   return out;
+}
+
+bool curtainTransomAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& cut) {
+  const CwLayout c = curtainLayout(f, m);
+  for (int i = 0; i < c.sides.size(); ++i) {
+    const CwSide& S = c.sides[i];
+    for (int k = 0; k + 1 < S.pos.size(); ++k) {
+      const double b0 = S.s + S.pos[k], b1 = S.s + S.pos[k + 1];
+      if (s < b0 - 1 || s > b1 + 1) continue;
+      double best = 1e18;
+      for (int bnd = 0; bnd < c.bands(); ++bnd)
+        for (const CwCut& q : c.cuts(i, k, c.unit ? bnd : -1)) {
+          if (q.kind >= 2) continue;
+          const double zz = q.zL + (q.zR - q.zL) * (s - b0) / (b1 - b0);
+          const double d = std::abs(zz - z);
+          if (d < std::max(60.0, q.half + 20) && d < best) {
+            best = d;
+            cut = q;
+            side = i;
+            bay = k;
+          }
+        }
+      if (best < 1e17) return true;
+    }
+  }
+  return false;
+}
+
+void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof) {
+  QStringList keep;
+  for (const QString& part : f.s("to").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() >= 4 && q[0].trimmed().toInt() == side && q[1].trimmed().toInt() == bay && std::abs(q[2].trimmed().toDouble() - org) < 1) continue;
+    keep << part.trimmed();
+  }
+  if (std::abs(z1 - org) > 0.05 || !prof.trimmed().isEmpty())
+    keep << QString("%1|%2|%3|%4|%5").arg(side).arg(bay).arg(QString::number(org, 'f', 1), QString::number(z1, 'f', 1), prof.trimmed());
+  if (keep.isEmpty()) f.S.remove("to");
+  else f.S["to"] = keep.join("; ");
 }
 
 QVector<CwLayout::Pane> CwLayout::panes() const {
@@ -1144,6 +1221,21 @@ static Parts curtain(const Feature& f, const Model& m) {
   QVector<SkShape> secM, secT;
   for (const SkShape& s : lm) secM.push_back(moved(s, -bm.center().x(), -bm.top()));  // front face on the line
   for (const SkShape& s : lt) secT.push_back(moved(s, -bt.center().x(), -bt.top()));
+  // a profile given to one transom: its section as the wall's transom is set (turned, flipped), front face on the line
+  QMap<QString, QVector<SkShape>> secCache;
+  auto secOf = [&](const QString& name) -> const QVector<SkShape>& {
+    auto it = secCache.find(name);
+    if (it != secCache.end()) return it.value();
+    QVector<SkShape> l, outL;
+    QRectF b;
+    if (section(name, m, &f, l, b)) {
+      turnAll(l, b, f.p("trot"), f.p("tflip") > 0.5);
+      for (const SkShape& sh : l) outL.push_back(moved(sh, -b.center().x(), -b.top()));
+    } else {
+      outL = secT;
+    }
+    return secCache.insert(name, outL).value();
+  };
   const gp_Dir Z = f.pl.n;
   const double side = f.p("side", 1) >= 0 ? 1 : -1;
   const double gOut = c.gy + gt;
@@ -1308,6 +1400,7 @@ static Parts curtain(const Feature& f, const Model& m) {
       if (m1 - m0 < 1) continue;
       // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
       auto member = [&](const CwCut& cut) {
+        const QVector<SkShape>& sec = cut.prof.isEmpty() ? secT : secOf(cut.prof);
         const double slope = (cut.zR - cut.zL) / (s1 - s0);
         const double za = cut.zL + slope * (m0 - s0), zb = cut.zL + slope * (m1 - s0);
         if (cut.kind == 2 || cut.kind == 3) {  // unit sill / gutter (stack joint)
@@ -1330,7 +1423,7 @@ static Parts curtain(const Feature& f, const Model& m) {
         pl.o = p0;
         pl.n = ax;
         pl.x = gp_Dir(xv);
-        TopoDS_Shape face = sectionFace(secT, pl);
+        TopoDS_Shape face = sectionFace(sec, pl);
         if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, run).Shape());
       };
       for (int bnd = 0; bnd < c.bands(); ++bnd)

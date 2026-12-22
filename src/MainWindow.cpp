@@ -408,7 +408,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     const Feature* f = model.feat(g.id);
     if (f && !f->err.isEmpty()) toast(f->err, true);
     else toast(what + " · Ctrl+Z ย้อนได้");
+    if (view->cwSelF == g.id) {
+      view->showCwSel();
+      fillProps();
+    }
   });
+  connect(view, &Viewer::transomPicked, this, [this] { fillProps(); });
   connect(view, &Viewer::stretchMember, this, &MainWindow::onStretch);
   connect(view, &Viewer::planMoved, this, &MainWindow::onPlanMoved);
   connect(view, &Viewer::addDim, this, [this](Dim d) {
