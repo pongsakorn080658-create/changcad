@@ -645,12 +645,12 @@ static void armParts(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double 
     // bolts through leg B and the arm: head on the far side, nut on the leg
     for (const AngleHole& q : g.hb) {
       const double db = std::max(4.0, q.d - 2);
-      const gp_Pnt c = at(0, q.x, q.z), far = c.Translated(gp_Vec(s) * (-2 * g.halfW));
+      const gp_Pnt c = at(0, q.x, q.z), farEnd = c.Translated(gp_Vec(s) * (-2 * g.halfW));
       const gp_Dir back(-gp_Vec(s));
-      bolts.push_back(hexPrism(far, back, g.n, db * 1.6, db * 0.7));
-      bolts.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(far, s), db / 2, 2 * g.halfW + g.t + db * 1.2).Shape());
+      bolts.push_back(hexPrism(farEnd, back, g.n, db * 1.6, db * 0.7));
+      bolts.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(farEnd, s), db / 2, 2 * g.halfW + g.t + db * 1.2).Shape());
       bolts.push_back(hexPrism(c.Translated(gp_Vec(s) * g.t), s, g.n, db * 1.6, db * 0.8));
-      if (side == 0) drill.Append(BRepPrimAPI_MakeCylinder(gp_Ax2(far.Translated(gp_Vec(s) * -2), s), q.d / 2, 2 * g.halfW + 4).Shape());
+      if (side == 0) drill.Append(BRepPrimAPI_MakeCylinder(gp_Ax2(farEnd.Translated(gp_Vec(s) * -2), s), q.d / 2, 2 * g.halfW + 4).Shape());
     }
   }
   // the arm drilled for the bolts
