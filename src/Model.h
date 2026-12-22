@@ -227,6 +227,13 @@ public:
   bool layerVisible(const QString& layer) const { return !hiddenLayers.contains(layer); }
   bool bodyShown(const Body& b) const { return b.visible && layerVisible(b.layer); }
   void deleteBody(int id);                          // remove a part and the steps that made it
+  // moving parts moves their own placement (the planes, paths and faces of every step that made them), so every tool
+  // works on them where they are now. false (with the reason, nothing changed) when that can't be done: mirrored,
+  // turned about a tilted axis, or tied to a part that stays (then a move step is used). apply = false only checks
+  bool movePlacement(const QVector<int>& bodies, const gp_Trsf& t, QString* why = nullptr, bool apply = true);
+  // copies made parts of their own: the steps that made the originals repeated for the copies (moved), in place of
+  // the copy steps, so each copy is edited on its own. false (nothing changed) when they stay linked to the original
+  bool unlinkCopies(const QVector<int>& copyFeats, QString* why = nullptr, bool apply = true);
 
   // assembly
   Joint* joint(int id);

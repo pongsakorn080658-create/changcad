@@ -15,7 +15,7 @@ find_package(OpenCASCADE REQUIRED)
 
 add_executable(changcad WIN32 MACOSX_BUNDLE
   src/main.cpp
-  src/Model.h src/Model.cpp
+  src/Model.h src/Model.cpp src/ModelPlace.cpp
   src/Materials.h src/Materials.cpp
   src/Viewer.h src/Viewer.cpp src/ViewerTools.cpp src/ViewerPrs.h
   src/FileIO.h src/FileIO.cpp

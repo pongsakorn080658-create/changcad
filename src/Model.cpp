@@ -889,8 +889,11 @@ TopoDS_Shape Model::tool(Feature& f) {
       }
       return unify(out);
     }
-    case FT::Import:
-      return textToShape(f.data);
+    case FT::Import: {
+      // where it was moved to (its own placement, no move step)
+      TopoDS_Shape s = textToShape(f.data);
+      return s.IsNull() || f.trsf.Form() == gp_Identity ? s : s.Moved(TopLoc_Location(f.trsf));
+    }
     default:
       return TopoDS_Shape();
   }

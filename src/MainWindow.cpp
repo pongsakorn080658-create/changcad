@@ -2041,6 +2041,16 @@ void MainWindow::setTool(Tool t) {
 }
 
 void MainWindow::onCommit(Feature f) {
+  // a move moves the part's own placement (no move step), so every tool works on it where it is now
+  if (f.type == FT::Move && model.stopAt < 0 && model.movePlacement({f.body}, f.trsf, nullptr, false)) {
+    pushUndo();
+    model.movePlacement({f.body}, f.trsf);
+    selFeature = 0;
+    rebuild();
+    const bool turn = std::abs(f.trsf.GetRotation().GetRotationAngle()) > 1e-9;
+    toast(turn ? "หมุนแล้ว · Ctrl+Z ย้อน" : "ย้ายแล้ว · Ctrl+Z ย้อน");
+    return;
+  }
   // moving the same part again: one step, not many
   if (f.type == FT::Move && !model.feats.isEmpty() && model.feats.last().type == FT::Move && model.feats.last().body == f.body &&
       model.stopAt < 0) {
@@ -2054,9 +2064,20 @@ void MainWindow::onCommit(Feature f) {
   f.id = model.newId();
   if (assignParts(f)) {
     model.feats.push_back(f);
+    // a copy is a part of its own (the steps that made the original, repeated), unless asked to follow the original
+    QString linkWhy;
+    const bool own = f.type == FT::Copy && copyOwn(QVector<int>{f.id}, &linkWhy);
     // building tools stay on: keep the panel on the tool's settings unless the step needs fixing
     selFeature = 0;
     rebuild();
+    if (own) {
+      toast("คัดลอกเป็นชิ้นใหม่แล้ว แก้ได้อิสระ · คลิกวางต่อได้อีก · Esc จบ");
+      return;
+    }
+    if (!linkWhy.isEmpty()) {
+      toast("คัดลอกแล้ว (แบบตามต้นแบบ เพราะ" + linkWhy + ") · Ctrl+Z ย้อน");
+      return;
+    }
     const Feature* nf = model.feat(f.id);
     if (nf && !nf->err.isEmpty()) {
       selFeature = f.id;

@@ -245,8 +245,36 @@ bool MainWindow::assignParts(Feature& f) {
   }
 }
 
+// copies made parts of their own unless the copy tool is set to follow the original; why: the reason they stay linked
+bool MainWindow::copyOwn(const QVector<int>& copyFeats, QString* why) {
+  if (model.stopAt >= 0 || view->tp.value("copy.link") > 0.5) return false;
+  QString w;
+  if (model.unlinkCopies(copyFeats, &w)) return true;
+  if (why) *why = w;
+  return false;
+}
+
 void MainWindow::onCommitMany(QVector<Feature> fs, QString what) {
   if (fs.isEmpty()) return;
+  // parts moved together: their own placement moved (no move steps)
+  {
+    QVector<int> ids;
+    bool moves = model.stopAt < 0;
+    for (const Feature& f : fs) {
+      moves = moves && f.type == FT::Move && f.trsf.TranslationPart().IsEqual(fs[0].trsf.TranslationPart(), 1e-6) &&
+              std::abs(f.trsf.GetRotation().GetRotationAngle() - fs[0].trsf.GetRotation().GetRotationAngle()) < 1e-9 &&
+              f.trsf.IsNegative() == fs[0].trsf.IsNegative();
+      ids.push_back(f.body);
+    }
+    if (moves && model.movePlacement(ids, fs[0].trsf, nullptr, false)) {
+      pushUndo();
+      model.movePlacement(ids, fs[0].trsf);
+      selFeature = 0;
+      rebuild();
+      toast(what + " · Ctrl+Z ย้อนได้ทีเดียว");
+      return;
+    }
+  }
   pushUndo();
   QMap<QString, int> setOf;  // parts copied together (frame + glass + brackets) stay together
   for (Feature& f : fs) {
@@ -260,8 +288,32 @@ void MainWindow::onCommitMany(QVector<Feature> fs, QString what) {
     }
     model.feats.push_back(f);
   }
+  // copies: parts of their own, copy by copy (a set copied together is repeated together)
+  QString linkWhy;
+  bool own = false;
+  {
+    QMap<int, QVector<int>> bySet;  // copies of one placement (same move) are done together
+    QVector<int> order;
+    for (const Feature& f : fs)
+      if (f.type == FT::Copy) {
+        int key = -1;
+        for (int k : order)
+          if (const Feature* g = model.feat(bySet[k].first()))
+            if (g->trsf.TranslationPart().IsEqual(f.trsf.TranslationPart(), 1e-6) &&
+                std::abs(g->trsf.GetRotation().GetRotationAngle() - f.trsf.GetRotation().GetRotationAngle()) < 1e-9)
+              key = k;
+        if (key < 0) {
+          key = order.size();
+          order.push_back(key);
+        }
+        bySet[key].push_back(f.id);
+      }
+    for (int k : order) own = copyOwn(bySet[k], &linkWhy) || own;
+  }
   selFeature = 0;
   rebuild();
+  if (!linkWhy.isEmpty()) what += " (บางชิ้นคัดลอกแบบตามต้นแบบ เพราะ" + linkWhy + ")";
+  else if (own) what += " เป็นชิ้นใหม่ แก้ได้อิสระ";
   toast(what + " · Ctrl+Z ย้อนได้ทีเดียว");
 }
 
@@ -1159,10 +1211,17 @@ void MainWindow::fillToolSettings() {
                              "หรือพิมพ์ระยะแล้ว Enter<br><br><b>ล็อคแกน</b> กดลูกศร → แกนแดง X · ← แกนเขียว Y · ↑ แกนน้ำเงิน Z · ↓ ปลดล็อค · "
                              "หรือกด Shift ค้างเพื่อล็อคแนวที่ขึ้นอยู่<br><br><b>พิมพ์</b> 1500 = ระยะตามแนวเมาส์ · 1000,500,0 = ระยะ X,Y,Z · "
                              "r90 = หมุน 90° รอบแกน Z · rx90 = รอบแกน X · ry90 = รอบแกน Y (หมุนรอบจุดจับ)" +
-                             QString(t == Tool::Copy ? " · 3000*4 = สำเนา 4 ชิ้น" : ""));
+                             QString(t == Tool::Copy ? " · 3000*4 = สำเนา 4 ชิ้น" : "") +
+                             QString(t == Tool::Copy ? "<br><br>ชิ้นที่คัดลอกเป็นชิ้นใหม่ของมันเอง แก้ขนาด หน้าตัด ช่องแบ่ง ได้อิสระ"
+                                                     : "<br><br>ย้ายแล้วแก้ต่อได้ทุกอย่างตรงที่ใหม่ (คลิกทรานซัม แบ่งช่อง ฯลฯ)"));
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);
+      if (t == Tool::Copy) {
+        tcheck("คัดลอกแบบตามต้นแบบ (แก้ต้นแบบแล้วสำเนาเปลี่ยนตาม)", "copy.link");
+        propsLay->addLayout(form);
+        return;
+      }
       delete form;
       return;
     }
@@ -1231,7 +1290,8 @@ void MainWindow::fillToolSettings() {
         fl->addRow("แกนหมุน", ax);
         propsLay->addLayout(fl);
       }
-      QLabel* i = new QLabel(how + "<br><br>ชิ้นที่สร้างมาด้วยกัน (โครง + กระจก + ขายึด, แผ่นเหล็ก + น็อต) จะไปด้วยกันทั้งชุด");
+      QLabel* i = new QLabel(how + "<br><br>ชิ้นที่สร้างมาด้วยกัน (โครง + กระจก + ขายึด, แผ่นเหล็ก + น็อต) จะไปด้วยกันทั้งชุด · "
+                                   "ชิ้นที่คัดลอกเป็นชิ้นใหม่แก้ได้อิสระ (ชิ้นที่สะท้อนยังตามต้นแบบ)");
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);
@@ -3185,6 +3245,34 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       num2("ระยะ Z", t.Z(), -1e7, 1e7, 1, mm, setT(2));
       double ang = f.trsf.GetRotation().GetRotationAngle() * 180 / M_PI;
       if (std::abs(ang) > 1e-6) info(QString("หมุน %1°").arg(num(ang)));
+      if (f.type == FT::Copy) {
+        // a copy that follows its original: made a part of its own (with the parts copied with it)
+        info("สำเนาแบบตามต้นแบบ: ขนาดและหน้าตัดแก้ที่ชิ้นต้นแบบ แล้วสำเนาเปลี่ยนตาม");
+        QPushButton* un = new QPushButton("แยกเป็นชิ้นอิสระ (แก้ได้เอง)");
+        connect(un, &QPushButton::clicked, this, [this, id] {
+          QTimer::singleShot(0, this, [this, id] {
+            const Feature* c = model.feat(id);
+            if (!c) return;
+            QVector<int> ids{id};
+            const Body* cb = model.body(c->body);
+            for (const Feature& g : model.feats) {
+              const Body* gb = g.type == FT::Copy && g.id != id ? model.body(g.body) : nullptr;
+              if (gb && cb && cb->set && gb->set == cb->set && g.trsf.TranslationPart().IsEqual(c->trsf.TranslationPart(), 1e-6)) ids.push_back(g.id);
+            }
+            QString why;
+            if (!model.unlinkCopies(ids, &why, false)) {
+              toast("แยกไม่ได้: " + why, true);
+              return;
+            }
+            pushUndo();
+            model.unlinkCopies(ids);
+            selFeature = 0;
+            rebuild();
+            toast("แยกเป็นชิ้นอิสระแล้ว แก้ได้เอง · Ctrl+Z ย้อน");
+          });
+        });
+        form->addRow(un);
+      }
       break;
     }
     case FT::Boolean: {

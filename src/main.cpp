@@ -914,6 +914,113 @@ static int selftest(const QString& outDir) {
                   .arg(L0.nose).arg(nm.feats[0].err));
       }
       {
+        // moving parts moves their own placement (no move step): a transom is found where the wall is now; a copy is
+        // a part of its own: the steps that made it repeated, changed on its own
+        Model mv;
+        Feature f = cwF(mv, 0, 0);
+        f.id = mv.newId();
+        mv.feats.push_back(f);
+        Feature w;
+        w.type = FT::Wall;
+        w.pts = {{0, 5000}, {4000, 5000}};
+        w.th = 200;
+        w.h = 2800;
+        w.body = mv.addBody("wall", "plaster");
+        w.id = mv.newId();
+        mv.feats.push_back(w);
+        Feature ho;
+        ho.type = FT::Hole;
+        ho.body = w.body;
+        ho.pl.o = gp_Pnt(2000, 4900, 1400);
+        ho.pl.n = gp_Dir(0, -1, 0);
+        ho.pl.x = gp_Dir(1, 0, 0);
+        ho.dia = 300;
+        ho.depth = 0;
+        ho.id = mv.newId();
+        mv.feats.push_back(ho);
+        mv.rebuild();
+        auto volM = [&](int id) {
+          GProp_GProps g;
+          if (mv.shape.contains(id)) BRepGProp::VolumeProperties(mv.shape[id], g);
+          return std::abs(g.Mass());
+        };
+        auto mid = [&](int id) {
+          Bnd_Box b;
+          if (mv.shape.contains(id)) BRepBndLib::Add(mv.shape[id], b);
+          double a0, a1, a2, b0, b1, b2;
+          if (b.IsVoid()) return gp_Pnt();
+          b.Get(a0, a1, a2, b0, b1, b2);
+          return gp_Pnt((a0 + b0) / 2, (a1 + b1) / 2, (a2 + b2) / 2);
+        };
+        const double vF = volM(f.body), vW = volM(w.body);
+        const gp_Pnt cF = mid(f.body), cW = mid(w.body);
+        gp_Trsf rot, mov;
+        rot.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), M_PI / 2);
+        mov.SetTranslation(gp_Vec(10000, 2000, 0));
+        const gp_Trsf T = mov * rot;
+        const QVector<int> set = mv.partSet(f.body);
+        gp_Trsf mir;
+        mir.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)));
+        QString why;
+        const bool mirNo = !mv.movePlacement(set, mir, &why, false);
+        const bool partNo = !mv.movePlacement({f.body}, T, nullptr, false);  // the glass and brackets stay: not alone
+        const gp_Pnt p(750, 0, 1200);
+        double s0 = 0, z0 = 0, s1 = -1, z1 = -1;
+        Build::curtainPoint(f, p, s0, z0);
+        QString w1, w2;
+        const bool moved = mv.movePlacement(set, T, &w1) && mv.movePlacement({w.body}, T, &w2);
+        if (!moved) why = QString("set %1: %2 / %3").arg(set.size()).arg(w1, w2);
+        mv.rebuild();
+        int moveSteps = 0;
+        for (const Feature& g : mv.feats) moveSteps += g.type == FT::Move;
+        Build::curtainPoint(*mv.feat(f.id), p.Transformed(T), s1, z1);
+        int sd = -1, bay = -1;
+        Build::CwCut cut;
+        const bool pick = Build::curtainTransomAt(*mv.feat(f.id), mv, s1, z1, sd, bay, cut);
+        const bool same = std::abs(volM(f.body) - vF) < 1 && std::abs(volM(w.body) - vW) < 1 && mid(f.body).Distance(cF.Transformed(T)) < 0.01 &&
+                          mid(w.body).Distance(cW.Transformed(T)) < 0.01;
+        // copy the wall (with its hole) and the curtain wall set
+        auto copyOf = [&](int src, const gp_Vec& d) {
+          Feature c;
+          c.type = FT::Copy;
+          c.src = src;
+          c.body = mv.addBody("copy", "plaster");
+          c.trsf.SetTranslation(d);
+          c.id = mv.newId();
+          mv.feats.push_back(c);
+          return c;
+        };
+        const Feature cw = copyOf(w.body, gp_Vec(0, 3000, 0));
+        const bool own1 = mv.unlinkCopies({cw.id});
+        QVector<int> cids, cbodies;
+        for (int b : set) {
+          const Feature c = copyOf(b, gp_Vec(0, -8000, 0));
+          cids.push_back(c.id);
+          cbodies.push_back(c.body);
+        }
+        const bool own2 = mv.unlinkCopies(cids);
+        mv.rebuild();
+        int walls = 0, holes = 0, curtains = 0, copies = 0;
+        for (const Feature& g : mv.feats) {
+          walls += g.type == FT::Wall;
+          holes += g.type == FT::Hole;
+          curtains += g.type == FT::Curtain;
+          copies += g.type == FT::Copy;
+        }
+        const double vC = volM(cw.body), vCF = volM(cbodies[0]);
+        for (Feature& g : mv.feats)
+          if (g.type == FT::Wall && g.body == cw.body) g.h = 2000;
+        mv.rebuild();
+        const bool alone = volM(cw.body) < vC - 1e6 && std::abs(volM(w.body) - vW) < 1;
+        check(mirNo && partNo && moved && moveSteps == 0 && std::abs(s0 - s1) < 1e-6 && std::abs(z0 - z1) < 1e-6 && pick && same && own1 && own2 &&
+                  walls == 2 && holes == 2 && curtains == 2 && copies == 0 && std::abs(vC - vW) < 1 && std::abs(vCF - vF) < 1 && alone,
+              QString("move / copy as parts of their own: mirror refused %1, part of a set refused %2, moved %3, move steps %4, "
+                      "point s %5→%6 z %7→%8, transom found %9, volumes and places %10, copies own %11 %12, walls %13 holes %14 curtains %15 "
+                      "copy steps %16, copy changed alone %17 (%18)")
+                  .arg(mirNo).arg(partNo).arg(moved).arg(moveSteps).arg(s0).arg(s1).arg(z0).arg(z1).arg(pick).arg(same).arg(own1).arg(own2)
+                  .arg(walls).arg(holes).arg(curtains).arg(copies).arg(alone).arg(why));
+      }
+      {
         // an awning in the bottom cell of bay 1 (its outer frame replacing both transoms), a casement above it shown open
         Model vm;
         Feature f = cwF(vm, 0, 0);
