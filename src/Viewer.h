@@ -400,7 +400,13 @@ private:
   int rtStage = 0;                        // 0 pick a part, 1 centre / first point, 2 reference / second point, 3 angle
   gp_Pnt rtC;
   gp_Vec rtRef;
-  int rtAxis = 2;
+  int rtAxis = 2;                         // 0 X, 1 Y, 2 Z, 3 square to a face clicked, 4 through two points clicked
+  gp_Dir rtN{0, 0, 1};                    // the axis of 3 / 4
+  gp_Dir rotN() const;                    // the axis the part turns about now
+  QString rotAxisName() const;
+public:
+  void setRotAxis(int a);                 // from the panel: a new axis (the part stays picked)
+private:
   double rtAng = 0;
   gp_Trsf rtT;
   bool rtOk = false;

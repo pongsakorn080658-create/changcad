@@ -431,6 +431,30 @@ const Viewer::BodySnap& Viewer::bodySnap(int id) {
 }
 
 static gp_Dir axisDir(int k) { return k == 0 ? gp::DX() : k == 1 ? gp::DY() : gp::DZ(); }
+
+gp_Dir Viewer::rotN() const { return rtAxis <= 2 ? axisDir(rtAxis) : rtN; }
+
+QString Viewer::rotAxisName() const {
+  static const char* axn[] = {"แกนแดง X", "แกนเขียว Y", "แกนน้ำเงิน Z", "แกนตั้งฉากกับหน้าที่คลิก", "แกนตาม 2 จุดที่คลิก"};
+  return QString::fromUtf8(axn[std::clamp(rtAxis, 0, 4)]);
+}
+
+void Viewer::setRotAxis(int a) {
+  tp["rot.axis"] = a;
+  if (cur != Tool::Rotate) return;
+  rtAxis = std::clamp(a, 0, 4);
+  if (rtAxis >= 3 || rtStage == 4) {
+    // a face / two points: the pivot and the axis are clicked again
+    if (rtStage >= 1) rtStage = 1;
+    endMovePreview();
+    clearPreview();
+    clearSnap();
+    setStatus(rtAxis == 3 ? "คลิกบนหน้าของชิ้นงาน ตรงจุดหมุน: ชิ้นงานหมุนรอบแกนที่ตั้งฉากกับหน้านั้น"
+                          : "คลิกจุดแรกของแกนหมุน (มุม ปลายเส้น กึ่งกลาง สแนปให้)");
+    return;
+  }
+  axisKey(rtAxis == 0 ? Qt::Key_Right : rtAxis == 1 ? Qt::Key_Left : Qt::Key_Up);
+}
 static gp_Dir perpTo(const gp_Dir& n) { return std::abs(n.X()) > 0.9 ? gp::DY() : gp::DX(); }
 
 // closest point on the line base + t*a to the ray o + s*v
@@ -812,6 +836,8 @@ void Viewer::axisKey(int key) {
   if (cur == Tool::Rotate && rtStage >= 1) {
     // the arrows choose the axis the part turns about
     rtAxis = key == Qt::Key_Right ? 0 : key == Qt::Key_Left ? 1 : 2;
+    tp["rot.axis"] = rtAxis;
+    if (rtStage == 4) rtStage = 2;
     const gp_Dir n = axisDir(rtAxis);
     if (rtStage == 3) {
       gp_Vec r = rtRef - gp_Vec(n) * rtRef.Dot(gp_Vec(n));
@@ -1138,12 +1164,12 @@ QString Viewer::toolHintBuild() const {
   switch (cur) {
     case Tool::Move:
       return "คลิกชิ้นงาน แล้วคลิกจุดจับ (จุดสแนป) แล้วคลิกจุดที่จะวาง · พิมพ์ระยะ เช่น 1500 หรือ 1000,500,0 แล้ว Enter · "
-             "พิมพ์ r90 = หมุน 90° · กด Ctrl = สลับเป็นคัดลอก (กดอีกครั้งกลับเป็นย้าย) · ลากชิ้นงานด้วยเมาส์ซ้ายในโหมดเลือกก็ย้ายได้";
+             "พิมพ์ r90 = หมุน 90° รอบแกน Z · rx90 / ry90 = รอบแกน X / Y · กด Ctrl = สลับเป็นคัดลอก (กดอีกครั้งกลับเป็นย้าย) · ลากชิ้นงานด้วยเมาส์ซ้ายในโหมดเลือกก็ย้ายได้";
     case Tool::Copy:
       return "คลิกชิ้นงาน แล้วคลิกจุดจับ แล้วคลิกจุดที่จะวางสำเนา · พิมพ์ 3000*4 = สำเนา 4 ชิ้นห่างกันชิ้นละ 3000 มม.";
     case Tool::Rotate:
       return "คลิกชิ้นงาน แล้วคลิกจุดหมุน แล้วคลิกจุดเริ่มมุม แล้วหมุนเมาส์ไปมุมที่ต้องการ (ได้ทุกองศา ดูดเข้า 15° 30° 45° 90° ให้) · "
-             "พิมพ์มุมเช่น 37.5 แล้ว Enter · 45*8 = หมุนคัดลอก 8 ชิ้น · ลูกศร → ← ↑ เปลี่ยนแกนหมุน X Y Z · กด Ctrl = เก็บชิ้นเดิมไว้";
+             "พิมพ์มุมเช่น 37.5 แล้ว Enter · 45*8 = หมุนคัดลอก 8 ชิ้น · แกนหมุน X Y Z / ตั้งฉากกับหน้า / ตาม 2 จุด เลือกในแผงค่า (หรือลูกศร → ← ↑) · กด Ctrl = เก็บชิ้นเดิมไว้";
     case Tool::Mirror:
       return "คลิกชิ้นงาน แล้วคลิกจุดแรกและจุดที่สองของเส้นสะท้อน (สแนปมุม กึ่งกลาง ลูกศรล็อคแกน) · "
              "เก็บชิ้นเดิมไว้ให้ (กด Ctrl สลับเป็นไม่เก็บ)";
@@ -1262,7 +1288,10 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
       dragBody = h.body;
       emit bodyPicked(h.body);
       rtStage = 1;
-      setStatus(cur == Tool::Rotate ? "คลิกจุดหมุน (มุม กึ่งกลาง ศูนย์กลาง สแนปให้)" : "คลิกจุดแรกของเส้นสะท้อน");
+      setStatus(cur != Tool::Rotate ? "คลิกจุดแรกของเส้นสะท้อน"
+                : rtAxis == 3      ? "คลิกบนหน้าของชิ้นงาน ตรงจุดหมุน: หมุนรอบแกนที่ตั้งฉากกับหน้านั้น"
+                : rtAxis == 4      ? "คลิกจุดแรกของแกนหมุน (มุม ปลายเส้น กึ่งกลาง สแนปให้)"
+                                   : "คลิกจุดหมุน (มุม กึ่งกลาง ศูนย์กลาง สแนปให้) · หมุนรอบ" + rotAxisName());
       return true;
     }
     return rotMirPress(pos);
@@ -1815,8 +1844,11 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
   // move / copy: distance, vector, array, rotation
   if ((cur == Tool::Move || cur == Tool::Copy) && mvStage == 2 && dragBody) {
     if (low.startsWith('r') || low.startsWith("หมุน")) {
+      // r90 / rz90 about the blue axis, rx90 about the red, ry90 about the green (through the grip point)
+      const QString rest = low.startsWith('r') ? low.mid(1) : low.mid(4);
+      const gp_Dir ax = rest.startsWith('x') ? gp::DX() : rest.startsWith('y') ? gp::DY() : gp::DZ();
       gp_Trsf t;
-      t.SetRotation(gp_Ax1(mvBase, gp::DZ()), n[0] * M_PI / 180);
+      t.SetRotation(gp_Ax1(mvBase, ax), n[0] * M_PI / 180);
       const bool cp = copyOn(QApplication::keyboardModifiers());
       commitMove(dragBody, t, cp);
       if (cp) {
@@ -1998,10 +2030,29 @@ void Viewer::rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
   rtOk = false;
   if (!dragBody || !bodyAis.contains(dragBody)) return;
   const bool copy = copyOn(mods);
-  static const char* axn[] = {"แกนแดง X", "แกนเขียว Y", "แกนน้ำเงิน Z"};
+  const QString axName = rotAxisName();
   if (rtStage == 1) {
+    if (cur == Tool::Rotate && rtAxis == 3) {
+      clearSnap();
+      hitTest(pos);
+      return;
+    }
     Plane3 pl = levelPlane(0);
     showSnap(snapAt(pos, &pl, nullptr), nullptr);
+    return;
+  }
+  if (cur == Tool::Rotate && rtStage == 4) {
+    // the second point of the axis
+    Plane3 pl = levelPlane(0);
+    pl.o = rtC;
+    SnapPt s = snapAt(pos, &pl, &rtC);
+    if (s.k == SnapPt::None) {
+      clearSnap();
+      return;
+    }
+    if (s.p.Distance(rtC) > 1e-6) showPreview(BRepBuilderAPI_MakeEdge(rtC, s.p).Edge(), false, rgb(0x7b2ff7));
+    showSnap(s, &rtC);
+    setStatus("คลิกจุดที่สองของแกนหมุน (ชิ้นงานจะหมุนรอบเส้นนี้) · หรือใช้ขอบ / เส้นของชิ้นงาน");
     return;
   }
   if (cur == Tool::Mirror) {
@@ -2032,7 +2083,7 @@ void Viewer::rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
     return;
   }
   // rotate: points on the plane the part turns in
-  const gp_Dir n = axisDir(rtAxis);
+  const gp_Dir n = rotN();
   Plane3 pl;
   pl.o = rtC;
   pl.n = n;
@@ -2048,7 +2099,7 @@ void Viewer::rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
     if (v.Magnitude() > 1e-6) showPreview(BRepBuilderAPI_MakeEdge(rtC, rtC.Translated(v)).Edge(), false, rgb(0x7b2ff7));
     else clearPreview();
     showSnap(s, &rtC);
-    setStatus(QString("หมุนรอบ%1 · คลิกจุดเริ่มมุม (แขนอ้างอิง) หรือพิมพ์มุมแล้ว Enter · ลูกศร → ← ↑ เปลี่ยนแกน").arg(axn[rtAxis]));
+    setStatus(QString("หมุนรอบ%1 · คลิกจุดเริ่มมุม (แขนอ้างอิง) หรือพิมพ์มุมแล้ว Enter · เปลี่ยนแกนในแผงค่า หรือลูกศร → ← ↑").arg(axName));
     return;
   }
   if (v.Magnitude() < 1e-6) return;
@@ -2085,7 +2136,7 @@ void Viewer::rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
   showSnap(s, nullptr);
   showTag(rtC.Translated(arm), QString("%1°").arg(fmt(a)), 0x7b2ff7);
   setStatus(QString("หมุน %1° รอบ%2 · คลิกวาง หรือพิมพ์มุมแล้ว Enter · %3")
-                .arg(fmt(a), axn[rtAxis], copy ? "เก็บชิ้นเดิมไว้ (Ctrl สลับ)" : "Ctrl = เก็บชิ้นเดิมไว้"));
+                .arg(fmt(a), axName, copy ? "เก็บชิ้นเดิมไว้ (Ctrl สลับ)" : "Ctrl = เก็บชิ้นเดิมไว้"));
 }
 
 bool Viewer::rotMirPress(const QPoint& pos) {
@@ -2094,12 +2145,38 @@ bool Viewer::rotMirPress(const QPoint& pos) {
     return true;
   }
   const Qt::KeyboardModifiers mods = QApplication::keyboardModifiers();
+  if (rtStage == 1 && cur == Tool::Rotate && rtAxis == 3) {
+    // a face: the pivot on it, the axis square to it
+    Hit h = hitTest(pos);
+    Plane3 fp;
+    if (h.k != Hit::Face || !Model::facePlane(h.face, fp)) {
+      setStatus("คลิกบนหน้าเรียบของชิ้นงาน ตรงจุดหมุน");
+      return true;
+    }
+    SnapPt s = snapAt(pos, &fp, nullptr);
+    rtC = s.k != SnapPt::None ? s.p : h.hasP ? h.p : fp.o;
+    rtN = fp.n;
+    rtStage = 2;
+    rotMirMove(pos, mods);
+    return true;
+  }
   if (rtStage == 1) {
     Plane3 pl = levelPlane(0);
     SnapPt s = snapAt(pos, &pl, nullptr);
     if (s.k == SnapPt::None) return true;
     rtC = s.p;
+    rtStage = cur == Tool::Rotate && rtAxis == 4 ? 4 : 2;
+    rotMirMove(pos, mods);
+    return true;
+  }
+  if (rtStage == 4 && cur == Tool::Rotate) {
+    Plane3 pl = levelPlane(0);
+    pl.o = rtC;
+    SnapPt s = snapAt(pos, &pl, &rtC);
+    if (s.k == SnapPt::None || s.p.Distance(rtC) < 1) return true;
+    rtN = gp_Dir(gp_Vec(rtC, s.p));
     rtStage = 2;
+    clearPreview();
     rotMirMove(pos, mods);
     return true;
   }
@@ -2119,7 +2196,7 @@ bool Viewer::rotMirPress(const QPoint& pos) {
     return true;
   }
   if (rtStage == 2) {
-    const gp_Dir n = axisDir(rtAxis);
+    const gp_Dir n = rotN();
     Plane3 pl;
     pl.o = rtC;
     pl.n = n;
@@ -2166,7 +2243,11 @@ bool Viewer::rotMirTyped(const QVector<double>& n, const QString& text) {
     rtStage = 1;
     return true;
   }
-  const gp_Ax1 ax(rtC, axisDir(rtAxis));
+  if (rtStage == 4) {
+    setStatus("คลิกจุดที่สองของแกนหมุนก่อน แล้วค่อยพิมพ์มุม");
+    return true;
+  }
+  const gp_Ax1 ax(rtC, rotN());
   int count = 1;
   if (low.contains('*') || (low.contains('x') && n.size() == 2)) count = std::max(1, int(n.size() > 1 ? n[1] : 1));
   clearPreview();

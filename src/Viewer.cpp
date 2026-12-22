@@ -472,8 +472,8 @@ void Viewer::applyModes() {
     case Tool::Mate:
     case Tool::JRevolve:
     case Tool::JSlide: faces = edges = true; break;
+    case Tool::Rotate: faces = true; break;  // the part by any face; "square to a face" reads the face
     case Tool::Copy:
-    case Tool::Rotate:
     case Tool::Mirror:
     case Tool::Column:
     case Tool::TieCol:
@@ -514,7 +514,7 @@ void Viewer::applyModes() {
     if (edges) ctx->Activate(a, AIS_Shape::SelectionMode(TopAbs_EDGE));
   }
   // passing over a part does not light it up like a picked one: only tools that work on a face / edge / region show it
-  const bool hint = (faces || edges || regions) && !cutPick;
+  const bool hint = (faces || edges || regions) && !cutPick && cur != Tool::Rotate;
   if (ctx->AutomaticHilight() != hint) {
     ctx->ClearDetected(Standard_False);
     ctx->SetAutomaticHilight(hint);
@@ -928,7 +928,7 @@ void Viewer::setTool(Tool t) {
   if (!asmMode && (t == Tool::Rotate || t == Tool::Mirror)) {
     dragBody = selBody;
     rtStage = selBody ? 1 : 0;
-    rtAxis = 2;
+    rtAxis = std::clamp(int(std::lround(tp.value("rot.axis", 2))), 0, 4);
     mvCopy = t == Tool::Mirror && tp.value("mir.del") < 0.5;  // a mirror keeps the original unless asked
   }
   if (asmMode) {
