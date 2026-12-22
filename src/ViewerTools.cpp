@@ -1082,6 +1082,8 @@ bool Viewer::buildTool() const {
     case Tool::Corner:
     case Tool::Roof:
     case Tool::Reinf:
+    case Tool::Arm:
+    case Tool::CutAround:
     case Tool::Divide: return true;
     case Tool::Move:
     case Tool::Rotate:
@@ -2007,8 +2009,8 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 1}, {"sheet.mode", 1}, {"acp.gap", 2}, {"sheet.gap", 2},
         {"acp.spw", 1200}, {"acp.sph", 2400}, {"acp.sjw", 10}, {"acp.sfe", 25}, {"acp.sframe", 1}, {"acp.sfsp", 0},
-        {"sheet.spw", 1200}, {"sheet.sph", 2400}, {"sheet.sjw", 10}, {"sheet.sfe", 20}, {"sheet.sframe", 1}, {"sheet.sfsp", 0},
-        {"arm.perp", 1}, {"arm.a", 75}, {"arm.b", 75}, {"arm.t", 6}, {"arm.h", 100}, {"arm.d", 12}, {"arm.n", 2}, {"arm.gap", 10},
+        {"sheet.spw", 0}, {"sheet.sph", 0}, {"sheet.sjw", 10}, {"sheet.sfe", 0}, {"sheet.sframe", 0}, {"sheet.sfsp", 0},
+        {"arm.a", 75}, {"arm.b", 75}, {"arm.t", 6}, {"arm.h", 100}, {"arm.na", 2}, {"arm.da", 12}, {"arm.nb", 1}, {"arm.db", 12}, {"arm.gap", 10}, {"arm.two", 0},
         {"ca.gap", 10},
         {"acp.in", 0}, {"sheet.in", 0}, {"acp.fold4", 0}, {"sheet.fold4", 0}, {"acp.len", 3000}, {"sheet.len", 3000}, {"acp.tside", 1}, {"sheet.tside", 1},
         {"cut.depth", 0}, {"cut.stack", 0}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},

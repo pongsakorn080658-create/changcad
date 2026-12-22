@@ -644,6 +644,22 @@ const QHash<QString, Maker>& makers() {
                      "<path d='M4.6 14.4h5.2v1.1H5.7v4.1H4.6Z' fill='#8e9aa8' stroke='#47515c' stroke-width='.4'/>"
                      "<circle cx='17.1' cy='17' r='2.6' fill='#8e9aa8' stroke='#47515c' stroke-width='.4'/><circle cx='17.1' cy='17' r='1.6' fill='#fff'/>");
        }},
+      {"arm", [] {
+         // a white steel arm from the frame (left) to the wall (right): the angle on the wall with its anchor
+         return wrap("<rect x='18.5' y='2.5' width='3' height='19' fill='#cfd6de' stroke='#47515c' stroke-width='.7'/>"
+                     "<path d='M19.5 5l2 2M19.5 9l2 2M19.5 13l2 2M19.5 17l2 2' stroke='#9aa4ae' stroke-width='.5'/>"
+                     "<rect x='2.5' y='4' width='3.6' height='16' fill='#9a3b2e' stroke='#5c241c' stroke-width='.6'/>"
+                     "<rect x='6.1' y='10' width='12.4' height='4' fill='#fff' stroke='#47515c' stroke-width='.8'/>"
+                     "<path d='M18.5 15.6h-4.6v-1.6h3.2V8h1.4Z' fill='#d23aa5' stroke='#7a1f60' stroke-width='.5'/>"
+                     "<path d='M18.5 10.2h3.2' stroke='#e0563b' stroke-width='1.2'/>"
+                     "<path d='M1.5 21.5h7' stroke='#2f6fe4' stroke-width='.8'/>");
+       }},
+      {"cutaround", [] {
+         // a panel with a column through it, the panel cut back round the column with a gap
+         return wrap("<path d='M2.5 6.5h19v11h-19Z M8 6.5v11h8v-11Z' fill='#c3c6c9' fill-rule='evenodd' stroke='#47515c' stroke-width='.7'/>"
+                     "<rect x='9.2' y='2.5' width='5.6' height='19' fill='#e9ecef' stroke='#56616d' stroke-width='.8'/>"
+                     "<path d='M8 6.5v11M16 6.5v11' stroke='#e0563b' stroke-width='1.1' stroke-dasharray='1.4 .9'/>");
+       }},
       {"stretch", [] {
          // a bar whose end slides out: the old end dashed, an arrow along the bar
          return wrap("<rect x='2.5' y='9' width='11' height='6' rx='.6' fill='#8e9aa8' stroke='#47515c' stroke-width='.7'/>"

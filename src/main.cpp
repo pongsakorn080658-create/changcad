@@ -813,6 +813,46 @@ static int selftest(const QString& outDir) {
                   .arg(listed).arg(g0.Mass() / 1000, 0, 'f', 0).arg(g1.Mass() / 1000, 0, 'f', 0).arg(holes).arg(holeW).arg(pm.feats[2].err + pm.feats[1].err));
       }
       {
+        // a steel arm from a point on the frame square into a wall face at y = -1000: the angle on the wall beside the arm,
+        // 2 anchor holes on the wall leg, 1 bolt through the arm; listed to cut with its holes, anchors and bolts counted
+        Model am;
+        Feature f;
+        f.type = FT::Member;
+        f.S["group"] = "steel";
+        f.S["kind"] = "arm";
+        f.S["sec"] = "BOX 50x50x2.3";
+        f.p3 = {gp_Pnt(1000, -500, 1500), gp_Pnt(1000, -990, 1500)};
+        f.P["gap"] = 10;
+        f.P["a"] = 75, f.P["b"] = 75, f.P["t"] = 6, f.P["h"] = 100;
+        f.P["na"] = 2, f.P["da"] = 12, f.P["pa"] = 60, f.P["nb"] = 1, f.P["db"] = 12, f.P["pb"] = 50;
+        f.id = am.newId();
+        f.body = am.addBody("arm", "steel_white");
+        f.body2 = am.addBody("angle", "steel_galv");
+        f.body3 = am.addBody("bolts", "steel_galv");
+        am.feats.push_back(f);
+        am.rebuild();
+        Bnd_Box bb;
+        if (am.shape.contains(f.body2) && !am.shape[f.body2].IsNull()) BRepBndLib::Add(am.shape[f.body2], bb);
+        double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+        if (!bb.IsVoid()) bb.Get(x0, y0, z0, x1, y1, z1);
+        const bool placed = !bb.IsVoid() && std::abs(x0 - 1025) < 1.5 && std::abs(x1 - 1100) < 1.5 && std::abs(y0 + 1000) < 1.5 && std::abs(y1 + 925) < 1.5 &&
+                            std::abs(z0 - 1450) < 1.5 && std::abs(z1 - 1550) < 1.5;
+        int holes = 0, armLen = 0, anchors = 0, bolts = 0;
+        for (const Alu::Piece& p : Alu::pieces(am)) {
+          if (p.sec.startsWith("ฉากยึดขาเหล็ก")) holes += p.holes.size();
+          else if (p.spec.startsWith("BOX 50")) armLen = int(std::lround(p.len));
+        }
+        for (const Alu::HwRow& r : Alu::hardware(am)) {
+          if (r.item.startsWith("พุกเหล็ก / พุกเคมี ยึดฉากขาเหล็ก")) anchors += int(r.qty);
+          if (r.item.startsWith("น็อต + แหวน ยึดฉากกับขาเหล็ก")) bolts += int(r.qty);
+        }
+        const bool parts3 = am.shape.contains(f.body3) && !am.shape[f.body3].IsNull();
+        check(placed && holes == 3 && armLen == 490 && anchors == 2 && bolts == 1 && parts3 && am.feats[0].err.isEmpty(),
+              QString("steel arm to the wall: angle box x %1..%2 y %3..%4 z %5..%6, holes %7, arm %8 mm, anchors %9, bolts %10, bolts made %11 %12")
+                  .arg(x0, 0, 'f', 1).arg(x1, 0, 'f', 1).arg(y0, 0, 'f', 1).arg(y1, 0, 'f', 1).arg(z0, 0, 'f', 1).arg(z1, 0, 'f', 1)
+                  .arg(holes).arg(armLen).arg(anchors).arg(bolts).arg(parts3).arg(am.feats[0].err));
+      }
+      {
         // an awning in the bottom cell of bay 1 (its outer frame replacing both transoms), a casement above it shown open
         Model vm;
         Feature f = cwF(vm, 0, 0);

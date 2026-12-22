@@ -114,6 +114,8 @@ static const QMap<QString, QString>& iconPaths() {
       {"snap", "M7 3v18M7 6h6l4 4-4 1H7"},
       {"pip", "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M2 12h3M19 12h3"},
       {"reinf", "M6 3h12v18H6zM9.5 6h5v12h-5z"},
+      {"arm", "M3 3v18M3 10h4M7 7v6M7 10h14M17 8v4"},
+      {"cutaround", "M3 6h18v12H3zM9 3h6v18H9z"},
       {"angle", "M5 3v18h15v-4H9V3zM7 7.5h.01M14 19h.01"},
       {"safe", "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4"},
       {"menu", "M4 6h16M4 12h16M4 18h16"},
@@ -286,6 +288,8 @@ const QVector<Ws>& workspaces() {
         {"drill", "เจาะรู", Tool::Drill, true, ""},
         {"plate", "เพลท", Tool::Plate, true, ""},
         {"reinf", "เหล็กเสริม", Tool::Reinf, true, ""},
+        {"arm", "ขาเหล็ก", Tool::Arm, true, ""},
+        {"cutaround", "ตัดหลบ", Tool::CutAround, true, ""},
         {"angle", "เหล็กฉาก", Tool::Select, false, "เหล็กฉากยึดใช้งานทั่วไป รูกลมหรือสลอต พร้อมแบบผลิต · มาในรอบถัดไป"},
         {"wind", "ตรวจแรงลม", Tool::Wind, true, ""},
         {"cutlist", "รายการผลิต", Tool::CutList, true, ""}}},
@@ -628,7 +632,7 @@ static QString toolNameEn(const QString& ic) {
       {"text", "Text"},       {"loft", "Loft"},        {"divider", "Divider"},  {"brick", "Brick"},     {"wheel", "Wheel"},
       {"joint", "Joint"},     {"snap", "Snap fit"},    {"pip", "In-place"},     {"safe", "Safety"},     {"truss", "Truss"},
       {"purlin", "Purlin"},   {"roof", "Roof"},        {"gutter", "Gutter"},    {"section", "Section"}, {"reinf", "Reinforce"},
-      {"angle", "Angle"}};
+      {"angle", "Angle"},     {"arm", "Arm"},          {"cutaround", "Around"}};
   return m.value(ic);
 }
 static QString toolNameTh(const QString& ic, const QString& full) {

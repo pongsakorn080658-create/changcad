@@ -515,6 +515,8 @@ static void memberFrame(const gp_Dir& d, double roll, gp_Dir& xs) {
   if (std::abs(roll) > 1e-12) xs.Rotate(gp_Ax1(gp_Pnt(0, 0, 0), d), roll);
 }
 
+static void armParts(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double halfW, Parts& out);
+
 static Parts member(const Feature& f, const Model& m) {
   Parts out;
   QVector<gp_Pnt> path = f.p3;
@@ -579,6 +581,7 @@ static Parts member(const Feature& f, const Model& m) {
   out.a = parts.size() == 1 ? parts[0] : fuseAll(parts);
   out.env = envs.size() == 1 ? envs[0] : compound(envs);
   if (out.a.IsNull()) out.err = "สร้างท่อนไม่สำเร็จ";
+  else if (f.s("kind") == "arm" && path.size() == 2) armParts(f, path[0], path[1], box.width() / 2, out);
   return out;
 }
 
@@ -594,6 +597,74 @@ static TopoDS_Shape hexPrism(const gp_Pnt& c, const gp_Dir& n, const gp_Dir& x, 
   TopoDS_Face f = polyFace(pl, p);
   if (f.IsNull()) return TopoDS_Shape();
   return BRepPrimAPI_MakePrism(f, gp_Vec(n) * h).Shape();
+}
+
+// ---------------------------------------------------------------- steel arm from a frame to the wall
+ArmGeo armGeo(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double halfW) {
+  ArmGeo g;
+  const gp_Vec dv(A, B);
+  if (dv.Magnitude() < 1) return g;
+  const gp_Dir d(dv), n(-dv);  // the arm runs square into the wall: the wall faces back along it
+  gp_Dir xs;
+  memberFrame(d, f.p("roll") * M_PI / 180, xs);
+  g.s = f.p("bside", 1) >= 0 ? xs : gp_Dir(-gp_Vec(xs));
+  g.n = n;
+  g.w = n.Crossed(g.s);
+  g.wall = B.Translated(gp_Vec(d) * std::max(0.0, f.p("gap", 10)));
+  g.halfW = halfW;
+  g.t = std::max(1.0, f.p("t", 6));
+  g.a = std::max(g.t + 5, f.p("a", 75));
+  g.b = std::max(g.t + 5, f.p("b", 75));
+  g.h = std::max(10.0, f.p("h", 100));
+  g.sides = f.p("two") > 0.5 ? 2 : 1;
+  angleHoles(f, g.ha, g.hb);
+  g.ok = true;
+  return g;
+}
+
+static void armParts(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double halfW, Parts& out) {
+  const ArmGeo g = armGeo(f, A, B, halfW);
+  if (!g.ok) return;
+  QVector<TopoDS_Shape> brackets, bolts;
+  TopTools_ListOfShape drill;
+  const double anchorL = std::max(20.0, f.p("al", 80));
+  for (int side = 0; side < g.sides; ++side) {
+    const gp_Dir s = side == 0 ? g.s : gp_Dir(-gp_Vec(g.s));
+    const gp_Dir w = g.n.Crossed(s);
+    // the heel where the wall meets the side of the arm, the angle centred on the arm
+    const gp_Pnt heel = g.wall.Translated(gp_Vec(s) * g.halfW + gp_Vec(w) * (-g.h / 2));
+    brackets.push_back(angleBracket(heel, s, g.n, w, g.a, g.b, g.t, g.h, g.ha, g.hb));
+    auto at = [&](double x1, double x2, double z) { return heel.Translated(gp_Vec(s) * x1 + gp_Vec(g.n) * x2 + gp_Vec(w) * z); };
+    // anchors into the wall through leg A, a nut on the leg
+    for (const AngleHole& q : g.ha) {
+      const double db = std::max(4.0, q.d - 2);
+      const gp_Pnt c = at(q.x, 0, q.z);
+      bolts.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(g.n) * -anchorL), g.n), db / 2, anchorL + g.t + db).Shape());
+      bolts.push_back(hexPrism(c.Translated(gp_Vec(g.n) * g.t), g.n, s, db * 1.6, db * 0.8));
+    }
+    // bolts through leg B and the arm: head on the far side, nut on the leg
+    for (const AngleHole& q : g.hb) {
+      const double db = std::max(4.0, q.d - 2);
+      const gp_Pnt c = at(0, q.x, q.z), far = c.Translated(gp_Vec(s) * (-2 * g.halfW));
+      const gp_Dir back(-gp_Vec(s));
+      bolts.push_back(hexPrism(far, back, g.n, db * 1.6, db * 0.7));
+      bolts.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(far, s), db / 2, 2 * g.halfW + g.t + db * 1.2).Shape());
+      bolts.push_back(hexPrism(c.Translated(gp_Vec(s) * g.t), s, g.n, db * 1.6, db * 0.8));
+      if (side == 0) drill.Append(BRepPrimAPI_MakeCylinder(gp_Ax2(far.Translated(gp_Vec(s) * -2), s), q.d / 2, 2 * g.halfW + 4).Shape());
+    }
+  }
+  // the arm drilled for the bolts
+  if (!drill.IsEmpty()) {
+    BRepAlgoAPI_Cut op;
+    TopTools_ListOfShape args;
+    args.Append(out.a);
+    op.SetArguments(args);
+    op.SetTools(drill);
+    op.Build();
+    if (op.IsDone() && !op.HasErrors()) out.a = op.Shape();
+  }
+  out.b = compound(brackets);
+  out.c = compound(bolts);
 }
 
 static Parts plate(const Feature& f) {

@@ -283,6 +283,17 @@ bool reinfFit(const Feature& r, const Model& m, double room[4]);
 // put a reinforcement member's ends where its start (from the host's start) and length say
 void reinfPlace(Feature& r);
 
+// a steel arm from the composite frame square into the wall: an angle on the wall face bolted to its side,
+// anchors into the wall (Member kind "arm": a,b,t,h the angle, na/da/pa anchors, nb/db/pb bolts, gap to the wall, two = both sides)
+struct ArmGeo {
+  bool ok = false;
+  gp_Pnt wall;          // where the arm's line meets the wall
+  gp_Dir n, s, w;       // out of the wall, to the side the angle sits on, along the angle
+  double halfW = 25, a = 75, b = 75, t = 6, h = 100;
+  int sides = 1;
+  QVector<AngleHole> ha, hb;
+};
+ArmGeo armGeo(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double halfW);
 TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t, double h,
                           const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
 // the transom of a bay nearest a point of the wall (s along the whole wall, z up)

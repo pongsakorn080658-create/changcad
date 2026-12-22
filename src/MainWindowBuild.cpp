@@ -110,6 +110,8 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Roof, "หลังคาโครงเหล็ก: คลิกมุมหนึ่งแล้วคลิกมุมตรงข้าม ได้โครงถักสำเร็จรูป (ตามองศาลาด) แป แผ่นหลังคามีลอน ครอบสัน และรางน้ำบนโครงเหล็ก · แก้ได้ทุกค่าภายหลัง"},
       {Tool::Section, "ตัด Section (Shift+X): คลิกหน้าชิ้นงานแล้วเลื่อนเข้าไป หรือคลิก 2 จุดเป็นแนวตัด หรือพิมพ์ความสูงเพื่อตัดนอนดูแปลน"},
       {Tool::Reinf, "เหล็กเสริม: คลิกมัลเลียน ทรานซัม หรือโปรไฟล์อลูมิเนียมที่กลวง ได้เหล็กเสริมในช่องพอดีขนาด เผื่อรอบตัว · แก้หน้าตัด ตำแหน่ง ความยาวได้"},
+      {Tool::Arm, "ขาเหล็ก: คลิกจุดบนโครงเหล็กคอมโพสิต แล้วคลิกหน้าผนัง / เสา ได้ขาเหล็กตั้งฉากเข้าผนัง + ฉากยึด + พุก + น็อต เจาะรูให้เลย"},
+      {Tool::CutAround, "ตัดหลบ: คลิกแผ่น (Ctrl+คลิก เพิ่มหลายแผ่น) แล้วคลิกเสา ส่วนที่โดนเสาถูกตัดออก เผื่อระยะรอบเสา · แผ่นคลี่มีรูตาม"},
       {Tool::Stretch, "ยืด/หด (S): คลิกชิ้นเหล็ก / อลูมิเนียม / เสา / คาน ใกล้ปลายที่จะยืด แล้วคลิกจุดใหม่ หรือพิมพ์ความยาว"},
       {Tool::Divide, "แบ่งช่องกรอบ: คลิกบนกรอบประตูหน้าต่างเพื่อเพิ่มเสากลาง คานกลาง แล้วเลือกแต่ละช่องเป็น ช่องแสง บานเลื่อน บานเปิด บานกระทุ้ง หรือประตู"},
       {Tool::ProfLib, "คลังหน้าตัด: กล่อง มัลเลียน ทรานซัม ซีรีส์บานเลื่อน บานเปิด ประตู ฉาก ราง ท่อ พร้อมน้ำหนัก กก./ม. และค่า Ix Iy · กดใช้กับชิ้นที่เลือก"},
@@ -149,6 +151,11 @@ bool MainWindow::assignParts(Feature& f) {
         f.body = mk(n, "concrete", n);
       }
       else if (g == "steel" && k == "reinf") f.body = mk("เหล็กเสริม", "steel_galv", "เหล็กเสริมในโปรไฟล์");
+      else if (g == "steel" && k == "arm") {
+        f.body = mk("ขาเหล็ก", "steel_white", "ขาเหล็กยึดผนัง");
+        f.body2 = mk("ฉากยึดขาเหล็ก", "steel_galv", "ขาเหล็กยึดผนัง");
+        f.body3 = mk("พุก / น็อต", "steel_galv", "ขาเหล็กยึดผนัง");
+      }
       else if (g == "steel") f.body = mk(k == "column" ? "เสาเหล็ก" : "คานเหล็ก", "steel_primer", "เหล็กรูปพรรณ");
       else f.body = mk("อลูมิเนียม", "alu_white", "อลูมิเนียม");
       return true;
@@ -1051,7 +1058,7 @@ void MainWindow::fillToolSettings() {
                                              {Tool::Glass, "กระจก"}, {Tool::Panel, "แผ่นคอมโพสิต (ACP)"}, {Tool::Sheet, "แผ่นชีทอลูมิเนียม"},
                                              {Tool::Stair, "บันได"}, {Tool::Spiral, "บันไดวน"}, {Tool::DoorWin, "ชุดประตูหน้าต่าง"},
                                              {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"},
-                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}, {Tool::Roof, "หลังคาโครงเหล็ก"}, {Tool::Reinf, "เหล็กเสริมในโปรไฟล์"}};
+                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}, {Tool::Roof, "หลังคาโครงเหล็ก"}, {Tool::Reinf, "เหล็กเสริมในโปรไฟล์"}, {Tool::Arm, "ขาเหล็กยึดผนัง"}, {Tool::CutAround, "ตัดหลบ"}};
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
@@ -1516,6 +1523,42 @@ void MainWindow::fillToolSettings() {
                              "<b>ตัดมุม 45°</b> ตัดเฉียงทั้งสองชิ้นให้ประกบกันพอดี (มุมอื่นก็ได้ แบ่งครึ่งมุมให้)<br>"
                              "<b>ชนฉาก</b> ตัดตรงชิ้นที่มาชนให้ชนผิวชิ้นหลัก<br><b>บากตามรูป</b> บากปลายตามรูปหน้าตัดชิ้นหลัก (เช่น ท่อกลม)<br><br>"
                              "ชิ้นที่สั้น/ยาวไปจะยืด/ตัดให้พอดีเอง · ความยาวและมุมตัดขึ้นในรายการผลิตและแบบผลิต");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
+    }
+    case Tool::Arm: {
+      tsec("ขาเหล็ก", "arm.sec", "steel");
+      tnum("ห่างผนัง (ปลายขา)", "arm.gap", 0, 200, 0, mm);
+      tnum("ฉากยึด ขาติดผนัง", "arm.a", 20, 500, 0, mm);
+      tnum("ฉากยึด ขายึดขาเหล็ก", "arm.b", 20, 500, 0, mm);
+      tnum("ฉากยึด หนา", "arm.t", 2, 30, 1, mm);
+      tnum("ฉากยึด ยาว", "arm.h", 30, 1000, 0, mm);
+      tnum("พุกเข้าผนัง (ตัว)", "arm.na", 0, 10, 0, QString());
+      tnum("รูพุก Ø", "arm.da", 4, 40, 1, mm);
+      tnum("น็อตยึดขาเหล็ก (ตัว)", "arm.nb", 0, 10, 0, QString());
+      tnum("รูน็อต Ø", "arm.db", 4, 40, 1, mm);
+      tcheck("ฉากยึดสองข้างของขาเหล็ก", "arm.two");
+      propsLay->addLayout(form);
+      form = nullptr;
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>1. คลิกจุดบนโครงเหล็กคอมโพสิต (สแนปปลาย / กึ่งกลาง / จุดตัด ของท่อเหล็ก)<br>"
+                             "2. คลิกหน้าผนัง เสา หรือคาน ที่จะยึด<br><br>"
+                             "ได้ขาเหล็ก (สีขาว) วิ่งตั้งฉากเข้าผนัง หยุดห่างผนังตามระยะ · ฉากยึดติดผนังข้างขาเหล็ก เจาะรูพุกและรูน็อตให้เลย "
+                             "· ขาเหล็กเจาะรูตรงน็อต · พุกและน็อตขึ้นในรายการอุปกรณ์ ฉากยึดขึ้นในรายการผลิตพร้อมตำแหน่งรู · "
+                             "เจาะรูเพิ่มที่ขาเหล็กได้ด้วยเครื่องมือ <b>เจาะรู</b> · คลิกขาเหล็กทีหลังเพื่อแก้ขนาด");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
+    }
+    case Tool::CutAround: {
+      tnum("เผื่อระยะรอบชิ้นที่มาชน", "ca.gap", 0, 200, 0, mm);
+      propsLay->addLayout(form);
+      form = nullptr;
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>1. คลิกแผ่น / ชิ้นที่จะถูกตัด (Ctrl+คลิก เพิ่มหลายแผ่น)<br>2. คลิกเสา / ชิ้นที่มาชน<br><br>"
+                             "ส่วนที่โดนเสาถูกตัดออกจากแผ่นทุกแผ่นที่เลือก เผื่อระยะรอบเสาตามที่ตั้ง · เสาอยู่ที่เดิม · "
+                             "แผ่นคลี่และไฟล์ DXF มีรูตามรอยตัด · ย้ายเสาทีหลัง รอยตัดตามไปเอง · ลบรอยตัดได้ที่ประวัติการทำงาน");
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);
@@ -2151,6 +2194,34 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
   switch (f.type) {
     case FT::Member: {
       QString g = f.s("group");
+      if (f.s("kind") == "arm" && f.p3.size() == 2) {
+        // steel arm from the composite frame into the wall: its section and length, the angle, the anchors and bolts
+        info("<b>ขาเหล็กยึดผนัง</b> · ฉากยึด พุก น็อต เจาะรูให้แล้ว");
+        section("หน้าตัดขาเหล็ก", "sec", "steel", "BOX 50x50x2.3");
+        const gp_Pnt p0 = f.p3[0], p1 = f.p3[1];
+        num2("ความยาวขาเหล็ก", p0.Distance(p1), 20, 1e5, 0, mm, [p0, p1](Feature& g, double v) {
+          const gp_Vec d(p0, p1);
+          if (d.Magnitude() > 1e-6 && g.p3.size() == 2) g.p3[0] = p1.Translated(gp_Vec(gp_Dir(d)) * -v);  // the wall end stays
+        });
+        pnum("ห่างผนัง (ปลายขา)", "gap", 10, 0, 200, 0, mm);
+        pnum("ฉากยึด ขาติดผนัง", "a", 75, 20, 500, 0, mm);
+        pnum("ฉากยึด ขายึดขาเหล็ก", "b", 75, 20, 500, 0, mm);
+        pnum("ฉากยึด หนา", "t", 6, 2, 30, 1, mm);
+        pnum("ฉากยึด ยาว", "h", 100, 30, 1000, 0, mm);
+        pnum("พุก (ตัว)", "na", 2, 0, 10, 0, QString());
+        pnum("รูพุก Ø", "da", 12, 4, 40, 1, mm);
+        pnum("ระยะห่างพุก", "pa", 60, 10, 1000, 0, mm);
+        pnum("น็อตยึดขาเหล็ก (ตัว)", "nb", 1, 0, 10, 0, QString());
+        pnum("รูน็อต Ø", "db", 12, 4, 40, 1, mm);
+        pnum("รูน็อตห่างผนัง", "eb", 45, 5, 500, 0, mm);
+        choice("รูเป็น", {"รูกลม", "รูสลอต (ปรับได้)"}, f.p("sa") > 0 ? 1 : 0, [](Feature& g, int v) {
+          g.P["sa"] = v ? 20 : 0;
+          g.P["sb"] = v ? 20 : 0;
+        });
+        choice("ฉากยึด", {"ข้างเดียว", "สองข้างของขาเหล็ก"}, f.p("two") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["two"] = v; });
+        choice("ฉากอยู่ข้าง", {"ขวา", "ซ้าย"}, f.p("bside", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["bside"] = v ? -1 : 1; });
+        break;
+      }
       if (f.s("kind") == "reinf") {
         // steel inside a profile: its section, where it sits in the chamber, its start and length
         info(QString("<b>เหล็กเสริมใน%1</b>").arg(f.s("in")));
@@ -3111,6 +3182,7 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
              [](Feature& g, int v) { g.S["op"] = v == 1 ? "subtract" : v == 2 ? "intersect" : "union"; });
       choice("ชิ้นที่นำมาตัด/รวม", {"ซ่อนไว้", "เก็บชิ้นเดิมไว้ด้วย"}, f.p("keep", 0) > 0.5 ? 1 : 0,
              [](Feature& g, int v) { g.P["keep"] = v; });
+      if (op == "subtract") pnum("เผื่อระยะรอบชิ้นที่ตัด", "gap", 0, 0, 500, 0, mm);
       break;
     }
     case FT::Pattern: {

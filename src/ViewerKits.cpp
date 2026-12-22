@@ -38,6 +38,8 @@ bool Viewer::kitTool() const {
     case Tool::Section:
     case Tool::Roof:
     case Tool::Reinf:
+    case Tool::Arm:
+    case Tool::CutAround:
     case Tool::Divide: return true;
     default: return false;
   }
@@ -290,6 +292,36 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
                          g.cleats ? QString(" · ฉากยึด %1 ตัว สกรู %2 ตัว").arg(g.cleats).arg(g.screws) : QString()));
       return true;
     }
+    case Tool::Arm: {
+      if (bpath.isEmpty()) {
+        // where the arm starts: a corner / end / middle of the frame, else the point clicked on a part
+        const Plane3 pl = levelPlane(0);
+        const SnapPt sn = snapAt(pos, &pl, nullptr);
+        gp_Pnt p;
+        if (realSnap(sn)) p = sn.p;
+        else if (h.hasP) p = h.p;
+        else p = toolPoint(pos, pl);
+        bpath = {p};
+        bplane = pl;
+        setStatus("คลิกหน้าผนัง / เสา / คาน ที่จะยึด · ขาเหล็กวิ่งตั้งฉากเข้าหน้านั้น · Esc ยกเลิก");
+        return true;
+      }
+      Feature f;
+      if (!armFeature(h, f)) {
+        setStatus("คลิกบนหน้าเรียบของผนัง เสา หรือคาน ที่อยู่ห่างจากจุดแรก");
+        return true;
+      }
+      bpath.clear();
+      clearPreview();
+      QApplication::setOverrideCursor(Qt::WaitCursor);
+      emit commit(f);
+      QApplication::restoreOverrideCursor();
+      setStatus(QString("ใส่ขาเหล็กยาว %1 มม. + ฉากยึด + พุกแล้ว · คลิกจุดบนโครงจุดต่อไปได้ · แก้ขนาด รู พุก ได้ที่แผงค่า")
+                    .arg(n0(std::round(f.p3[0].Distance(f.p3[1])))));
+      return true;
+    }
+    case Tool::CutAround:
+      return cutAroundPress(h);
     case Tool::Reinf: {
       // steel inside the chamber of a mullion / transom / aluminium profile, sized to it with a clearance
       Build::ReinfOpt o;
@@ -785,6 +817,24 @@ void Viewer::kitMove(const QPoint& pos) {
                   .arg(r.trusses.size()));
     return;
   }
+  if (cur == Tool::Arm && !bpath.isEmpty()) {
+    const Hit h = hitTest(pos);
+    Feature f;
+    if (!armFeature(h, f)) {
+      clearPreview();
+      setStatus("ชี้ไปที่หน้าผนัง / เสา / คาน ที่จะยึดขาเหล็ก");
+      return;
+    }
+    const Build::Parts pr = Build::make(f, *model);
+    BRep_Builder bb;
+    TopoDS_Compound comp;
+    bb.MakeCompound(comp);
+    for (const TopoDS_Shape& s : {pr.a, pr.b})
+      if (!s.IsNull()) bb.Add(comp, s);
+    showPreview(comp, true, rgb(BLUE2));
+    setStatus(QString("ขาเหล็กยาว %1 มม. ตั้งฉากเข้าหน้านี้ · คลิกเพื่อใส่").arg(n0(std::round(f.p3[0].Distance(f.p3[1])))));
+    return;
+  }
   if (cur == Tool::Section) {
     sectionMove(pos);
     return;
@@ -869,6 +919,15 @@ QString Viewer::kitHint() const {
     case Tool::Corner:
       return QString("คลิกชิ้นหลัก (ชิ้นที่วิ่งผ่าน) แล้วคลิกชิ้นที่มาชน · %1%2 · หรือกด 'ต่อมุมทุกจุดอัตโนมัติ' ในแผงค่า")
           .arg(Alu::cornerKinds().value(int(tp.value("cor.kind"))), tp.value("cor.cleat") > 0.5 ? QString(" + ฉากยึดและสกรู") : QString());
+    case Tool::Arm:
+      return bpath.isEmpty() ? QString("ขาเหล็ก %1 · คลิกจุดบนโครงเหล็กคอมโพสิต (สแนปปลาย / กึ่งกลาง / จุดตัด) แล้วคลิกหน้าผนังหรือเสา · ฉากยึด L%2×%3×%4 + พุก %5 ตัว%6")
+                                   .arg(ts.value("arm.sec"), T("arm.a"), T("arm.b"), T("arm.t"), T("arm.na"),
+                                        tp.value("arm.two") > 0.5 ? QString(" สองข้าง") : QString())
+                             : QString("คลิกหน้าผนัง / เสา / คาน ที่จะยึด · ขาเหล็กวิ่งตั้งฉากเข้าหน้านั้น");
+    case Tool::CutAround:
+      return selMany.isEmpty() ? QString("คลิกแผ่น / ชิ้นที่จะถูกตัด (Ctrl+คลิก เพิ่มหลายชิ้น) แล้วคลิกเสา / ชิ้นที่มาชน · ส่วนที่โดนถูกตัดออก เผื่อระยะ %1 มม.").arg(T("ca.gap"))
+                               : QString("เลือกไว้ %1 ชิ้น · คลิกเสา / ชิ้นที่มาชน เพื่อตัดหลบ (เผื่อ %2 มม.) · Ctrl+คลิก เพิ่มชิ้นที่จะตัด · คลิกที่ว่าง = เริ่มใหม่")
+                                     .arg(selMany.size()).arg(T("ca.gap"));
     case Tool::Reinf:
       return QString("คลิกมัลเลียน ทรานซัม หรือโปรไฟล์อลูมิเนียมที่กลวง · ใส่เหล็กเสริม%1 ในช่อง เผื่อรอบตัว %2 มม. · แก้ขนาด/ตำแหน่ง/ความยาวทีหลังได้")
           .arg(tp.value("rf.kind") > 1.5 ? QString(" ") + ts.value("rf.spec") : tp.value("rf.kind") > 0.5 ? QString("แบน") : QString("กล่องเต็มช่อง"), T("rf.clr"));
@@ -957,4 +1016,75 @@ void Viewer::sectionMove(const QPoint& pos) {
   const Plane3 lv = levelPlane(0);
   SnapPt s = snapAt(pos, &lv, nullptr, 0);
   showSnap(s, nullptr);
+}
+
+// ---- steel arm: from the point on the frame, square into the face clicked (a wall, column or beam), short of it by the gap
+bool Viewer::armFeature(const Hit& h, Feature& f) const {
+  if (bpath.isEmpty() || h.k != Hit::Face || h.face.IsNull()) return false;
+  Plane3 pl;
+  if (!Model::facePlane(h.face, pl)) return false;
+  const gp_Pnt p0 = bpath[0];
+  gp_Vec n(pl.n);
+  double dist = gp_Vec(pl.o, p0).Dot(n);
+  if (dist < 0) n.Reverse(), dist = -dist;  // the face's side the frame is on
+  const double gap = std::max(0.0, tp.value("arm.gap", 10));
+  if (dist < gap + 20) return false;
+  const gp_Pnt end = p0.Translated(n * -(dist - gap));
+  f = Feature();
+  f.type = FT::Member;
+  f.S["group"] = "steel";
+  f.S["kind"] = "arm";
+  f.S["sec"] = ts.value("arm.sec", "BOX 50x50x2.3");
+  f.p3 = {p0, end};
+  f.P["gap"] = gap;
+  f.P["a"] = tp.value("arm.a", 75);
+  f.P["b"] = tp.value("arm.b", 75);
+  f.P["t"] = tp.value("arm.t", 6);
+  f.P["h"] = tp.value("arm.h", 100);
+  f.P["na"] = tp.value("arm.na", 2);
+  f.P["da"] = tp.value("arm.da", 12);
+  f.P["pa"] = std::max(10.0, tp.value("arm.h", 100) - 2 * std::max(20.0, tp.value("arm.da", 12)));
+  f.P["nb"] = tp.value("arm.nb", 1);
+  f.P["db"] = tp.value("arm.db", 12);
+  f.P["pb"] = 50;
+  f.P["two"] = tp.value("arm.two");
+  return true;
+}
+
+// ---- cut around: the parts picked first are cut where the part clicked last passes through them (with a clearance)
+bool Viewer::cutAroundPress(const Hit& h) {
+  const bool gather = QApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
+  if (!h.body) {
+    if (!selMany.isEmpty()) emit pickMany({}, 0);
+    setStatus("คลิกแผ่น / ชิ้นที่จะถูกตัดก่อน แล้วคลิกเสา / ชิ้นที่มาชน");
+    return true;
+  }
+  if (selMany.isEmpty() || gather) {
+    emit pickMany({h.body}, gather ? 2 : 0);
+    setStatus(QString("เลือกไว้ %1 ชิ้น · คลิกเสา / ชิ้นที่มาชน เพื่อตัดหลบ · Ctrl+คลิก เพิ่มชิ้นที่จะตัด").arg(selMany.size()));
+    return true;
+  }
+  if (selMany.contains(h.body)) {
+    setStatus("ชิ้นนี้เลือกไว้เป็นชิ้นที่จะถูกตัดแล้ว · คลิกเสา / ชิ้นที่มาชน (ชิ้นอื่น)");
+    return true;
+  }
+  QVector<Feature> fs;
+  for (int target : selMany) {
+    Feature f;
+    f.type = FT::Boolean;
+    f.body = target;
+    f.src = h.body;
+    f.S["op"] = "subtract";
+    f.S["kind"] = "around";
+    f.P["keep"] = 1;
+    f.P["gap"] = std::max(0.0, tp.value("ca.gap", 10));
+    fs.push_back(f);
+  }
+  const int n = fs.size();
+  emit pickMany({}, 0);
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  emit commitMany(fs, QString("ตัดหลบ %1 ชิ้น").arg(n));
+  QApplication::restoreOverrideCursor();
+  setStatus(QString("ตัดหลบแล้ว %1 ชิ้น (เผื่อ %2 มม.) · แผ่นคลี่มีรูตามที่ตัด · คลิกแผ่นต่อไปได้").arg(n).arg(n0(tp.value("ca.gap", 10))));
+  return true;
 }

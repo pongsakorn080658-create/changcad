@@ -1071,6 +1071,18 @@ QVector<HwRow> hardware(const Model& m) {
   for (int idx = 0; idx < m.feats.size(); ++idx) {
     const Feature& f = m.feats[idx];
     if (f.off) continue;
+    if (f.type == FT::Member && f.s("kind") == "arm" && f.p3.size() == 2) {
+      // steel arms: anchors through the angle into the wall, bolts through the angle and the arm
+      const Build::ArmGeo g = Build::armGeo(f, f.p3[0], f.p3[1], 25);
+      const QString who = nameOf(f.body, "ขาเหล็ก");
+      if (g.ok) {
+        if (!g.ha.isEmpty())
+          add(G2, "พุกเหล็ก / พุกเคมี ยึดฉากขาเหล็กเข้าผนัง", QString("M%1").arg(n0(std::max(4.0, g.ha[0].d - 2))), "ตัว", g.ha.size() * g.sides, who);
+        if (!g.hb.isEmpty())
+          add(G2, "น็อต + แหวน ยึดฉากกับขาเหล็ก", QString("M%1").arg(n0(std::max(4.0, g.hb[0].d - 2))), "ชุด", g.hb.size() * g.sides, who);
+      }
+      continue;
+    }
     if (f.type == FT::Opening) {
       const QString who = nameOf(f.body, "ประตูหน้าต่าง");
       GridLayout L = layoutOf(f);
@@ -1360,6 +1372,32 @@ QVector<Piece> pieces(const Model& m) {
         k.slot = q.slot;
         k.slotAlong = q.vertical;
         k.face = QString("ขา %1 (ห่างมุม %2)").arg(leg == 0 ? "A" : "B").arg(q.x);
+        p.holes.push_back(k);
+      }
+    std::sort(p.holes.begin(), p.holes.end(), [](const Hole& x, const Hole& y) { return x.at < y.at; });
+    raw.push_back(p);
+  }
+  // the angle at the wall end of each steel arm (one or both sides)
+  for (const Feature& f : m.feats) {
+    if (f.type != FT::Member || f.off || f.s("kind") != "arm" || f.p3.size() != 2 || !f.body2) continue;
+    const Build::ArmGeo g = Build::armGeo(f, f.p3[0], f.p3[1], 25);
+    if (!g.ok) continue;
+    Piece p;
+    p.spec = QString("L %1x%2x%3").arg(g.a).arg(g.b).arg(g.t);
+    p.sec = QString("ฉากยึดขาเหล็ก L %1×%2×%3").arg(g.a).arg(g.b).arg(g.t);
+    p.len = g.h;
+    p.qty = g.sides;
+    p.from << nameOf(f.body2, "ฉากยึดขาเหล็ก");
+    p.kgm = secProps(p.spec, m, 7.85).kgm;
+    for (int leg = 0; leg < 2; ++leg)
+      for (const Build::AngleHole& q : leg == 0 ? g.ha : g.hb) {
+        Hole k;
+        k.at = q.z;
+        k.off = q.x - (leg == 0 ? g.a : g.b) / 2;
+        k.dia = q.d;
+        k.slot = q.slot;
+        k.slotAlong = q.vertical;
+        k.face = QString("ขา %1 (ห่างมุม %2)").arg(leg == 0 ? "ติดผนัง" : "ยึดขาเหล็ก").arg(q.x);
         p.holes.push_back(k);
       }
     std::sort(p.holes.begin(), p.holes.end(), [](const Hole& x, const Hole& y) { return x.at < y.at; });

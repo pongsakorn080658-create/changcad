@@ -43,7 +43,9 @@ enum class Tool {
   // architecture: a roof on a rectangle (prefab steel trusses, purlins, sheet, gutters)
   Roof,
   // aluminium: reinforcement steel inside a mullion / transom / profile
-  Reinf
+  Reinf,
+  // composite: a steel arm from the frame into the wall (angle + anchors); cut a part around another one (a column)
+  Arm, CutAround
 };
 
 class BodyPrs;
@@ -220,6 +222,8 @@ private:
   // kits (ViewerKits.cpp)
   bool kitTool() const;
   bool kitPress(const Hit& h, const QPoint& pos);
+  bool armFeature(const Hit& h, Feature& f) const;  // the arm from the first point square into the face under the mouse
+  bool cutAroundPress(const Hit& h);
   void kitMove(const QPoint& pos);
   QString kitHint() const;
   void divideHover(const QPoint& pos);

@@ -162,6 +162,7 @@ void MatLib::init() {
   add("chrome", "โครเมียม", METAL, 0xe6e8ea, 1, 0.06);
   add("steel_primer", "เหล็กทาสีกันสนิม", METAL, 0x9a3b2e, 0.2, 0.6);
   add("steel_galv", "เหล็กชุบกัลวาไนซ์", METAL, 0xa9aeb2, 0.9, 0.45);
+  add("steel_white", "เหล็กทาสีขาว", METAL, 0xeeeeea, 0.1, 0.5);
   const char* ALU = "อลูมิเนียม";
   add("alu_raw", "อลูมิเนียมดิบ", ALU, 0xb9bec4, 1, 0.35);
   add("alu_white", "อลูมิเนียมสีอบขาว", ALU, 0xf1f1ee, 0, 0.35);
