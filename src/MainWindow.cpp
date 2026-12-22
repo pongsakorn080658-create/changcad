@@ -7,6 +7,7 @@
 #include "Materials.h"
 #include "Plan.h"
 #include "IconArt.h"
+#include <QElapsedTimer>
 #include <QPointer>
 
 #include <QAction>
@@ -1678,10 +1679,17 @@ void MainWindow::redo() {
 }
 
 void MainWindow::rebuild(bool) {
+  static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
+  QElapsedTimer pt;
+  pt.start();
+  auto lap = [&](const char* what) {
+    if (prof) fprintf(stderr, "PROF %s %lld ms\n", what, pt.restart());
+  };
   QApplication::setOverrideCursor(Qt::WaitCursor);
   model.rebuild();
   model.pruneJoints();
   QApplication::restoreOverrideCursor();
+  lap("model");
   if (selBody && !model.body(selBody)) selBody = 0;
   for (int i = selMany.size() - 1; i >= 0; --i)
     if (!model.body(selMany[i])) selMany.remove(i);
@@ -1690,13 +1698,18 @@ void MainWindow::rebuild(bool) {
   if (selFeature && !model.feat(selFeature)) selFeature = 0;
   view->setSelectedBodies(selMany);
   view->refresh();
+  lap("view");
   fillTree();
+  lap("tree");
   fillTimeline();
+  lap("timeline");
   fillProps();
+  lap("props");
   fillJointChips();
   setTitle();
   undoBtn->setEnabled(!undoStack.isEmpty());
   redoBtn->setEnabled(!redoStack.isEmpty());
+  lap("rest");
 }
 
 void MainWindow::setWorkspace(const QString& ws, bool) {

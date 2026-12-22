@@ -1,9 +1,13 @@
 // ChangCAD - parametric model implementation (OpenCascade).
 #include "Model.h"
+
+#include <QElapsedTimer>
 #include "Kits.h"
 #include "Alu.h"
 #include "Plan.h"
 
+#include <QDataStream>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
@@ -738,11 +742,21 @@ void Model::rebuild() {
   if (genCache.size() > 4000) genCache.clear();
   int n = stopAt < 0 ? feats.size() : std::min<int>(stopAt, feats.size());
   for (int i = 0; i < feats.size(); ++i) feats[i].err.clear();
+  static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
+  QElapsedTimer pt;
   for (int i = 0; i < n; ++i) {
     Feature& f = feats[i];
     if (f.off) continue;
+    pt.start();
+    struct Log {
+      QElapsedTimer& t;
+      const Feature& f;
+      ~Log() {
+        if (prof && t.elapsed() > 5) fprintf(stderr, "PROF %s type %d id %d %lld ms\n", "step", int(f.type), f.id, t.elapsed());
+      }
+    } lg{pt, f};
     try {
-      apply(f);
+      applyCached(f);
     } catch (Standard_Failure& e) {
       f.err = QString("คำนวณไม่สำเร็จ: %1").arg(e.GetMessageString());
     } catch (std::exception& e) {
@@ -947,6 +961,82 @@ void Model::combine(Feature& f, int mode, const TopoDS_Shape& t) {
     shape[f.body] = unify(r);
   }
   bodyOwner[f.body] = f.id;
+}
+
+// steps that change parts already made (cut, drill, fillet, weld, join, ...): the same step on the same parts gives
+// the same parts, so it is kept and reused while nothing before it changed (only changed steps are worked out again)
+void Model::applyCached(Feature& f) {
+  switch (f.type) {
+    case FT::Hole:
+    case FT::Cut:
+    case FT::Fillet:
+    case FT::Chamfer:
+    case FT::Shell:
+    case FT::Weld:
+    case FT::Boolean:
+    case FT::Drop:
+    case FT::Pattern:
+    case FT::Opening:
+      break;
+    default:
+      apply(f);
+      return;
+  }
+  QVector<int> refs;
+  for (int id : {f.body, f.body2, f.body3, f.src, int(f.p("a")), int(f.p("b"))})
+    if (id && !refs.contains(id)) refs.push_back(id);
+  QByteArray key = genKey(f);
+  {
+    QByteArray k2;
+    QDataStream ds(&k2, QIODevice::WriteOnly);
+    ds << f.id << int(f.type) << f.dist << f.mode << f.r << f.dia << f.depth << f.angle << int(f.axis) << f.fromFace << f.sketch << f.src << f.body
+       << f.body2 << f.body3;
+    for (const QPointF& q : f.picks) ds << q;
+    auto pnt = [&](const gp_Pnt& p) { ds << p.X() << p.Y() << p.Z(); };
+    auto dir = [&](const gp_Dir& d) { ds << d.X() << d.Y() << d.Z(); };
+    pnt(f.face.c), dir(f.face.n), ds << f.face.area;
+    for (const FaceRef& r : f.faces) pnt(r.c), dir(r.n), ds << r.area;
+    for (const EdgeRef& r : f.edges) pnt(r.p), dir(r.t), ds << r.len;
+    for (int r = 1; r <= 3; ++r)
+      for (int c = 1; c <= 4; ++c) ds << f.trsf.Value(r, c);
+    key += k2;
+  }
+  // the parts as they come in (kept alive with the entry, so a part made later can't take their place)
+  QVector<TopoDS_Shape> ins;
+  auto ident = [&](const TopoDS_Shape& s) {
+    ins.push_back(s);
+    key += "|" + QByteArray::number(quintptr(s.TShape().get())) + ":" + QByteArray::number(int(s.Orientation()));
+    const gp_Trsf lt = s.Location().Transformation();
+    for (int r = 1; r <= 3; ++r)
+      for (int c = 1; c <= 4; ++c) key += "," + QByteArray::number(lt.Value(r, c), 'g', 15);
+  };
+  for (int id : refs) {
+    key += "#" + QByteArray::number(id);
+    if (shape.contains(id)) ident(shape[id]);
+    if (envelope.contains(id)) key += "e", ident(envelope[id]);
+  }
+  auto it = stepCache.find(key);
+  if (it != stepCache.end()) {
+    const StepOut& o = it.value();
+    for (auto s = o.shape.begin(); s != o.shape.end(); ++s) shape[s.key()] = s.value();
+    for (auto s = o.env.begin(); s != o.env.end(); ++s) envelope[s.key()] = s.value();
+    for (int id : o.noEnv) envelope.remove(id);
+    for (auto s = o.owner.begin(); s != o.owner.end(); ++s) bodyOwner[s.key()] = s.value();
+    f.err = o.err;
+    return;
+  }
+  apply(f);
+  StepOut o;
+  o.in = ins;
+  for (int id : refs) {
+    if (shape.contains(id)) o.shape[id] = shape[id];
+    if (envelope.contains(id)) o.env[id] = envelope[id];
+    else o.noEnv.push_back(id);
+    if (bodyOwner.contains(id)) o.owner[id] = bodyOwner[id];
+  }
+  o.err = f.err;
+  if (stepCache.size() > 3000) stepCache.clear();
+  stepCache.insert(key, o);
 }
 
 void Model::apply(Feature& f) {

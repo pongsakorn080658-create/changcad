@@ -1,6 +1,11 @@
 // ChangCAD - building, aluminium and sheet parts.
 #include "Build.h"
 
+#include <QElapsedTimer>
+#include <functional>
+#include <QHash>
+#include <QMutex>
+
 #include <QFile>
 #include <QPainterPath>
 #include <QPolygonF>
@@ -212,6 +217,76 @@ static TopoDS_Shape block(const gp_Pnt& c, const gp_Dir& u, const gp_Dir& v, con
   BRepBuilderAPI_MakeFace mf(mp.Wire(), Standard_True);
   if (!mf.IsDone()) return TopoDS_Shape();
   return BRepPrimAPI_MakePrism(mf.Face(), gp_Vec(w) * dw).Shape();
+}
+
+// ---- pieces made once and placed: a piece is made in its first frame (o, x, y, z) and kept under a key naming all
+// that shapes it there; the same key in another frame (same hand) is that piece moved, so its copies share their
+// geometry: made, meshed and drawn once (brackets, mullions, transoms of a curtain wall alike)
+namespace {
+struct Inst {
+  TopoDS_Shape s;
+  gp_Trsf toLocal;  // from the frame it was made in to the world's axes
+};
+QMutex instLock;
+QHash<QByteArray, Inst> instCache;
+
+bool frameOf(const gp_Pnt& o, const gp_Dir& x, const gp_Dir& y, const gp_Dir& z, gp_Trsf& t, int& hand) {
+  if (std::abs(gp_Vec(x).Dot(gp_Vec(y))) > 1e-9 || std::abs(gp_Vec(x).Dot(gp_Vec(z))) > 1e-9 || std::abs(gp_Vec(y).Dot(gp_Vec(z))) > 1e-9) return false;
+  hand = gp_Vec(x).Crossed(gp_Vec(y)).Dot(gp_Vec(z)) > 0 ? 1 : -1;
+  // a frame turned to its hand: x, y * hand, z (a turn and a shift, never a mirror)
+  const gp_Vec yy = gp_Vec(y) * hand;
+  try {
+    t.SetValues(x.X(), yy.X(), z.X(), o.X(), x.Y(), yy.Y(), z.Y(), o.Y(), x.Z(), yy.Z(), z.Z(), o.Z());
+  } catch (Standard_Failure&) {
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
+QByteArray numKey(std::initializer_list<double> v) {
+  QByteArray k;
+  for (double d : v) k += QByteArray::number(std::abs(d) < 5e-7 ? 0.0 : d, 'f', 6) + ",";
+  return k;
+}
+
+QByteArray loopsKey(const QVector<SkShape>& loops) {
+  QByteArray k;
+  for (const SkShape& sh : loops) {
+    k += "|" + sh.t.toUtf8() + ":" + numKey({sh.v[0], sh.v[1], sh.v[2], sh.v[3], sh.v[4], sh.v[5]});
+    for (const Seg& g : sh.segs) k += QByteArray(1, g.t) + numKey({g.a[0], g.a[1], g.a[2], g.a[3], g.a[4]});
+  }
+  return k;
+}
+
+TopoDS_Shape instanced(const QByteArray& key, const gp_Pnt& o, const gp_Dir& x, const gp_Dir& y, const gp_Dir& z,
+                       const std::function<TopoDS_Shape()>& make) {
+  gp_Trsf frame;
+  int hand = 1;
+  if (!frameOf(o, x, y, z, frame, hand)) return make();
+  const QByteArray k = key + (hand > 0 ? "+" : "-");
+  {
+    QMutexLocker lk(&instLock);
+    auto it = instCache.find(k);
+    if (it != instCache.end()) {
+      if (it->s.IsNull()) return TopoDS_Shape();
+      return it->s.Moved(TopLoc_Location(frame * it->toLocal));
+    }
+  }
+  TopoDS_Shape s = make();
+  QMutexLocker lk(&instLock);
+  if (instCache.size() > 20000) instCache.clear();
+  instCache.insert(k, Inst{s, frame.Inverted()});
+  return s;
+}
+
+static gp_Dir perp(const gp_Dir& n);
+
+// a round bar / bolt / nut: made once per size, placed (shared geometry, meshed once)
+static TopoDS_Shape cylAt(const gp_Pnt& p, const gp_Dir& d, double r, double h) {
+  const gp_Dir x = perp(d);
+  return instanced("cyl:" + numKey({r, h}), p, x, gp_Dir(gp_Vec(d).Crossed(gp_Vec(x))), d,
+                   [&] { return BRepPrimAPI_MakeCylinder(gp_Ax2(p, d, x), r, h).Shape(); });
 }
 
 static gp_Dir perp(const gp_Dir& n) {
@@ -639,7 +714,7 @@ static void armParts(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double 
     for (const AngleHole& q : g.ha) {
       const double db = std::max(4.0, q.d - 2);
       const gp_Pnt c = at(q.x, 0, q.z);
-      bolts.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(g.n) * -anchorL), g.n), db / 2, anchorL + g.t + db).Shape());
+      bolts.push_back(cylAt(c.Translated(gp_Vec(g.n) * -anchorL), g.n, db / 2, anchorL + g.t + db));
       bolts.push_back(hexPrism(c.Translated(gp_Vec(g.n) * g.t), g.n, s, db * 1.6, db * 0.8));
     }
     // bolts through leg B and the arm: head on the far side, nut on the leg
@@ -648,9 +723,9 @@ static void armParts(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double 
       const gp_Pnt c = at(0, q.x, q.z), farEnd = c.Translated(gp_Vec(s) * (-2 * g.halfW));
       const gp_Dir back(-gp_Vec(s));
       bolts.push_back(hexPrism(farEnd, back, g.n, db * 1.6, db * 0.7));
-      bolts.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(farEnd, s), db / 2, 2 * g.halfW + g.t + db * 1.2).Shape());
+      bolts.push_back(cylAt(farEnd, s, db / 2, 2 * g.halfW + g.t + db * 1.2));
       bolts.push_back(hexPrism(c.Translated(gp_Vec(s) * g.t), s, g.n, db * 1.6, db * 0.8));
-      if (side == 0) drill.Append(BRepPrimAPI_MakeCylinder(gp_Ax2(farEnd.Translated(gp_Vec(s) * -2), s), q.d / 2, 2 * g.halfW + 4).Shape());
+      if (side == 0) drill.Append(cylAt(farEnd.Translated(gp_Vec(s) * -2), s, q.d / 2, 2 * g.halfW + 4));
     }
   }
   // the arm drilled for the bolts
@@ -691,13 +766,13 @@ static Parts plate(const Feature& f) {
   QVector<TopoDS_Shape> bolts;
   double hole = bd + 2;
   for (const gp_Pnt& c : holes) {
-    TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(n) * -1), n), hole / 2, t + 2).Shape();
+    TopoDS_Shape cyl = cylAt(c.Translated(gp_Vec(n) * -1), n, hole / 2, t + 2);
     BRepAlgoAPI_Cut op(pl, cyl);
     if (!op.HasErrors()) pl = op.Shape();
     if (f.p("bolts", 1) < 0.5) continue;
     double wt = std::max(3.0, 0.2 * bd), nh = 0.8 * bd, proj = 0.5 * bd;
-    TopoDS_Shape rod = BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(n) * -bl), n), bd / 2, bl + t + wt + nh + proj).Shape();
-    TopoDS_Shape washer = BRepPrimAPI_MakeCylinder(gp_Ax2(c.Translated(gp_Vec(n) * t), n), bd * 1.1, wt).Shape();
+    TopoDS_Shape rod = cylAt(c.Translated(gp_Vec(n) * -bl), n, bd / 2, bl + t + wt + nh + proj);
+    TopoDS_Shape washer = cylAt(c.Translated(gp_Vec(n) * t), n, bd * 1.1, wt);
     TopoDS_Shape nut = hexPrism(c.Translated(gp_Vec(n) * (t + wt)), n, x, 1.5 * bd, nh);
     bolts << rod << washer << nut;
   }
@@ -2066,8 +2141,21 @@ TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0
   return n ? TopoDS_Shape(comp) : TopoDS_Shape();
 }
 
+static TopoDS_Shape angleBracketMade(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t,
+                                     double h, const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
+
 TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t, double h,
                           const QVector<AngleHole>& h1, const QVector<AngleHole>& h2) {
+  QByteArray key = "ang:" + numKey({a, b, t, h});
+  for (const QVector<AngleHole>* hs : {&h1, &h2}) {
+    key += "/";
+    for (const AngleHole& q : *hs) key += numKey({q.x, q.z, q.d, q.slot, q.vertical ? 1.0 : 0.0});
+  }
+  return instanced(key, heel, u1, u2, w, [&] { return angleBracketMade(heel, u1, u2, w, a, b, t, h, h1, h2); });
+}
+
+static TopoDS_Shape angleBracketMade(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t,
+                                     double h, const QVector<AngleHole>& h1, const QVector<AngleHole>& h2) {
   auto P = [&](double x, double y, double z) { return heel.Translated(gp_Vec(u1) * x + gp_Vec(u2) * y + gp_Vec(w) * z); };
   BRepBuilderAPI_MakePolygon mp;
   for (const QPointF& q : QVector<QPointF>{{0, 0}, {a, 0}, {a, t}, {t, t}, {t, b}, {0, b}}) mp.Add(P(q.x(), q.y(), 0));
@@ -2188,7 +2276,16 @@ static Parts curtain(const Feature& f, const Model& m) {
     out.err = "ผนังกระจกต้องมีอย่างน้อย 2 จุด";
     return out;
   }
+  static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
+  QElapsedTimer pt;
+  pt.start();
+  qint64 tMull = 0, tTr = 0, tNose = 0, tBrk = 0, tBar = 0, tPost = 0, tCuts = 0;
+  int nBar = 0;
+  auto lap = [&](const char* w) {
+    if (prof) fprintf(stderr, "PROF cw %s %lld ms\n", w, pt.restart());
+  };
   const CwLayout c = curtainLayout(f, m);
+  lap("layout");
   const bool unit = c.unit;
   const double H = c.H, gt = c.gt, ug = c.ug;
   const double gs = f.p("gs", unit ? 250 : 200);
@@ -2267,7 +2364,7 @@ static Parts curtain(const Feature& f, const Model& m) {
       if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape());
       pl.o = S.A.Translated(gp_Vec(Z) * (zLo - 50));
       TopoDS_Shape of = sectionFace(outer, pl);
-      if (!of.IsNull()) postCut[i] = BRepPrimAPI_MakePrism(of, gp_Vec(Z) * (zHi - zLo + 100)).Shape();
+      postCut[i] = of;  // its outline, made into a short solid at each transom
       if (!brackets || unit) continue;
       auto at3 = [&](const QPointF& q, double z) { return S.A.Translated(gp_Vec(S.px) * q.x() + gp_Vec(S.pb) * q.y() + gp_Vec(Z) * z); };
       auto to2 = [&](const gp_Vec& v) { return QPointF(v.Dot(gp_Vec(S.px)), v.Dot(gp_Vec(S.pb))); };
@@ -2309,16 +2406,16 @@ static Parts curtain(const Feature& f, const Model& m) {
             const double za = c.bn <= 1 ? c.bh / 2 : 35 + a * (c.bh - 70) / (c.bn - 1);
             const gp_Pnt ac = at3(q2 + d2 * c.bae, z0 + za);
             const gp_Vec nv(nF2[fc]);
-            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ac.Translated(nv * -(c.bt + 12)), nF2[fc]), c.bad / 2, c.bt + 12 + 90).Shape());
-            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ac.Translated(nv * -(c.bt + 10)), nF2[fc]), c.bad, 10).Shape());
+            brk.push_back(cylAt(ac.Translated(nv * -(c.bt + 12)), nF2[fc], c.bad / 2, c.bt + 12 + 90));
+            brk.push_back(cylAt(ac.Translated(nv * -(c.bt + 10)), nF2[fc], c.bad, 10));
           }
         }
         // the through bolt across the post (and any steel inside it), a nut each end
         const double reach = S.cpHalf + c.bp + c.bt;
         const gp_Pnt bc = at3(QPointF(-(reach + 14), S.cpBolt), z0 + c.bh / 2);
-        brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc, S.px), c.bd / 2, 2 * reach + 28).Shape());
+        brk.push_back(cylAt(bc, S.px, c.bd / 2, 2 * reach + 28));
         for (double e : {0.0, 2 * reach + 18})
-          brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc.Translated(gp_Vec(S.px) * e), S.px), c.bd * 0.9, 10).Shape());
+          brk.push_back(cylAt(bc.Translated(gp_Vec(S.px) * e), S.px, c.bd * 0.9, 10));
       }
     }
   // a hollow box tube between two heights, at a point along the facade
@@ -2344,9 +2441,12 @@ static Parts curtain(const Feature& f, const Model& m) {
     return BRepPrimAPI_MakePrism(mk.Face(), gp_Vec(nn) * (y1 - y0)).Shape();
   };
 
+  lap("posts");
   for (int i = 0; i < c.sides.size(); ++i) {
     const CwSide& S = c.sides[i];
     if (S.pos.size() < 2) continue;
+    QElapsedTimer st;
+    st.start();
     const gp_Pnt A = S.A;
     const gp_Dir dd = S.d, nn = S.n;
     const int nb = S.pos.size() - 1;
@@ -2360,6 +2460,9 @@ static Parts curtain(const Feature& f, const Model& m) {
     };
     auto withNose = [&](const TopoDS_Shape& bar, const Plane3& pl, const gp_Vec& run) {
       if (c.nose < 0.5 || bar.IsNull()) return bar;
+      QElapsedTimer nt;
+      nt.start();
+      struct Acc { QElapsedTimer& t; qint64& a; ~Acc() { a += t.elapsed(); } } acc{nt, tNose};
       TopoDS_Shape n = rectPrism(pl, run, -c.gb / 2, c.gb / 2, -c.nose, 0);
       if (n.IsNull()) return bar;
       BRepAlgoAPI_Fuse op(bar, n);
@@ -2378,6 +2481,9 @@ static Parts curtain(const Feature& f, const Model& m) {
     // with a through bolt (slotted for in / out), each angle fixed to the face with anchors
     auto bracketsAt = [&](int k, double sc, double w) {
       if (!brackets || unit) return;
+      QElapsedTimer bt;
+      bt.start();
+      struct Acc { QElapsedTimer& t; qint64& a; ~Acc() { a += t.elapsed(); } } acc{bt, tBrk};
       for (const CwLayout::Brk& bk : c.bracketsAt(i, k)) {
         if (!bk.left && !bk.right) continue;
         const double z0 = bk.z0;
@@ -2396,16 +2502,16 @@ static Parts curtain(const Feature& f, const Model& m) {
           // anchors into the face, a washer and nut in front of the leg
           for (const AngleHole& q : h1) {
             const gp_Pnt ac = heel.Translated(gp_Vec(u1) * q.x + gp_Vec(Z) * q.z);
-            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ac.Translated(gp_Vec(nn) * -(c.bt + 12)), nn), c.bad / 2, c.bt + 12 + 90).Shape());
-            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ac.Translated(gp_Vec(nn) * -(c.bt + 10)), nn), c.bad, 10).Shape());
+            brk.push_back(cylAt(ac.Translated(gp_Vec(nn) * -(c.bt + 12)), nn, c.bad / 2, c.bt + 12 + 90));
+            brk.push_back(cylAt(ac.Translated(gp_Vec(nn) * -(c.bt + 10)), nn, c.bad, 10));
           }
         }
         // the through bolt with a nut each end
         const double reach = w / 2 + c.bp + c.bt;
         const gp_Pnt bc = A.Translated(gp_Vec(dd) * (sc - reach - 14) + gp_Vec(nn) * c.boltY() + gp_Vec(Z) * zc);
-        brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc, dd), c.bd / 2, 2 * reach + 28).Shape());
+        brk.push_back(cylAt(bc, dd, c.bd / 2, 2 * reach + 28));
         for (double e : {0.0, 2 * reach + 18})
-          brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc.Translated(gp_Vec(dd) * e), dd), c.bd * 0.9, 10).Shape());
+          brk.push_back(cylAt(bc.Translated(gp_Vec(dd) * e), dd, c.bd * 0.9, 10));
       }
     };
     // ---- mullions
@@ -2418,11 +2524,14 @@ static Parts curtain(const Feature& f, const Model& m) {
         pl.n = Z;
         pl.x = xM;
         pl.o = at.Translated(gp_Vec(Z) * zLo);
-        TopoDS_Shape face = sectionFace(secM, pl);
-        if (!face.IsNull()) {
-          TopoDS_Shape bar = BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape();
-          frame.push_back(cm.nose > 0.5 ? bar : withNose(bar, pl, gp_Vec(Z) * (zHi - zLo)));  // its own nose, or one added
-        }
+        // made once, placed at each mullion (its own nose, or one added)
+        const TopoDS_Shape bar = instanced("mul:" + loopsKey(secM) + numKey({zHi - zLo, cm.nose, c.nose, c.gb}), pl.o, pl.x, gp_Dir(gp_Vec(Z).Crossed(gp_Vec(pl.x))), Z, [&] {
+          TopoDS_Shape face = sectionFace(secM, pl);
+          if (face.IsNull()) return TopoDS_Shape();
+          TopoDS_Shape b = BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape();
+          return cm.nose > 0.5 ? b : withNose(b, pl, gp_Vec(Z) * (zHi - zLo));
+        });
+        if (!bar.IsNull()) frame.push_back(bar);
         // stick cover: the pressure plate and the cap over it, along the glass
         if (c.sty == 1) {
           Plane3 pc = pl;
@@ -2461,8 +2570,8 @@ static Parts curtain(const Feature& f, const Model& m) {
           brk.push_back(boxAt(at, dd, nn, -75, 75, gs + 20, gs + 32, za, za + 70));
           for (double sx : {-50.0, 50.0}) {
             const gp_Pnt ab = at.Translated(gp_Vec(dd) * sx + gp_Vec(nn) * (gs + 115) + gp_Vec(Z) * (za - 90));
-            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab, Z), 6, 90 + 10 + 14).Shape());
-            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ab.Translated(gp_Vec(Z) * 100), Z), 12, 9).Shape());
+            brk.push_back(cylAt(ab, Z, 6, 90 + 10 + 14));
+            brk.push_back(cylAt(ab.Translated(gp_Vec(Z) * 100), Z, 12, 9));
           }
           // hooks on each half mullion of the unit above, hooked over the anchor at the hook level
           const double zh = zl + hk;
@@ -2476,6 +2585,7 @@ static Parts curtain(const Feature& f, const Model& m) {
         }
       }
     }
+    tMull += st.restart();
     // ---- horizontal members and glass, bay by bay (and unit by unit)
     for (int k = 0; k < nb; ++k) {
       const double s0 = S.pos[k], s1 = S.pos[k + 1];
@@ -2515,8 +2625,16 @@ static Parts curtain(const Feature& f, const Model& m) {
         pl.o = p0;
         pl.n = ax;
         pl.x = gp_Dir(xv);
+        // made once for every bay alike (same section, length, slope and notches), placed in each
+        const double nE0 = mt0 ? m0 : c.noseFrom(S, k), nE1 = mt1 ? m1 : c.noseTo(S, k);
+        const QByteArray key = "tr:" + loopsKey(sec) +
+                               numKey({cs.nose, cs.d, cs.w, c.nose, c.gb, side, slope, m1 - m0, nE0 - m0, nE1 - m0, xT.Z(), ax.Z()});
+        QElapsedTimer bt;
+        bt.start();
+        ++nBar;
+        TopoDS_Shape bar = instanced(key, p0, dd, nn, Z, [&]() -> TopoDS_Shape {
         TopoDS_Shape face = sectionFace(sec, pl);
-        if (face.IsNull()) return;
+        if (face.IsNull()) return TopoDS_Shape();
         TopoDS_Shape bar = BRepPrimAPI_MakePrism(face, run).Shape();
         if (cs.nose > 0.5) {
           // its own nose (drawn in the profile), notched: the bar runs on to the mullions' noses and its body is cut
@@ -2552,6 +2670,10 @@ static Parts curtain(const Feature& f, const Model& m) {
           pn.o = q0;
           bar = withNose(bar, pn, gp_Vec(q0, q1));
         }
+        return bar;
+        });
+        tBar += bt.restart();
+        if (bar.IsNull()) return;
         // stick cover: plate and cap between the mullions' caps
         if (c.sty == 1) {
           const double e = c.ppW / 2 + 2;
@@ -2567,10 +2689,25 @@ static Parts curtain(const Feature& f, const Model& m) {
         if (c.corner == 2) {
           TopTools_ListOfShape tools;
           const double zr = cs.w + cs.d + std::abs(zb - za) + 400, zc = (za + zb) / 2;
+          QByteArray pkey;
           for (int e = 0; e < 2; ++e) {
             const int pi = e == 0 ? (k == 0 && S.c0 ? i : -1) : (k == nb - 1 && S.c1 ? i + 1 : -1);
             if (pi < 0 || pi >= postCut.size() || postCut[pi].IsNull()) continue;
-            tools.Append(postCut[pi]);
+            // the post's outline over the transom's height only
+            const TopoDS_Shape of = postCut[pi].Moved(TopLoc_Location(gp_Trsf(gp_Trsf()) * [&] {
+              gp_Trsf t;
+              t.SetTranslation(gp_Vec(Z) * (zc - zr - (zLo - 50)));
+              return t;
+            }()));
+            tools.Append(BRepPrimAPI_MakePrism(of, gp_Vec(Z) * (2 * zr)).Shape());
+            {
+              // where the post stands from this transom's start, its turn, and its outline
+              const CwSide& Q = c.sides[pi];
+              const gp_Vec rel(p0, Q.A);
+              pkey += c.sides[pi].cpSpec.toUtf8() +
+                      numKey({double(e), e == 0 ? (mt0 ? 1.0 : 0.0) : (mt1 ? 1.0 : 0.0), rel.Dot(gp_Vec(dd)), rel.Dot(gp_Vec(nn)), gp_Vec(Q.px).Dot(gp_Vec(dd)),
+                              gp_Vec(Q.px).Dot(gp_Vec(nn)), f.p("cprot"), f.p("cpflip"), zc - za});
+            }
             if (!(e == 0 ? mt0 : mt1)) continue;
             // the far side of the corner line: everything across it from this transom
             const CwSide& Q = c.sides[pi];
@@ -2581,21 +2718,41 @@ static Parts curtain(const Feature& f, const Model& m) {
                                2 * big, 2 * zr));
           }
           if (!tools.IsEmpty()) {
-            TopTools_ListOfShape args;
-            args.Append(bar);
-            BRepAlgoAPI_Cut op;
-            op.SetArguments(args);
-            op.SetTools(tools);
-            op.Build();
-            if (op.IsDone() && !op.HasErrors()) bar = op.Shape();
+            QElapsedTimer ct;
+            ct.start();
+            struct Acc { QElapsedTimer& t; qint64& a; ~Acc() { a += t.elapsed(); } } acc{ct, tPost};
+            // the same cut at every level of this bay (only the height differs): made once, placed at each
+            const TopoDS_Shape uncut = bar;
+            bar = instanced(key + "|post:" + pkey + numKey({zr}), p0, dd, nn, Z, [&] {
+              TopTools_ListOfShape args;
+              args.Append(uncut);
+              BRepAlgoAPI_Cut op;
+              op.SetArguments(args);
+              op.SetTools(tools);
+              op.SetRunParallel(Standard_True);
+              op.SetUseOBB(Standard_True);
+              op.Build();
+              return op.IsDone() && !op.HasErrors() ? op.Shape() : uncut;
+            });
           }
         }
         frame.push_back(bar);
       };
-      for (int bnd = 0; bnd < c.bands(); ++bnd)
-        for (const CwCut& cut : c.cuts(i, k, unit ? bnd : -1)) member(cut);
+      QElapsedTimer cu;
+      cu.start();
+      for (int bnd = 0; bnd < c.bands(); ++bnd) {
+        const QVector<CwCut> cs = c.cuts(i, k, unit ? bnd : -1);
+        tCuts += cu.restart();
+        for (const CwCut& cut : cs) member(cut);
+        cu.restart();
+      }
     }
   }
+  (void)tTr;
+  if (prof)
+    fprintf(stderr, "PROF cw mullions %lld ms (nose fuse %lld, brackets %lld), transom bars %d %lld ms, post cuts %lld, layout cuts %lld\n", tMull,
+            tNose, tBrk, nBar, tBar, tPost, tCuts);
+  lap("sides");
   if (glass)
     for (const CwLayout::Pane& p : c.panes()) {
       const CwSide& S = c.sides[p.side];
@@ -2719,9 +2876,11 @@ static Parts curtain(const Feature& f, const Model& m) {
     }
     Q_UNUSED(bad);  // the window panel says why a window does not fit
   }
+  lap("glass+vents");
   out.a = compound(frame);
   out.b = compound(panes);
   out.c = compound(brk);
+  lap("compound");
   if (out.a.IsNull()) out.err = "สร้างผนังกระจกไม่สำเร็จ";
   return out;
 }

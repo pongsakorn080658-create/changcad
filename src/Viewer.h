@@ -312,6 +312,10 @@ private:
   Handle(AIS_ViewCube) cube;
   QVector<Handle(AIS_InteractiveObject)> gridObjs;
   QMap<int, Handle(BodyPrs)> bodyAis;
+  QMap<int, TopoDS_Shape> shownShape;  // what each part's drawing was made from (kept while it is the same)
+  QMap<int, QString> shownMat;
+  int shownStyle = -1;
+  bool shownAsm = false;
   QVector<Handle(AIS_InteractiveObject)> sketchAis;
   QMap<AIS_InteractiveObject*, QPair<int, int>> regionOf;  // region object -> (sketch, index)
   Handle(AIS_Shape) preview, preview2, pickAis;

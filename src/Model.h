@@ -279,9 +279,19 @@ public:
   // cache of parts made by steps that do not depend on earlier steps (key: the step's settings)
   struct Gen { TopoDS_Shape a, b, c, env; QString err; };
   QHash<QByteArray, Gen> genCache;
+  // the parts a step that changes parts left them as (key: the step and the parts it was given)
+  struct StepOut {
+    QVector<TopoDS_Shape> in;
+    QMap<int, TopoDS_Shape> shape, env;
+    QVector<int> noEnv;
+    QMap<int, int> owner;
+    QString err;
+  };
+  QHash<QByteArray, StepOut> stepCache;
 
 private:
   void apply(Feature& f);
+  void applyCached(Feature& f);
   bool applyBuild(Feature& f);    // Build.cpp: building, aluminium and sheet steps
   TopoDS_Shape tool(Feature& f);
   void combine(Feature& f, int mode, const TopoDS_Shape& t);

@@ -377,7 +377,21 @@ void Viewer::refresh() {
   int keepManip = manipBody;
   detachManip();
   clearJointAxes();
-  for (auto& a : bodyAis) ctx->Remove(a, false);
+  // parts whose shape, material and look are as they were keep what is drawn (made once, not again after every
+  // change): only changed parts are drawn anew
+  auto matSig = [](const QString& id) {
+    const Mat* m = MatLib::get().find(id);
+    return m ? QString("%1|%2|%3|%4|%5|%6|%7").arg(id, m->color.name(QColor::HexArgb)).arg(m->metal).arg(m->rough).arg(m->alpha).arg(m->tex).arg(m->texSize)
+             : id;
+  };
+  QMap<int, Handle(BodyPrs)> keep;
+  for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
+    const Body* b = model->body(it.key());
+    const bool same = !asmMode && !shownAsm && shownStyle == styleMode && b && model->bodyShown(*b) && model->shape.contains(b->id) &&
+                      shownShape.value(b->id).IsEqual(model->shape[b->id]) && shownMat.value(b->id) == matSig(b->mat);
+    if (same) keep[it.key()] = it.value();
+    else ctx->Remove(it.value(), false);
+  }
   bodyAis.clear();
   for (auto& a : sketchAis) ctx->Remove(a, false);
   sketchAis.clear();
@@ -392,10 +406,24 @@ void Viewer::refresh() {
   showDims();
   fitGrid(false);
 
+  shownStyle = styleMode;
+  shownAsm = asmMode;
+  QMap<int, TopoDS_Shape> nowShape;
+  QMap<int, QString> nowMat;
   for (const Body& b : model->bodies) {
     if (!model->bodyShown(b) || !model->shape.contains(b.id)) continue;
     const TopoDS_Shape& s = model->shape[b.id];
     if (s.IsNull()) continue;
+    nowShape[b.id] = s;
+    nowMat[b.id] = matSig(b.mat);
+    if (keep.contains(b.id)) {
+      Handle(BodyPrs) p = keep.take(b.id);
+      if (!ctx->IsDisplayed(p)) ctx->Display(p, styleMode == 2 ? AIS_WireFrame : AIS_Shaded, 0, Standard_False);
+      if (selMany.contains(b.id)) ctx->HilightWithColor(p, ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
+      else ctx->Unhilight(p, Standard_False);
+      bodyAis[b.id] = p;
+      continue;
+    }
     Handle(BodyPrs) p = new BodyPrs(s);
     p->bodyId = b.id;
     Handle(Prs3d_Drawer) dr = p->Attributes();
@@ -406,10 +434,17 @@ void Viewer::refresh() {
     p->setMat(MatLib::get().find(b.mat));
     if (asmMode) p->SetLocalTransformation(bodyLoc(b.id));
     // NB: must display with a real selection mode; Display(-1) + Activate() later is never pickable (OCCT 7.6)
+    static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
+    QElapsedTimer dt;
+    dt.start();
     ctx->Display(p, styleMode == 2 ? AIS_WireFrame : AIS_Shaded, 0, Standard_False);
+    if (prof) fprintf(stderr, "PROF display body %d %lld ms\n", b.id, dt.elapsed());
     if (selMany.contains(b.id)) ctx->HilightWithColor(p, ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
     bodyAis[b.id] = p;
   }
+  for (auto& a : keep) ctx->Remove(a, false);
+  shownShape = nowShape;
+  shownMat = nowMat;
   if (asmMode) {
     if (asmT == 0 && explodeK == 0) showJointAxes();
     if (keepManip && cur == Tool::Move && bodyAis.contains(keepManip)) attachManip(keepManip);
