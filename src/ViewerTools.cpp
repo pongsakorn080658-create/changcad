@@ -1,6 +1,7 @@
 // ChangCAD - 3D view: CAD plans under the model, snapping like other CAD programs, moving and
 // copying parts (drag with the left button or the Move / Copy tools), and the building,
 // aluminium and sheet tools.
+#include <BRepPrimAPI_MakeSphere.hxx>
 #include "Viewer.h"
 
 #include "Build.h"
@@ -1053,11 +1054,11 @@ bool Viewer::pathTool() const {
 
 int Viewer::panelMode() const {
   if (cur != Tool::Panel && cur != Tool::Sheet) return 0;
-  return std::clamp(int(std::lround(tp.value(cur == Tool::Panel ? "acp.mode" : "sheet.mode", 0))), 0, 2);
+  return std::clamp(int(std::lround(tp.value(cur == Tool::Panel ? "acp.mode" : "sheet.mode", 1))), 0, 2);
 }
 
 // the panel made from the points clicked: a sheet filling the frame (mode 1) or drawn by its section (mode 2)
-bool Viewer::panelFinish(Feature& f) {
+bool Viewer::panelFinish(Feature& f, bool quiet) {
   const bool acp = cur == Tool::Panel;
   const QString pre = acp ? "acp." : "sheet.";
   const int mode = panelMode();
@@ -1081,7 +1082,7 @@ bool Viewer::panelFinish(Feature& f) {
   ray(rect().center(), o, eye);
   double W = 0, H = 0;
   if (!Build::panelInFrame(bpath, bplane.n, eye, std::max(0.0, tp.value(pre + "gap", 2)), tp.value(pre + "in", 0), f.pl, W, H)) {
-    setStatus("กรอบเล็กเกินไป · คลิกมุมในของกรอบ 4 จุด (หรือ 2 มุมตรงข้ามแล้ว Enter)");
+    if (!quiet) setStatus("กรอบเล็กเกินไป · คลิกมุมในของกรอบ 4 จุด (หรือ 2 มุมตรงข้ามแล้ว Enter)");
     return false;
   }
   f.P["w"] = W;
@@ -1209,6 +1210,29 @@ void Viewer::showPath3(const QVector<gp_Pnt>& pts, const gp_Pnt* curP, bool clos
   if (curP && (pts.isEmpty() || pts.last().Distance(*curP) > 1e-6)) mp.Add(*curP), ++n;
   if (closed && n >= 3) mp.Close();
   if (n >= 2 && mp.IsDone()) showPreview(mp.Wire(), false, rgb(BLUE));
+  else clearPreview();
+}
+
+void Viewer::panelPreview(const gp_Pnt* curP) {
+  // no lines between the corners: a small mark on each corner, and the sheet itself once two corners make a frame
+  const QVector<gp_Pnt> keep = bpath;
+  if (curP && (bpath.isEmpty() || bpath.last().Distance(*curP) > 1e-6)) bpath.push_back(*curP);
+  TopoDS_Compound cp;
+  BRep_Builder bb;
+  bb.MakeCompound(cp);
+  bool any = false;
+  const double r = std::max(2.0, view->Convert(int(std::lround(5 * devicePixelRatioF()))));  // about 5 pixels
+  for (const gp_Pnt& p : bpath) {
+    bb.Add(cp, BRepPrimAPI_MakeSphere(p, r).Shape());
+    any = true;
+  }
+  Feature f;
+  if (bpath.size() >= 2 && panelFinish(f, true)) {
+    const Build::Parts pr = Build::make(f, *model);
+    if (!pr.a.IsNull()) bb.Add(cp, pr.a), any = true;
+  }
+  bpath = keep;
+  if (any) showPreview(cp, true, rgb(BLUE2));
   else clearPreview();
 }
 
@@ -1569,7 +1593,8 @@ void Viewer::buildClick(const gp_Pnt& p) {
   }
   if (!bpath.isEmpty() && bpath.last().Distance(p) < 1e-6) return;
   bpath.push_back(p);
-  showPath3(bpath, nullptr, false);
+  if (panelMode() == 1) panelPreview(nullptr);
+  else showPath3(bpath, nullptr, false);
   if (bpath.size() == 1) setStatus("คลิกจุดต่อไป · พิมพ์ความยาวแล้ว Enter ได้ · Enter จบ · Esc ยกเลิก");
 }
 
@@ -1739,8 +1764,11 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
   SnapPt shown = s;
   shown.p = p;
   showSnap(shown, bpath.isEmpty() ? nullptr : &bpath.last());
-  if (pathTool() && !bpath.isEmpty()) {
-    bool closed = cur == Tool::Slab || cur == Tool::Drop || panelMode() == 1;
+  if (pathTool() && !bpath.isEmpty() && panelMode() == 1) {
+    panelPreview(&p);
+    setStatus(QString("มุมที่ %1 แล้ว · คลิกมุมถัดไป (ครบ 4 มุมได้แผ่นเลย) · 2 มุมตรงข้ามแล้ว Enter ก็ได้ · Esc ยกเลิก").arg(bpath.size()));
+  } else if (pathTool() && !bpath.isEmpty()) {
+    bool closed = cur == Tool::Slab || cur == Tool::Drop;
     showPath3(bpath, &p, closed && bpath.size() >= 2);
     setStatus(QString("ยาว %1 มม. · พิมพ์ความยาวแล้ว Enter · Enter จบ · ลูกศรล็อคแกน · Esc ยกเลิก").arg(fmt(bpath.last().Distance(p))));
   }
@@ -1905,7 +1933,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
-        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 0}, {"sheet.mode", 0}, {"acp.gap", 2}, {"sheet.gap", 2},
+        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 1}, {"sheet.mode", 1}, {"acp.gap", 2}, {"sheet.gap", 2},
         {"acp.in", 0}, {"sheet.in", 0}, {"acp.fold4", 0}, {"sheet.fold4", 0}, {"acp.len", 3000}, {"sheet.len", 3000}, {"acp.tside", 1}, {"sheet.tside", 1},
         {"cut.depth", 0}, {"cut.stack", 0}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},
         // kits

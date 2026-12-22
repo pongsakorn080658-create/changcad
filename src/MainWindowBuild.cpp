@@ -1695,7 +1695,7 @@ void MainWindow::fillToolSettings() {
     case Tool::Panel:
     case Tool::Sheet: {
       QString pre = t == Tool::Panel ? "acp." : "sheet.";
-      tchoice("วิธีวาง", pre + "mode", {"คลิกวางตามขนาด", "คลิกมุมในกรอบ 4 จุด (เต็มกรอบ)", "วาดหน้าตัดตามเส้นแคด → 3D"}, {0, 1, 2}, true);
+      tchoice("วิธีวาง", pre + "mode", {"คลิก 4 มุมในกรอบ (ได้แผ่นเต็มกรอบ)", "คลิกวางตามขนาด", "วาดหน้าตัดตามเส้นแคด → 3D"}, {1, 0, 2}, true);
       const int mode = int(std::lround(view->tp.value(pre + "mode")));
       tnum("ความหนา", pre + "t", 0.3, 50, 2, mm);
       if (mode == 1) {
