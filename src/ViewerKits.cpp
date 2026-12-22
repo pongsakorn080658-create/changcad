@@ -399,37 +399,20 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       if (const int cf = curtainHit(pos, cs, cz)) {
         const Feature* f = model->feat(cf);
         if (std::lround(tp.value("div.mode")) == 2) {
-          // a cell of a stick wall becomes an awning or casement window (or fixed glass again)
-          int sd = -1, bay = -1;
-          Build::CwCut bot, top;
-          if (Build::curtainLayout(*f, *model).unit) {
-            setStatus("ใส่บานในช่องได้กับผนังกระจกแบบสติก");
-            return true;
-          }
-          if (!Build::curtainCellAt(*f, *model, cs, cz, sd, bay, bot, top)) {
-            setStatus("คลิกกลางช่องกระจกที่จะใส่บาน");
-            return true;
-          }
-          const int cell = int(std::lround(tp.value("div.cell")));
-          if (cell == 1 || cell == 4) {
-            setStatus("ผนังกระจกใส่ได้ บานกระทุ้ง บานเปิด หรือช่องแสงติดตาย");
-            return true;
-          }
-          const Build::CwLayout L = Build::curtainLayout(*f, *model);
-          Build::CwLayout::Vent v;
-          if (const Build::CwLayout::Vent* old = L.ventAt(sd, bay, bot.org)) v = *old;
-          else {
-            v.fs = v.ft = v.fb = ts.value("vent.f", "ALU 44.5x101.6x1.6");
-            v.ss = v.st = v.sb = ts.value("vent.s", "ALU 38.1x76.2x1.5");
-            v.rep = int(std::lround(tp.value("div.rep"))) ? 3 : 0;
-          }
-          v.side = sd, v.bay = bay, v.z = bot.org;
-          v.kind = cell == 3 ? 1 : cell == 2 ? (v.kind >= 2 ? v.kind : 2) : 0;
+          // a cell of a stick wall gets a window / door set (or fixed glass again)
+          const QVector<Build::VentFamily> fams = Build::ventFamilies();
+          const int fi = int(std::lround(tp.value("div.fam", 1)));
+          const QString fam = fi >= 1 && fi <= fams.size() ? fams[fi - 1].name : QString();
           Feature g = *f;
-          Build::curtainSetVent(g, v);
-          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = bot.org;
-          emit editFeature(g, v.kind ? QString("ใส่%1ในช่องแล้ว · แก้โปรไฟล์ 6 ตัว ความสูง ระดับ ได้ที่แผงค่า").arg(v.kind == 1 ? "บานกระทุ้ง" : "บานเปิด")
-                                     : QString("ช่องนี้เป็นกระจกติดตายแล้ว"));
+          QString what;
+          int sd = -1, bay = -1;
+          double org = 0;
+          if (!Build::curtainPutFamily(g, *model, cs, cz, fam, &what, &sd, &bay, &org)) {
+            setStatus(what);
+            return true;
+          }
+          if (!fam.isEmpty()) cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = org, cwSelVent = true;
+          emit editFeature(g, what);
           return true;
         }
         if (std::lround(tp.value("div.mode")) == 6) {
@@ -464,7 +447,7 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
             setStatus("ชี้ที่ทรานซัม (หรือคานบน / คานล่าง) ของช่องที่จะแก้ แล้วคลิก");
             return true;
           }
-          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org;
+          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelVent = false;
           showCwSel();
           setStatus(QString("เลือกทรานซัมช่องนี้ที่ +%1 แล้ว · เปลี่ยนโปรไฟล์ / ระดับในแผงค่าทางขวา").arg(n0(std::round((cut.zL + cut.zR) / 2))));
           emit transomPicked();
@@ -562,6 +545,23 @@ void Viewer::showCwSel() {
     return;
   }
   const Build::CwSide& S = c.sides[cwSelSide];
+  if (cwSelVent) {
+    // the window / door: its frame's top and bottom lines
+    for (const Build::CwLayout::VentGeo& g : c.ventGeos())
+      if (g.v->side == cwSelSide && g.v->bay == cwSelBay && std::abs(g.v->z - cwSelOrg) < 1) {
+        TopoDS_Compound cp;
+        BRep_Builder bb;
+        bb.MakeCompound(cp);
+        for (double z : {g.zb + 20, g.zt - 20}) {
+          TopoDS_Shape st = Build::curtainStrip(*f, *model, S.s + g.m0, z, S.s + g.m1, z);
+          if (!st.IsNull()) bb.Add(cp, st);
+        }
+        showPreview(cp, true, rgb(ORANGE));
+        return;
+      }
+    clearPreview();
+    return;
+  }
   for (int bnd = 0; bnd < c.bands(); ++bnd)
     for (const Build::CwCut& q : c.cuts(cwSelSide, cwSelBay, c.unit ? bnd : -1))
       if (std::abs(q.org - cwSelOrg) < 1 && q.kind < 2) {
@@ -570,6 +570,12 @@ void Viewer::showCwSel() {
         return;
       }
   clearPreview();
+}
+
+QString Viewer::cwFamilyName() const {
+  const QVector<Build::VentFamily> fams = Build::ventFamilies();
+  const int fi = int(std::lround(tp.value("div.fam", 1)));
+  return fi >= 1 && fi <= fams.size() ? fams[fi - 1].name : QString("ช่องแสงติดตาย");
 }
 
 // the divide tool: what a click here would do, shown on the frame
@@ -581,7 +587,7 @@ void Viewer::divideHover(const QPoint& pos) {
       Build::CwCut bot, top;
       if (Build::curtainCellAt(*model->feat(cf), *model, cs, cz, sd, bay, bot, top))
         setStatus(QString("ช่อง %1 ด้าน %2 · +%3 ถึง +%4 · คลิกเพื่อใส่ %5").arg(bay + 1).arg(sd + 1)
-                      .arg(n0(std::round((bot.zL + bot.zR) / 2)), n0(std::round((top.zL + top.zR) / 2)), Alu::cellNames().value(int(tp.value("div.cell")))));
+                      .arg(n0(std::round((bot.zL + bot.zR) / 2)), n0(std::round((top.zL + top.zR) / 2)), cwFamilyName()));
       return;
     }
   }
@@ -879,6 +885,9 @@ QString Viewer::kitHint() const {
       if (dm == 4) return QString("ผนังกระจก: คลิกจุดต้นของทรานซัม แล้วคลิกจุดปลาย (เอียงได้)");
       if (dm == 5) return QString("ผนังกระจก: คลิกทรานซัมช่องไหนก็ได้ (คานบน / ล่างด้วย) แล้วเปลี่ยนโปรไฟล์ / ระดับในแผงค่าทางขวา");
       if (dm == 6) return QString("ผนังกระจก: ชี้ที่เหล็กฉากยึดเสา (สีแดง = คลิกแล้วเอาออก สีฟ้า = คลิกแล้วใส่คืน) · คลิกที่เดิมอีกทีเพื่อใส่คืน · เลื่อนระดับในแผงค่า");
+      if (dm == 2 && cwFamilyName() != "ช่องแสงติดตาย")
+        return QString("ผนังกระจก: คลิกกลางช่องที่จะใส่ %1 (ประตูลงช่องล่างสุดของแนวนั้นเอง) · กรอบประตูหน้าต่าง: คลิกช่องเพื่อเปลี่ยนเป็น%2")
+            .arg(cwFamilyName(), Alu::cellNames().value(int(tp.value("div.cell"))));
       static const char* modes[] = {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง (แบ่งแนวนอน)", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง"};
       const int m = std::clamp(dm, 0, 3);
       return QString("คลิกบนกรอบประตูหน้าต่างตรงที่จะ%1%2 · เห็นตัวอย่างก่อนคลิก")

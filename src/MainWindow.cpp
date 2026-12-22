@@ -2404,6 +2404,16 @@ void MainWindow::fillProps() {
     }
   };
   clearLay(propsLay);
+  {
+    // a different part, transom or window picked: show the panel from its top (its own section is there)
+    static QString lastPick;
+    const QString pick = QString("%1|%2|%3|%4|%5|%6|%7").arg(view->selectedBody()).arg(view->cwSelF).arg(view->cwSelSide).arg(view->cwSelBay)
+                             .arg(view->cwSelOrg).arg(view->cwSelVent).arg(view->cwBrkK);
+    if (pick != lastPick && view->cwSelF)
+      if (auto* sa = qobject_cast<QScrollArea*>(propsHost->parentWidget() ? propsHost->parentWidget()->parentWidget() : nullptr))
+        QTimer::singleShot(0, sa, [sa] { sa->verticalScrollBar()->setValue(0); });
+    lastPick = pick;
+  }
   auto title = [&](const QString& t, const QString& sub = QString()) {
     QLabel* l = new QLabel(t);
     l->setObjectName("h2");

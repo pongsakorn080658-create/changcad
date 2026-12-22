@@ -112,11 +112,16 @@ struct CwLayout {
   struct Vent {
     int side = 0, bay = 0;
     double z = 0;        // the cell's bottom transom (its centre before any change)
-    int kind = 1;        // 1 awning (hung at the top), 2 casement hinged left, 3 casement hinged right
+    int kind = 1;        // 1 awning (hung at the top), 2 casement hinged left, 3 casement hinged right,
+                         // 4 door hinged left, 5 door hinged right, 6 double door (a door stands on the floor: the sill goes)
     int rep = 0;         // the outer frame stands in for the transom: 1 the bottom one, 2 the top one, 3 both
     double open = 0;     // shown open by this many degrees
-    QString fs, ft, fb;  // outer frame side / top / bottom
-    QString ss, st, sb;  // sash side / top / bottom
+    QString fs, ft, fb;  // outer frame side / top / bottom (a door: no bottom)
+    QString ss, st, sb;  // sash / leaf side / top / bottom
+    int hw = 0;          // a door: 0 hinges + closer, 1 floor spring
+    QString fam;         // the set it came from (its name)
+    bool door() const { return kind >= 4; }
+    int leaves() const { return kind == 6 ? 2 : 1; }
   };
   QVector<Vent> vents;
   QMap<QString, QSizeF> secSize;   // width (in the wall's face) and depth of each window profile
@@ -128,6 +133,9 @@ struct CwLayout {
     double a0 = 0, a1 = 0, c0 = 0, c1 = 0, ssw = 0, stw = 0, sbw = 0;
     QRectF glass;        // s, z
     QString why;         // empty when it fits
+    // a door's leaves (s from..to, hinged at the start)
+    QVector<QPair<double, double>> leaf;
+    QVector<bool> hingeAtStart;
   };
   QVector<VentGeo> ventGeos() const;
   VentGeo ventGeo(const Vent& v, const CwCut& bottom, const CwCut& top) const;  // why stays empty when it fits
@@ -206,7 +214,22 @@ void curtainSetBracket(Feature& f, const CwLayout::BrkSet& b);
 TopoDS_Shape curtainBracketBox(const Feature& f, const Model& m, int side, int k, int lv, int sd);
 // the bracket nearest a point of the wall (s along the whole wall, z up): its mullion line and level, which angle
 bool curtainBracketAt(const Feature& f, const Model& m, double s, double z, int& side, int& k, int& lv, bool& leftOne);
-QStringList ventKinds();  // names for kind 1, 2, 3
+QStringList ventKinds();  // names for kind 1 .. 6
+// window and door sets to put into a cell of a stick wall: the ones that come with the program, then the user's own
+struct VentFamily {
+  QString name;
+  CwLayout::Vent v;   // its kind, profiles, hardware (side / bay / z set where it goes)
+  double h = 0;       // a door's frame height from the floor (0: as the cell is)
+  bool own = false;   // saved by the user (can be removed)
+};
+QVector<VentFamily> ventFamilies();
+void saveVentFamily(const VentFamily& fam);
+void removeVentFamily(const QString& name);
+// a set put into the cell (s, z) of a stick wall: a window fills the cell clicked; a door takes the bottom cell of the bay
+// and its top transom is moved / added there to the door's height (in this bay only). An empty name: the cell back to
+// fixed glass.
+bool curtainPutFamily(Feature& f, const Model& m, double s, double z, const QString& family, QString* what, int* side = nullptr, int* bay = nullptr,
+                      double* org = nullptr);
 // a steel angle: its outer corner at heel, leg 1 (a long) along u1, leg 2 (b long) along u2, t thick, h long along w.
 // Holes through the legs: x from the outer corner along the leg, z along w; slot = extra length (0 round), along the
 // leg or along w (vertical)

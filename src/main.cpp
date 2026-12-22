@@ -688,6 +688,58 @@ static int selftest(const QString& outDir) {
                   .arg(cuts0).arg(cuts1).arg(cutsN).arg(panes0).arg(panes1).arg(cutsS).arg(left).arg(L2.panes().size()));
       }
       {
+        // sets: a double door from the list clicked into bay 2 (on the floor, its transom raised to the door, the sill gone),
+        // an awning set above it; a set saved by the user and removed again
+        Model dm;
+        Feature f = cwF(dm, 0, 0);
+        QString what;
+        const QVector<Build::VentFamily> fams = Build::ventFamilies();
+        QString dbl, awn;
+        for (const Build::VentFamily& x : fams) {
+          if (x.v.kind == 6 && x.v.hw == 1 && dbl.isEmpty()) dbl = x.name;
+          if (x.v.kind == 1 && awn.isEmpty()) awn = x.name;
+        }
+        const bool put = Build::curtainPutFamily(f, dm, 2250, 2000, dbl, &what);  // clicked above the transom: still goes on the floor
+        Build::CwLayout L = Build::curtainLayout(f, dm);
+        const QVector<Build::CwCut> cc = L.cuts(0, 1, -1);
+        const bool raised = cc.size() == 3 && std::abs((cc[1].zL + cc[1].zR) / 2 - (2400 + L.wT / 2)) < 0.5 && cc[0].byVent;
+        bool fits = false;
+        int leaves = 0;
+        for (const Build::CwLayout::VentGeo& g : L.ventGeos())
+          if (g.v->door()) fits = g.why.isEmpty() && std::abs(g.zt - g.zb - 2400) < 0.5, leaves = g.leaf.size();
+        const bool put2 = Build::curtainPutFamily(f, dm, 2250, 3000, awn, &what);
+        L = Build::curtainLayout(f, dm);
+        f.id = dm.newId();
+        dm.feats.push_back(f);
+        dm.rebuild();
+        int jambs = 0, leafSides = 0, springs = 0, bolts = 0, awnings = 0;
+        for (const Alu::Piece& p : Alu::pieces(dm)) {
+          if (p.sec.startsWith("ประตูบานคู่ วงกบข้าง")) jambs += p.qty;
+          if (p.sec.startsWith("ประตูบานคู่ ขอบบานข้าง")) leafSides += p.qty;
+          if (p.sec.startsWith("บานกระทุ้ง กรอบนอกข้าง")) awnings += p.qty;
+        }
+        for (const Alu::HwRow& r : Alu::hardware(dm)) {
+          if (r.item.startsWith("ฟลอร์สปริง")) springs += int(r.qty);
+          if (r.item.startsWith("กลอนฝัง")) bolts += int(r.qty);
+        }
+        Build::VentFamily mine;
+        mine.name = "selftest set";
+        mine.v = L.vents.first();
+        mine.h = 2300;
+        Build::saveVentFamily(mine);
+        bool saved = false;
+        for (const Build::VentFamily& x : Build::ventFamilies()) saved |= x.own && x.name == "selftest set" && x.v.kind == 6 && std::abs(x.h - 2300) < 0.5;
+        Build::removeVentFamily("selftest set");
+        bool gone = true;
+        for (const Build::VentFamily& x : Build::ventFamilies()) gone &= x.name != "selftest set";
+        check(fams.size() >= 10 && put && raised && fits && leaves == 2 && put2 && L.vents.size() == 2 && jambs == 2 && leafSides == 4 && springs == 2 &&
+                  bolts == 2 && awnings == 2 && saved && gone && dm.feats[0].err.isEmpty(),
+              QString("door sets: %1 sets, door put %2 raised %3 fits %4 leaves %5 · awning above %6 · jambs %7 leaf sides %8 springs %9 bolts %10 "
+                      "awning sides %11 · saved %12 removed %13")
+                  .arg(fams.size()).arg(put).arg(raised).arg(fits).arg(leaves).arg(put2).arg(jambs).arg(leafSides).arg(springs).arg(bolts).arg(awnings)
+                  .arg(saved).arg(gone));
+      }
+      {
         // an awning in the bottom cell of bay 1 (its outer frame replacing both transoms), a casement above it shown open
         Model vm;
         Feature f = cwF(vm, 0, 0);

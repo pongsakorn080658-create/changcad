@@ -130,6 +130,7 @@ private:
   void fillBuildProps(const Feature& f, QFormLayout*& form);
   // the picked transom of a curtain wall: profile, level, this bay or the whole level, take it out
   bool transomEditor(int fid, int side, int bay, double org, QFormLayout* form);
+  bool ventEditor(int fid, int side, int bay, double org, QFormLayout* form);  // the window / door in a stick wall's cell
   void fillLayerTree();
   void exportFlat(int featureId);                // 0 = every folded panel
   QString nextName(const QString& base) const;

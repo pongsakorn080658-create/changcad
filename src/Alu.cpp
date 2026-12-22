@@ -1205,6 +1205,26 @@ QVector<HwRow> hardware(const Model& m) {
       if (!unit)
         for (const Build::CwLayout::VentGeo& g : c.ventGeos()) {
           if (!g.why.isEmpty()) continue;
+          if (g.v->door()) {
+            // a door: tempered glass in each leaf, its hinges / floor springs, handles, lock, seals
+            const Build::CwLayout::Vent& v = *g.v;
+            const int nl = g.leaf.size();
+            for (const auto& l : g.leaf)
+              pane(l.second - l.first - 2 * g.ssw + 20, g.c1 - g.c0 - g.stw - g.sbw + 20, gt, who, " (บานประตู กระจกเทมเปอร์)");
+            if (v.hw == 1) {
+              add(G3, "ฟลอร์สปริง (floor spring) + แกนหมุนบน (top pivot)", "", "ชุด", nl, who);
+            } else {
+              add(G3, "บานพับประตู สแตนเลส (ball bearing)", "4\"", "ตัว", 3 * nl, who);
+              add(G3, "โช้คอัพประตู (door closer)", "", "ตัว", nl, who);
+            }
+            add(G3, "มือจับประตู (pull handle) ใน-นอก", "ยาว 600", "คู่", nl, who);
+            add(G3, "กุญแจประตู (มอร์ทิสล็อค + ไส้กุญแจ)", "", "ชุด", 1, who);
+            if (nl == 2) add(G3, "กลอนฝังบานรอง (flush bolt) บน-ล่าง", "", "ตัว", 2, who);
+            add(G4, "ยางกันกระแทกรอบวงกบ", "", "ม.", (2 * (g.zt - g.zb) + (g.m1 - g.m0)) / 1000, who);
+            add(G4, "แปรงกันฝุ่นใต้บาน (door bottom seal)", "", "ม.", (g.a1 - g.a0) / 1000, who);
+            add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", (2 * (g.zt - g.zb) + (g.m1 - g.m0)) / 1000, who);
+            continue;
+          }
           const bool awning = g.v->kind == 1;
           const double w = g.glass.width(), h = g.glass.height();
           pane(w, h, gt, who, awning ? QString(" (บานกระทุ้ง)") : QString(" (บานเปิด)"));
@@ -1606,10 +1626,20 @@ QVector<Piece> pieces(const Model& m) {
         for (const Build::CwLayout::VentGeo& g : c.ventGeos()) {
           if (!g.why.isEmpty()) continue;
           const Build::CwLayout::Vent& v = *g.v;
-          const QString kn = v.kind == 1 ? "บานกระทุ้ง" : "บานเปิด";
+          const QString kn = v.door() ? (v.kind == 6 ? "ประตูบานคู่" : "ประตูบานเดี่ยว") : v.kind == 1 ? "บานกระทุ้ง" : "บานเปิด";
           auto put = [&](const QString& what, const QString& spec, double len, int qty) {
             piece(QString("%1 %2 · %3").arg(kn, what, libLabel(spec)), spec, secProps(spec, m).kgm, len, qty);
           };
+          if (v.door()) {
+            const int nl = g.leaf.size();
+            const double lw = g.leaf[0].second - g.leaf[0].first;
+            put("วงกบข้าง", v.fs, g.zt - g.zb, 2);
+            put("วงกบบน", v.ft, g.m1 - g.m0 - 2 * g.fsw, 1);
+            put("ขอบบานข้าง", v.ss, g.c1 - g.c0, 2 * nl);
+            put("ขอบบานบน", v.st, lw - 2 * g.ssw, nl);
+            put("ขอบบานล่าง", v.sb, lw - 2 * g.ssw, nl);
+            continue;
+          }
           put("กรอบนอกข้าง", v.fs, g.zt - g.zb, 2);
           put("กรอบนอกบน", v.ft, g.m1 - g.m0 - 2 * g.fsw, 1);
           put("กรอบนอกล่าง", v.fb, g.m1 - g.m0 - 2 * g.fsw, 1);
