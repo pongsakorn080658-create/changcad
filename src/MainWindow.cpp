@@ -3382,7 +3382,6 @@ void MainWindow::loadDemo(const QString& which) {
     cw.P["sp"] = 1400;
     cw.P["fh"] = 3500;
     cw.P["corner"] = 2;
-    cw.P["cs"] = 120;
     cw.S["tl"] = "0 5000 4200 5400";
     cw.body = mk("โครงผนังกระจก 1", "alu_silver", "อลูมิเนียม");
     cw.body2 = mk("กระจก ผนังกระจก", "glass_blue", "กระจก");

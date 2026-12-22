@@ -83,6 +83,16 @@ struct CwSide {
   bool c0 = false, c1 = false;     // a corner at the start / the end
   bool convex0 = true, convex1 = true;
   double k0 = 0, k1 = 0;           // tan(half the turn) at those corners
+  // a corner post at the start of this side (it stands on the corner's bisector, its front corner on the corner point)
+  gp_Dir pb{0, 1, 0}, px{1, 0, 0};  // into the building along the bisector; across it (the section's x)
+  QString cpSpec;                   // its section
+  double cpHalf = 0, cpDepth = 0;   // half its width across, its depth along the bisector
+  double cpTurn = 90;               // how far the wall turns there (degrees)
+  double cpBolt = 0;                // the bracket bolt across it, this far along the bisector from its front corner
+  // where the post's front meets this side's line (s from the corner), and how its side runs back (ds per depth)
+  double cp0 = 0, cp1 = 0, cpSlope0 = 0, cpSlope1 = 0;
+  bool hasG0 = false, hasG1 = false;  // the glass's end at a corner post (glass meets glass there)
+  double g0c = 0, g1c = 0;
 };
 struct CwLayout {
   bool unit = false;
@@ -120,10 +130,9 @@ struct CwLayout {
   };
   QVector<VentGeo> ventGeos() const;
   VentGeo ventGeo(const Vent& v, const CwCut& bottom, const CwCut& top) const;  // why stays empty when it fits
-  int corner = 0;                  // 0 one mullion, 1 two mullions, 2 corner post
-  double cs = 100;
-  QString post;                    // the corner post's section (a library profile, or ALU cs x cs x 3)
-  double csx = 100, csy = 100;     // its size along the side after the corner / across it (into the building)
+  int corner = 0;                  // 0 one mullion, 1 two mullions, 2 corner post on the bisector
+  QString post;                    // the corner post's section set by the user (empty: a corner mullion CPOST w x d x t x turn)
+  double cpw = 65, cpd = 150, cpt = 3;  // the corner mullion's width across, depth along the bisector, wall
   double me0 = 0, me1 = 0;         // the mullions run on past the bottom / top transom
   double gy = 15, gc = 6, gb = 12; // glass: back face in front of the mullion face; gap to the frame; the frame's middle web
   double edge() const { return gb / 2 + gc; }  // the glass edge from a member's centre line

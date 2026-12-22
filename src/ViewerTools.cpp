@@ -1605,7 +1605,7 @@ void Viewer::finishBuild(bool closed) {
         f.S["tr"] = ts.value("cw.tr", "1200");
         if (ts.contains(unit ? "cw.mu" : "cw.ms")) f.S["m"] = ts.value(unit ? "cw.mu" : "cw.ms");
         if (ts.contains("cw.t")) f.S["t"] = ts.value("cw.t");
-        for (const char* k : {"mrot", "mflip", "trot", "tflip", "nb", "last", "corner", "cs"})
+        for (const char* k : {"mrot", "mflip", "trot", "tflip", "nb", "last", "corner"})
           if (tp.value(QString("cw.") + k) != 0) f.P[k] = tp.value(QString("cw.") + k);
         ok = true;
       }
@@ -1904,7 +1904,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"plate.center", 1}, {"slab.z", 3000}, {"slab.t", 150}, {"slab.bw", 0}, {"slab.bd", 0}, {"slab.auto", 1},
         {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
-        {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 0}, {"cw.cs", 100}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
+        {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 0}, {"sheet.mode", 0}, {"acp.gap", 2}, {"sheet.gap", 2},
         {"acp.in", 0}, {"sheet.in", 0}, {"acp.fold4", 0}, {"sheet.fold4", 0}, {"acp.len", 3000}, {"sheet.len", 3000}, {"acp.tside", 1}, {"sheet.tside", 1},
         {"cut.depth", 0}, {"cut.stack", 0}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},

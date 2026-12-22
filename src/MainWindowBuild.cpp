@@ -1439,7 +1439,6 @@ void MainWindow::fillToolSettings() {
       tchoice("หมุนหน้าตัดทรานซัม", "cw.trot", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270});
       tcheck("กลับด้านทรานซัม (บน ↔ ล่าง)", "cw.tflip");
       tchoice("มุมของแนว (เมื่อคลิกหักมุม)", "cw.corner", Build::cornerKinds(), {0, 1, 2}, true);
-      if (std::lround(view->tp.value("cw.corner")) == 2) tnum("ขนาดเสามุม", "cw.cs", 40, 1000, 0, mm);
       tnum("ที่ระดับ +", "cw.z", -1e6, 1e6, 0, mm);
       break;
     }
@@ -2360,11 +2359,26 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         const int ck = std::clamp(int(std::lround(f.p("corner", 0))), 0, 2);
         choice("มุมของแนว", Build::cornerKinds(), ck, [](Feature& g, int v) { g.P["corner"] = v; });
         if (ck == 2) {
-          pnum("ขนาดเสามุม (กล่อง)", "cs", 100, 40, 1000, 0, mm);
-          section("เสามุม (โปรไฟล์)", "cp", "mullion", QString("ALU %1x%1x3").arg(num(std::round(f.p("cs", 100)))));
-          static const QStringList turns{"0°", "90°", "180°", "270°"};
-          choice("หมุนเสามุม", turns, (int(std::lround(f.p("cprot") / 90.0)) % 4 + 4) % 4, [](Feature& g, int v) { g.P["cprot"] = v * 90; });
-          choice("กลับด้านเสามุม", {"ปกติ", "กลับซ้าย ↔ ขวา"}, f.p("cpflip") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["cpflip"] = v; });
+          // the corner mullion stands on the corner's bisector, glass meets glass in front of it, a bent plate from
+          // each slab face clamps it with one bolt across
+          const bool own = !f.s("cp").trimmed().isEmpty();
+          choice("เสามุม", {"มัลเลียนมุม (ตามมุมผนัง)", "โปรไฟล์ของตัวเอง"}, own ? 1 : 0, [](Feature& g, int v) {
+            if (v == 0) g.S.remove("cp");
+            else if (g.s("cp").trimmed().isEmpty()) g.S["cp"] = QString("CPOST %1x%2x%3x90").arg(std::round(g.p("cpw", 65))).arg(std::round(g.p("cpd", 150))).arg(g.p("cpt", 3));
+          });
+          if (!own) {
+            const Build::CwLayout L = Build::curtainLayout(f, model);
+            pnum("เสามุม: กว้าง (ขวางแนวมุม)", "cpw", L.wM, 20, 500, 0, mm);
+            pnum("เสามุม: ลึก (ตามแนวมุม)", "cpd", L.dM, 40, 1000, 0, mm);
+            pnum("เสามุม: หนา", "cpt", 3, 1, 12, 1, mm);
+          } else {
+            section("โปรไฟล์เสามุม (หน้าเสาชี้ออกนอกมุม)", "cp", "mullion", "CPOST 65x150x3x90");
+            static const QStringList turns{"0°", "90°", "180°", "270°"};
+            choice("หมุนเสามุม", turns, (int(std::lround(f.p("cprot") / 90.0)) % 4 + 4) % 4, [](Feature& g, int v) { g.P["cprot"] = v * 90; });
+            choice("กลับด้านเสามุม", {"ปกติ", "กลับซ้าย ↔ ขวา"}, f.p("cpflip") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["cpflip"] = v; });
+          }
+          info("เสาตั้งตามแนวแบ่งครึ่งมุม กระจกสองด้านชนกันที่มุม ทรานซัมตัดเฉียงชนข้างเสา ยึดด้วยเพลทเหล็กพับจากหน้าคานด้านละแผ่น + น็อตทะลุเสา · "
+               "ใส่เหล็กกล่องในเสา: เครื่องมือเหล็กเสริม แล้วคลิกที่เสามุม");
         }
       }
       choice("ด้านในอาคาร", {"ซ้ายของแนว", "ขวาของแนว"}, f.p("side", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["side"] = v == 0 ? 1 : -1; });

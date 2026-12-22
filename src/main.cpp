@@ -595,12 +595,14 @@ static int selftest(const QString& outDir) {
         check(cm.feats[0].err.isEmpty() && count(cm, f.body2) == L.panes().size() && count(cm, f.body) > 10,
               QString("curtain corner %1 builds: %2 frame parts, %3 panes %4").arg(corner).arg(count(cm, f.body)).arg(count(cm, f.body2)).arg(cm.feats[0].err));
         if (corner == 2) {
-          int posts = 0, angled = 0;
+          int posts = 0, angled = 0, onPost = 0;
           for (const Alu::Piece& p : Alu::pieces(cm)) {
             if (p.sec.startsWith("เสามุม")) posts += p.qty;
             if (std::abs(p.angA - 87) < 0.05 && std::abs(p.angB - 87) < 0.05) angled += p.qty;
+            if ((std::abs(p.angA - 45) < 0.05) != (std::abs(p.angB - 45) < 0.05) && p.sec.contains("เสามุม")) onPost += p.qty;
           }
-          check(posts == 1 && angled == 4, QString("cut list: %1 corner post, %2 sloped transoms cut at 87°").arg(posts).arg(angled));
+          check(posts == 1 && angled == 2 && onPost == 8,
+                QString("cut list: %1 corner post, %2 sloped transoms cut at 87°, %3 transoms cut at 45° onto the post").arg(posts).arg(angled).arg(onPost));
           int trap = 0;
           for (const Alu::HwRow& r : Alu::hardware(cm))
             if (r.item.startsWith("กระจก") && r.spec.contains("ตัดเอียง")) trap += r.qty;
@@ -857,18 +859,18 @@ static int selftest(const QString& outDir) {
         f.P["br"] = 1;
         f.P["me0"] = 300;
         f.P["me1"] = 500;
-        f.S["cp"] = "BOX 120x120x4";
         Build::CwLayout L = Build::curtainLayout(f, bm);
         const QVector<Build::CwLayout::Pane> ps = L.panes();
-        const bool inFrame = !ps.isEmpty() && std::abs(ps[0].sz[0].y() - (L.wT / 2 + 12)) < 0.01 && std::abs(L.csx - 120) < 0.01 && L.brkZ.size() == 1 &&
+        const bool inFrame = !ps.isEmpty() && std::abs(ps[0].sz[0].y() - (L.wT / 2 + 12)) < 0.01 && L.sides.size() == 2 &&
+                             L.sides[1].cpSpec == "CPOST 65x150x3x90" && std::abs(L.sides[1].cp0 - 32.5 * std::sqrt(2.0)) < 0.01 && L.brkZ.size() == 1 &&
                              std::abs(L.brkZ[0] + 175) < 0.01;
         f.id = bm.newId();
         bm.feats.push_back(f);
         bm.rebuild();
-        int mull = 0, holes = 0, posts = 0, angles = 0;
+        int mull = 0, holes = 0, posts = 0, angles = 0, plates = 0, postHoles = 0;
         double hAt = 0, hOff = 0;
         for (const Alu::Piece& p : Alu::pieces(bm)) {
-          if (p.sec.startsWith("เสามุม") && std::abs(p.len - 4300) < 0.5) posts += p.qty;
+          if (p.sec.startsWith("เสามุม") && std::abs(p.len - 4300) < 0.5) posts += p.qty, postHoles += p.holes.size();
           if (p.spec == "MUL 65x150x2.5" && std::abs(p.len - 4300) < 0.5) {
             mull += p.qty;
             holes += p.holes.size();
@@ -877,10 +879,37 @@ static int selftest(const QString& outDir) {
         }
         for (const Alu::HwRow& r : Alu::hardware(bm))
           if (r.item.startsWith("เหล็กฉากยึดมัลเลียน")) angles += r.qty;
+          else if (r.item.startsWith("เพลทเหล็กพับยึดเสามุม")) plates += r.qty;
         check(inFrame && bm.feats[0].err.isEmpty() && count(bm, f.body3) > 20 && mull == 4 && posts == 1 && holes == 1 && std::abs(hAt - 200) < 0.5 &&
-                  std::abs(hOff - 40) < 0.5 && angles == 10,
-              QString("curtain frame details: in frame %1, err '%2', bracket parts %3, mullions %4 (holes %5 at %6 off %7), posts %8, angles %9")
-                  .arg(inFrame).arg(bm.feats[0].err).arg(count(bm, f.body3)).arg(mull).arg(holes).arg(hAt).arg(hOff).arg(posts).arg(angles));
+                  std::abs(hOff - 40) < 0.5 && angles == 8 && plates == 2 && postHoles == 1,
+              QString("curtain frame details: in frame %1, err '%2', bracket parts %3, mullions %4 (holes %5 at %6 off %7), posts %8 (holes %9), angles %10, plates %11")
+                  .arg(inFrame).arg(bm.feats[0].err).arg(count(bm, f.body3)).arg(mull).arg(holes).arg(hAt).arg(hOff).arg(posts).arg(postHoles).arg(angles).arg(plates));
+      }
+      {
+        // the corner post on the bisector: a steel tube up its middle clear of the aluminium, glass clear of the frame
+        Model pm;
+        Feature f = cwF(pm, 2, 0);
+        f.P["br"] = 1;
+        f.id = pm.newId();
+        pm.feats.push_back(f);
+        pm.rebuild();
+        Build::ReinfOpt o;
+        Feature r;
+        QString why;
+        const bool ok = Build::curtainReinf(f, pm, 3000, 1500, o, r, &why);
+        r.body = pm.addBody("reinf", "steel_galv");
+        r.id = pm.newId();
+        pm.feats.push_back(r);
+        pm.rebuild();
+        auto common = [&](int a, int b) {
+          if (!pm.shape.contains(a) || !pm.shape.contains(b) || pm.shape[a].IsNull() || pm.shape[b].IsNull()) return -1.0;
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(BRepAlgoAPI_Common(pm.shape[a], pm.shape[b]).Shape(), g);
+          return g.Mass();
+        };
+        const double cs = common(r.body, f.body), cg = common(f.body, f.body2);
+        check(ok && r.s("in").startsWith("เสามุม") && cs >= 0 && cs < 1 && cg >= 0 && cg < 1 && pm.feats[0].err.isEmpty(),
+              QString("corner post: steel %1 (%2) clash %3, glass in the frame %4 %5").arg(ok).arg(r.s("sec")).arg(cs, 0, 'f', 1).arg(cg, 0, 'f', 1).arg(why));
       }
       {
         // a gable roof 8 x 12 m: prefab trusses, purlins, sheet with ribs, gutters on both eaves

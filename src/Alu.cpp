@@ -1121,13 +1121,16 @@ QVector<HwRow> hardware(const Model& m) {
       const bool unit = f.p("sys") > 0.5, brackets = f.p("br", 1) > 0.5;
       const Build::CwLayout c = Build::curtainLayout(f, m);
       const double gt = c.gt;
-      const int lines = c.mullions() + c.posts(), floors = c.levels.size();
+      const int lines = c.mullions() + c.posts(), floors = c.levels.size(), ml = c.mullions(), pl = c.posts();
       int male = 0, female = 0;
       unitHalves(c, male, female);
       if (brackets) {
         if (!unit) {
           const QString ang = QString("L %1×%2×%3 ยาว %4%5").arg(n0(c.ba), n0(c.bb), n0(c.bt), n0(c.bh), c.bsl > 0 ? QString(" รูสลอต") : QString());
-          add(G2, "เหล็กฉากยึดมัลเลียน ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", ang, "ตัว", 2 * lines * floors, who);
+          add(G2, "เหล็กฉากยึดมัลเลียน ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", ang, "ตัว", 2 * ml * floors, who);
+          if (pl > 0)
+            add(G2, "เพลทเหล็กพับยึดเสามุม ยึดหน้าคานด้านละแผ่น (ชุบกัลวาไนซ์)",
+                QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(c.bt), n0(c.ba), n0(c.bb), n0(c.bh)), "แผ่น", 2 * pl * floors, who);
           add(G2, "สลักเกลียวทะลุเสา + แหวน + น็อต", QString("M%1 × %2").arg(n0(c.bd)).arg(n0(std::ceil((c.wM + 2 * (c.bp + c.bt) + 30) / 10) * 10)), "ชุด", lines * floors, who);
           add(G2, "พุกเหล็ก / พุกเคมี ยึดหน้าคาน", QString("M%1").arg(n0(c.bad)), "ตัว", 2 * c.bn * lines * floors, who);
           add(G2, "แผ่นรองกันกัดกร่อน (EPDM / PVC) ระหว่างเหล็กกับอลูมิเนียม", "", "แผ่น", 2 * lines * floors, who);
@@ -1156,7 +1159,6 @@ QVector<HwRow> hardware(const Model& m) {
         add(G3, "ฉากต่อมุมยูนิต (corner key)", "", "ตัว", trEnds, who);
         add(G4, "ยางรอยต่อยูนิต (stack + มัลเลียน)", "", "ม.", (stack + std::max(male, female) * c.H) / 1000, who);
       }
-      if (c.posts() > 0) add(G3, "ฉากยึดมัลเลียนกับเสามุม", "", "ตัว", 2 * c.posts() * floors, who);
       // glass, pane by pane (a sloped transom makes it a trapezoid: cut from the box around it)
       for (const Build::CwLayout::Pane& p : c.panes()) {
         double s0 = 1e18, s1 = -1e18, z0 = 1e18, z1 = -1e18, area = 0, perim = 0;
@@ -1449,8 +1451,6 @@ QVector<Piece> pieces(const Model& m) {
       };
       int male = 0, female = 0;
       unitHalves(c, male, female);
-      const QString post = c.post;
-      const SecProps pp = c.posts() > 0 ? secProps(post, m) : SecProps();
       const bool brk = f.p("br", 1) > 0.5 && !unit;
       // holes for the bracket bolts through the mullion (and post) where the brackets are put
       auto boltHoles = [&](double z0, double z1, double y0, double y1) {
@@ -1484,9 +1484,27 @@ QVector<Piece> pieces(const Model& m) {
         } else {
           piece("ครึ่งมัลเลียนยูนิต · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male + female);
         }
-        const int before = raw.size();
-        piece("เสามุม · " + libLabel(post), post, pp.kgm, unit ? z1 - z0 - c.ug : z1 - z0, c.posts());
-        if (raw.size() > before) raw.last().holes = boltHoles(z0, z1, -(c.gy + c.gt), c.csy - (c.gy + c.gt));
+        // corner posts (one section per corner, its turn in the name): a hole across for the bracket bolt
+        if (c.corner == 2)
+          for (const Build::CwSide& S : c.sides) {
+            if (!S.c0 || S.cpSpec.isEmpty()) continue;
+            const double zz0 = z0, zz1 = z1;
+            const int before = raw.size();
+            piece("เสามุม · " + (c.post.isEmpty() ? QString("มัลเลียนมุม %1×%2 (หักมุม %3°)").arg(n0(S.cpHalf * 2), n0(S.cpDepth), n0(S.cpTurn))
+                                                      : libLabel(S.cpSpec)),
+                  S.cpSpec, secProps(S.cpSpec, m).kgm, unit ? zz1 - zz0 - c.ug : zz1 - zz0, 1);
+            if (raw.size() == before || !brk) continue;
+            for (double zb : c.brkZ) {
+              const double zc = zb + c.bh / 2;
+              if (zc < zz0 || zc >= zz1) continue;
+              Hole h;
+              h.at = zc - zz0;
+              h.off = S.cpBolt - S.cpDepth / 2;
+              h.dia = c.bd + 2;
+              h.face = "ข้าง (ทะลุซ้าย-ขวา ตั้งฉากแนวมุม)";
+              raw.last().holes.push_back(h);
+            }
+          }
       }
       // horizontal members bay by bay: transoms (sloped ones longer, cut at an angle), unit sills and gutters
       const QString sill = QString("ALU %1x%2x2.5").arg(n0(c.sillH), n0(std::round(c.dM * 0.8)));
@@ -1510,6 +1528,16 @@ QVector<Piece> pieces(const Model& m) {
                 const QString spec = cut.prof.isEmpty() ? ts : cut.prof;
                 piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, span * std::sqrt(1 + slope * slope), 1,
                       std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
+                // ending on a corner post: that end is cut along the post's side (in plan)
+                if (c.corner == 2) {
+                  const double sl = k == 0 && S.c0 ? S.cpSlope0 : k + 2 == S.pos.size() && S.c1 ? -S.cpSlope1 : 0;
+                  if (std::abs(sl) > 1e-3) {
+                    const double a = std::round((90 - std::atan(std::abs(sl)) * 180 / M_PI) * 10) / 10;
+                    if (k == 0 && S.c0) raw.last().angA = a;
+                    else raw.last().angB = a;
+                    raw.last().sec = libLabel(spec) + " (ปลายเฉียงชนเสามุม)";
+                  }
+                }
               }
             }
         }
@@ -1809,7 +1837,9 @@ QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double 
       if (c.posts() > 0) {
         WindRow p;
         p.what = "เสามุม ผนังกระจก · ช่วงชั้น";
-        const QString post = c.post;
+        QString post = c.post;
+        for (const Build::CwSide& S : c.sides)
+          if (S.c0 && !S.cpSpec.isEmpty()) post = S.cpSpec;
         p.sec = "เสามุม · " + libLabel(post);
         p.L = r.L;
         p.trib = bay;  // half a bay on each side, at an angle: about one bay

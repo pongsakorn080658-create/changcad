@@ -283,6 +283,28 @@ QVector<Preset> presets(const QString& group) {
   return out;
 }
 
+// a convex polygon moved in by t all round (each side moved along its normal into the polygon)
+static QVector<QPointF> insetConvex(const QVector<QPointF>& p, double t) {
+  const int n = p.size();
+  double a = 0;
+  for (int i = 0; i < n; ++i) a += p[i].x() * p[(i + 1) % n].y() - p[(i + 1) % n].x() * p[i].y();
+  const double sg = a > 0 ? 1 : -1;  // counter-clockwise: the inside is on the left
+  QVector<QLineF> ls;
+  for (int i = 0; i < n; ++i) {
+    const QPointF a0 = p[i], a1 = p[(i + 1) % n];
+    const double l = QLineF(a0, a1).length();
+    const QPointF nv = l > 1e-9 ? QPointF(-(a1.y() - a0.y()) / l, (a1.x() - a0.x()) / l) * (sg * t) : QPointF();
+    ls.push_back(QLineF(a0 + nv, a1 + nv));
+  }
+  QVector<QPointF> out;
+  for (int i = 0; i < n; ++i) {
+    QPointF x;
+    if (ls[(i + n - 1) % n].intersects(ls[i], &x) == QLineF::NoIntersection) x = ls[i].p1();
+    out.push_back(x);
+  }
+  return out;
+}
+
 bool section(const QString& nameIn, const Model& m, const Feature* f, QVector<SkShape>& loops, QRectF& box, QString* err) {
   loops.clear();
   QString name = nameIn.trimmed();
@@ -299,7 +321,18 @@ bool section(const QString& nameIn, const Model& m, const Feature* f, QVector<Sk
     if (!up.startsWith(k + " ")) return false;
     return true;
   };
-  if (series("SLF") || series("SLS") || series("CSF") || series("CSS") || series("DRF") || series("DRS")) {
+  if (up.startsWith("CPOST")) {
+    // a curtain wall corner mullion standing on the corner's bisector: its front is a corner behind the two glass
+    // planes (turn = the wall's turn there, 90 for a square corner), the sides run back along the bisector to the back
+    if (!need(4)) return false;
+    const double w = v[0], d = v[1], t = v[2], k = std::tan(std::clamp(v[3], 10.0, 170.0) * M_PI / 360);
+    if (w < 10 || 2 * t >= w || d < w / 2 * k + 3 * t) {
+      if (err) *err = "ขนาดเสามุมไม่ถูกต้อง";
+      return false;
+    }
+    const QVector<QPointF> o{{0, 0}, {w / 2, w / 2 * k}, {w / 2, d}, {-w / 2, d}, {-w / 2, w / 2 * k}};
+    loops = {polyS(o), polyS(insetConvex(o, t))};
+  } else if (series("SLF") || series("SLS") || series("CSF") || series("CSS") || series("DRF") || series("DRS")) {
     if (!need(3)) return false;
     const double X = v[0], Y = v[1], t = v[2];
     if (2 * t >= std::min(X, Y) || X < 10 || Y < 10) {
@@ -657,7 +690,7 @@ static Parts slab(const Feature& f) {
 
 // ---------------------------------------------------------------- curtain wall
 QStringList cornerKinds() {
-  return {"เสามุมตัวเดียว", "เสาคู่ชนกันที่มุม (กระจกชนมุม)", "เสาเหลี่ยมที่มุม (corner post)"};
+  return {"เสามุมตัวเดียว", "เสาคู่ชนกันที่มุม (กระจกชนมุม)", "เสามุมตามแนวมุม กระจกชนมุม (corner post)"};
 }
 
 static QVector<QVector<double>> transomLines(const QString& t) {
@@ -679,6 +712,65 @@ static QString transomText(const QVector<QVector<double>>& v) {
   for (const auto& l : v)
     parts << QString("%1 %2 %3 %4").arg(l[0], 0, 'f', 1).arg(l[1], 0, 'f', 1).arg(l[2], 0, 'f', 1).arg(l[3], 0, 'f', 1);
   return parts.join("; ");
+}
+
+// a corner post between side P (ending at the corner) and side S (starting there): on the bisector, its front corner on
+// the corner point; the transoms and glass of both sides end on it, the glass meets glass in front of it
+static void cornerPost(CwLayout& c, const Feature& f, const Model& m, CwSide& P, CwSide& S, double glassOut) {
+  const gp_Dir Z = f.pl.n;
+  gp_Vec bv = gp_Vec(S.n) + gp_Vec(P.n);
+  S.pb = bv.Magnitude() > 1e-6 ? gp_Dir(bv) : S.n;
+  S.px = gp_Dir(gp_Vec(S.pb).Crossed(gp_Vec(Z)));
+  const double turnDeg = std::acos(std::clamp(gp_Vec(P.d).Dot(gp_Vec(S.d)), -1.0, 1.0)) * 180 / M_PI;
+  S.cpSpec = !c.post.isEmpty() ? c.post
+                               : QString("CPOST %1x%2x%3x%4").arg(QString::number(std::round(c.cpw)), QString::number(std::round(c.cpd)),
+                                                                  QString::number(c.cpt), QString::number(std::round(turnDeg)));
+  S.cpHalf = c.cpw / 2, S.cpDepth = c.cpd, S.cpTurn = turnDeg;
+  {
+    QVector<SkShape> l;
+    QRectF b;
+    if (section(S.cpSpec, m, &f, l, b) && b.width() > 1 && b.height() > 1) {
+      const bool q = (int(std::lround(f.p("cprot") / 90.0)) % 2) != 0;
+      S.cpHalf = (q ? b.height() : b.width()) / 2;
+      S.cpDepth = q ? b.width() : b.height();
+    }
+  }
+  // its front along each side's line, and how its side runs back from there (ds per mm into the building)
+  const double ui = std::abs(gp_Vec(S.d).Dot(gp_Vec(S.px))), up = std::abs(gp_Vec(P.d).Dot(gp_Vec(S.px)));
+  S.cp0 = ui > 0.05 ? S.cpHalf / ui : S.cpHalf;
+  P.cp1 = up > 0.05 ? S.cpHalf / up : S.cpHalf;
+  const double bi = gp_Vec(S.pb).Dot(gp_Vec(S.n)), bp = gp_Vec(S.pb).Dot(gp_Vec(P.n));
+  S.cpSlope0 = bi > 0.05 ? gp_Vec(S.pb).Dot(gp_Vec(S.d)) / bi : 0;
+  P.cpSlope1 = bp > 0.05 ? gp_Vec(S.pb).Dot(gp_Vec(P.d)) / bp : 0;
+  // glass: the side before runs out to the outer corner, this side's glass meets the back of it with a joint
+  const double dn = gp_Vec(S.d).Dot(gp_Vec(P.n)), nnp = gp_Vec(S.n).Dot(gp_Vec(P.n));
+  if (S.convex0 && dn > 0.05) {
+    double g0 = -1e18;
+    for (double y : {-glassOut, -c.gy}) g0 = std::max(g0, (-c.gy - y * nnp) / dn);
+    S.g0c = g0 + c.gc;
+    P.g1c = P.L + glassOut * S.k0;
+  } else {
+    S.g0c = S.cp0 + c.gc;
+    P.g1c = P.L - P.cp1 - c.gc;
+  }
+  S.hasG0 = P.hasG1 = true;
+  // the bracket bolt: across the post where the bent plates from the two slab faces lie along its sides
+  double sum = 0;
+  int n = 0;
+  for (int sg : {-1, 1}) {
+    const double uo = sg * (S.cpHalf + c.bp);
+    double vEnd = -1e18;
+    for (const gp_Dir& nF : {S.n, P.n}) {
+      const double bn = gp_Vec(S.pb).Dot(gp_Vec(nF));
+      if (bn > 1e-6) vEnd = std::max(vEnd, (c.gs - gp_Vec(S.px).Dot(gp_Vec(nF)) * uo) / bn);
+    }
+    if (vEnd < -1e17) continue;
+    const double vStart = std::min(vEnd - c.bb, S.cpDepth - (2 * c.bd + 30));
+    const double a = std::max(vStart, S.cpHalf * std::abs(S.cpSlope0) + c.bd), b = std::min(vEnd, S.cpDepth - c.bd);
+    sum += b > a ? (a + b) / 2 : S.cpDepth - 2 * c.bd;
+    ++n;
+  }
+  S.cpBolt = n ? sum / n : S.cpDepth / 2;
 }
 
 CwLayout curtainLayout(const Feature& f, const Model& m) {
@@ -744,18 +836,10 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     }
   }
   c.corner = std::clamp(int(std::lround(f.p("corner", 0))), 0, 2);
-  c.cs = std::max(40.0, f.p("cs", 100));
-  c.post = f.s("cp", QString("ALU %1x%1x3").arg(QString::number(std::round(c.cs))));
-  c.csx = c.csy = c.cs;
-  if (c.corner == 2) {
-    QVector<SkShape> l;
-    QRectF b;
-    if (section(c.post, m, &f, l, b) && b.width() > 1 && b.height() > 1) {
-      const bool q = (int(std::lround(f.p("cprot") / 90.0)) % 2) != 0;
-      c.csx = q ? b.height() : b.width();
-      c.csy = q ? b.width() : b.height();
-    }
-  }
+  c.post = f.s("cp").trimmed();
+  c.cpw = std::max(20.0, f.p("cpw", c.wM));
+  c.cpd = std::max(40.0, f.p("cpd", c.dM));
+  c.cpt = std::clamp(f.p("cpt", 3), 1.0, 12.0);
   if (!c.unit) {
     c.me0 = std::max(0.0, f.p("me0", 0));
     c.me1 = std::max(0.0, f.p("me1", 0));
@@ -797,7 +881,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     const QPointF a = dir2(v - 1), b = dir2(v);
     const double cr = a.x() * b.y() - a.y() * b.x(), dt = a.x() * b.x() + a.y() * b.y();
     convex = cr * side > 0;
-    return std::tan(std::min(std::atan2(std::abs(cr), dt), 80 * M_PI / 180) / 2);
+    return std::tan(std::min(std::atan2(std::abs(cr), dt), 170 * M_PI / 180) / 2);
   };
   const double glassOut = c.gy + c.gt;  // the glass's outer face in front of the mullion line
   double run = 0;
@@ -819,12 +903,13 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     double S0 = 0, S1 = 0;
     if (S.c0) {
       S.k0 = turn(i, S.convex0);
-      S0 = c.corner == 1 ? c.wM / 2 + c.dM * S.k0 : c.corner == 2 ? std::max(0.0, c.csx - glassOut) : 0;
+      S0 = c.corner == 1 ? c.wM / 2 + c.dM * S.k0 : 0;
     }
     if (S.c1) {
       S.k1 = turn(i + 1, S.convex1);
-      S1 = c.corner == 1 ? c.wM / 2 : c.corner == 2 ? std::max(0.0, c.csy - glassOut) : 0;
+      S1 = c.corner == 1 ? c.wM / 2 : 0;
     }
+    if (S.c0 && c.corner == 2 && !c.sides.isEmpty() && c.sides.back().L >= 1) cornerPost(c, f, m, c.sides.back(), S, glassOut);
     if (S.L - S0 - S1 < 100) S0 = S1 = 0;
     const double Le = S.L - S0 - S1;
     // bays: a set number or as many as the spacing needs; the last bay may have its own width
@@ -849,7 +934,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
 
 double CwLayout::transomFrom(const CwSide& S, int k) const {
   const double s0 = S.pos[k];
-  if (k == 0 && S.c0 && corner == 2) return s0;
+  if (k == 0 && S.c0 && corner == 2) return S.cp0;
   if (k == 0 && S.c0 && corner == 0 && S.convex0) {
     // the side before ends on one mullion at the corner: it stands across the start of this side
     const double th = 2 * std::atan(S.k0);
@@ -860,7 +945,7 @@ double CwLayout::transomFrom(const CwSide& S, int k) const {
 
 double CwLayout::transomTo(const CwSide& S, int k) const {
   const double s1 = S.pos[k + 1];
-  return s1 - (k + 2 == S.pos.size() && S.c1 && corner == 2 ? 0 : wM / 2);
+  return k + 2 == S.pos.size() && S.c1 && corner == 2 ? S.L - S.cp1 : s1 - wM / 2;
 }
 
 int CwLayout::mullions() const {
@@ -975,6 +1060,9 @@ CwLayout::VentGeo CwLayout::ventGeo(const Vent& v, const CwCut& B, const CwCut& 
     g.fsw = secSize.value(v.fs).width(), g.ftw = secSize.value(v.ft).width(), g.fbw = secSize.value(v.fb).width();
     g.ssw = secSize.value(v.ss).width(), g.stw = secSize.value(v.st).width(), g.sbw = secSize.value(v.sb).width();
     g.m0 = transomFrom(S, v.bay), g.m1 = transomTo(S, v.bay);
+    // next to a corner post its side runs back at an angle: keep the frame clear of it over the frame's depth
+    if (corner == 2 && v.bay == 0 && S.c0) g.m0 += std::max(0.0, S.cpSlope0) * secSize.value(v.fs).height();
+    if (corner == 2 && v.bay + 2 == S.pos.size() && S.c1) g.m1 -= std::max(0.0, -S.cpSlope1) * secSize.value(v.fs).height();
     g.zb = (v.rep & 1) ? zB - g.fbw / 2 : zB + B.half;
     g.zt = (v.rep & 2) ? zT + g.ftw / 2 : zT - T.half;
     const double gap = 3;  // between the frame and the sash
@@ -1088,6 +1176,43 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
   QRectF bm;
   if (!placed(f.s("m", "MUL 65x150x2.5"), f.p("mrot"), f.p("mflip") > 0.5, lm, bm)) return fail("อ่านหน้าตัดมัลเลียนไม่ได้");
   const double wM = bm.width();
+  // a corner post: the steel stands up its middle, its long side along the bisector
+  if (c.corner == 2)
+    for (int i = 1; i < c.sides.size(); ++i) {
+      const CwSide& S = c.sides[i];
+      if (!S.c0 || S.cpSpec.isEmpty() || std::abs(s - S.s) > std::max(S.cp0, c.sides[i - 1].cp1) + 10) continue;
+      QVector<SkShape> lp;
+      QRectF bp, hole;
+      if (!placed(S.cpSpec, f.p("cprot"), f.p("cpflip") > 0.5, lp, bp)) return fail("อ่านหน้าตัดเสามุมไม่ได้");
+      if (c.post.isEmpty()) {
+        // the corner mullion's chamber: full width once its front corner has opened out, to its back wall
+        const double t = c.cpt, wi = 2 * S.cpHalf - 2 * t, k = std::tan(S.cpTurn * M_PI / 360);
+        const double y0 = S.cpHalf * k + t * std::sqrt(1 + k * k) - t * k + 0.5, y1 = S.cpDepth - t;
+        hole = QRectF(QPointF(-wi / 2, y0), QPointF(wi / 2, y1));
+        if (hole.height() < 4) return fail("เสามุมตื้นเกินไปสำหรับเหล็กเสริม");
+      } else if (!hollowOf(lp, hole)) {
+        return fail("หน้าตัดเสามุมนี้ตัน ไม่มีช่องให้ใส่เหล็กเสริม");
+      }
+      const QString spec = reinfSpec(o, hole.width(), hole.height(), true);
+      if (spec.isEmpty()) return fail("ช่องในเสามุมเล็กเกินไปสำหรับระยะเผื่อนี้");
+      const double zLo = c.unit ? 0 : -c.me0, zHi = c.unit ? c.H : c.H + c.me1;
+      const gp_Pnt A = S.A.Translated(gp_Vec(Z) * zLo), B = A.Translated(gp_Vec(Z) * (zHi - zLo));
+      out = Feature();
+      out.type = FT::Member;
+      out.S["group"] = "steel";
+      out.S["kind"] = "reinf";
+      out.S["sec"] = spec;
+      out.S["in"] = QString("เสามุม ระหว่างด้านที่ %1 กับ %2").arg(i).arg(i + 1);
+      out.S["ax"] = QString("%1,%2,%3,%4,%5,%6").arg(A.X(), 0, 'f', 3).arg(A.Y(), 0, 'f', 3).arg(A.Z(), 0, 'f', 3).arg(B.X(), 0, 'f', 3).arg(B.Y(), 0, 'f', 3).arg(B.Z(), 0, 'f', 3);
+      out.S["fit"] = QString("%1,%2,%3,%4").arg(hole.left()).arg(hole.top()).arg(hole.right()).arg(hole.bottom());
+      out.P["roll"] = rollFor(Z, S.px);
+      out.P["ox"] = hole.center().x();
+      out.P["oy"] = hole.center().y();
+      out.P["a0"] = 0;
+      out.P["len"] = zHi - zLo;
+      reinfPlace(out);
+      return true;
+    }
   for (int i = 0; i < c.sides.size(); ++i) {
     const CwSide& S = c.sides[i];
     if (s < S.s - wM || s > S.s + S.L + wM) continue;
@@ -1184,8 +1309,8 @@ QVector<CwLayout::Pane> CwLayout::panes() const {
       // at a corner: glass to glass (two mullions), up to the post, or as before (one mullion)
       if (k == 0 && S.c0 && corner == 1) g0 = S.convex0 ? -gOut * S.k0 : gy * S.k0;
       if (k == nb - 1 && S.c1 && corner == 1) g1 = S.convex1 ? S.L + gy * S.k1 - 2 : S.L - gOut * S.k1;
-      if (k == 0 && S.c0 && corner == 2) g0 = s0 + gc;
-      if (k == nb - 1 && S.c1 && corner == 2) g1 = s1 - gc;
+      if (k == 0 && S.c0 && corner == 2 && S.hasG0) g0 = S.g0c;
+      if (k == nb - 1 && S.c1 && corner == 2 && S.hasG1) g1 = S.g1c;
       auto zAt = [&](const CwCut& cut, double s) { return cut.zL + (cut.zR - cut.zL) * (s - s0) / (s1 - s0); };
       for (int bnd = 0; bnd < bands(); ++bnd) {
         const QVector<CwCut> cc = cuts(i, k, unit ? bnd : -1);
@@ -1549,12 +1674,91 @@ static Parts curtain(const Feature& f, const Model& m) {
   const double side = f.p("side", 1) >= 0 ? 1 : -1;
   const double gOut = c.gy + gt;
   const double zLo = -c.me0, zHi = H + c.me1;  // the mullions' ends
-  // the corner post's section: a library profile or a box, turned / flipped as set
-  QVector<SkShape> lp;
-  QRectF bp;
-  if (c.corner == 2 && section(c.post, m, &f, lp, bp)) turnAll(lp, bp, f.p("cprot"), f.p("cpflip") > 0.5);
-
   QVector<TopoDS_Shape> frame, panes, brk;
+  // ---- corner posts on the corners' bisectors, front corner on the corner point behind the glass; a solid of each
+  // one's outline trims the transoms ending on it. Bracket: a bent steel plate from each slab face along a side of the
+  // post, clamped through it with one bolt across the bisector
+  QVector<TopoDS_Shape> postCut(c.sides.size());
+  if (c.corner == 2)
+    for (int i = 1; i < c.sides.size(); ++i) {
+      const CwSide& S = c.sides[i];
+      const CwSide& P = c.sides[i - 1];
+      if (!S.c0 || S.pos.isEmpty() || S.cpSpec.isEmpty()) continue;
+      QVector<SkShape> l;
+      QRectF b;
+      if (!section(S.cpSpec, m, &f, l, b)) continue;
+      turnAll(l, b, f.p("cprot"), f.p("cpflip") > 0.5);
+      QVector<SkShape> sec, outer;
+      double big = -1;
+      for (const SkShape& sh : l) {
+        const SkShape mv = moved(sh, -b.center().x(), -b.top());
+        sec.push_back(mv);
+        QRectF bb;
+        for (const QPointF& q : skPoints(mv)) bb = bb.isNull() ? QRectF(q, QSizeF(1e-9, 1e-9)) : bb.united(QRectF(q, QSizeF(1e-9, 1e-9)));
+        if (bb.width() * bb.height() > big) {
+          big = bb.width() * bb.height();
+          outer = {mv};
+        }
+      }
+      Plane3 pl;
+      pl.o = S.A.Translated(gp_Vec(Z) * zLo);
+      pl.n = Z;
+      pl.x = S.px;
+      TopoDS_Shape face = sectionFace(sec, pl);
+      if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape());
+      pl.o = S.A.Translated(gp_Vec(Z) * (zLo - 50));
+      TopoDS_Shape of = sectionFace(outer, pl);
+      if (!of.IsNull()) postCut[i] = BRepPrimAPI_MakePrism(of, gp_Vec(Z) * (zHi - zLo + 100)).Shape();
+      if (!brackets || unit) continue;
+      auto at3 = [&](const QPointF& q, double z) { return S.A.Translated(gp_Vec(S.px) * q.x() + gp_Vec(S.pb) * q.y() + gp_Vec(Z) * z); };
+      auto to2 = [&](const gp_Vec& v) { return QPointF(v.Dot(gp_Vec(S.px)), v.Dot(gp_Vec(S.pb))); };
+      for (double z0 : c.brkZ) {
+        for (int sg : {-1, 1}) {
+          const double uo = sg * (S.cpHalf + c.bp);
+          const gp_Dir nF2[2] = {S.n, P.n}, dF2[2] = {S.d, P.d};
+          double vEnd = -1e18;
+          int fc = -1;
+          for (int q = 0; q < 2; ++q) {
+            const double bn = gp_Vec(S.pb).Dot(gp_Vec(nF2[q]));
+            if (bn < 1e-6) continue;
+            const double v = (c.gs - gp_Vec(S.px).Dot(gp_Vec(nF2[q])) * uo) / bn;
+            if (v > vEnd) vEnd = v, fc = q;
+          }
+          if (fc < 0) continue;
+          gp_Vec dF(dF2[fc]);
+          const double dx = dF.Dot(gp_Vec(S.px));
+          if (std::abs(dx) < 1e-6) continue;
+          if (dx * sg < 0) dF.Reverse();
+          const double vStart = std::min(vEnd - c.bb, S.cpDepth - (2 * c.bd + 30));
+          const QPointF d2 = to2(dF), n2 = to2(gp_Vec(nF2[fc]));
+          const QPointF q1(uo, vStart), q2(uo, vEnd), q3 = q2 + d2 * c.ba;
+          const QPointF o1(sg * c.bt, 0), o3 = -n2 * c.bt;
+          QPointF q2o = q2 + o1 + o3;
+          QLineF(q1 + o1, q2 + o1).intersects(QLineF(q3 + o3, q3 + o3 + d2), &q2o);
+          BRepBuilderAPI_MakePolygon mp;
+          for (const QPointF& q : {q1, q2, q3, q3 + o3, q2o, q1 + o1}) mp.Add(at3(q, z0));
+          mp.Close();
+          if (mp.IsDone()) {
+            BRepBuilderAPI_MakeFace mk(mp.Wire(), Standard_True);
+            if (mk.IsDone()) brk.push_back(BRepPrimAPI_MakePrism(mk.Face(), gp_Vec(Z) * c.bh).Shape());
+          }
+          // anchors through the leg on the face, a washer and nut in front of it
+          for (int a = 0; a < c.bn; ++a) {
+            const double za = c.bn <= 1 ? c.bh / 2 : 35 + a * (c.bh - 70) / (c.bn - 1);
+            const gp_Pnt ac = at3(q2 + d2 * c.bae, z0 + za);
+            const gp_Vec nv(nF2[fc]);
+            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ac.Translated(nv * -(c.bt + 12)), nF2[fc]), c.bad / 2, c.bt + 12 + 90).Shape());
+            brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(ac.Translated(nv * -(c.bt + 10)), nF2[fc]), c.bad, 10).Shape());
+          }
+        }
+        // the through bolt across the post (and any steel inside it), a nut each end
+        const double reach = S.cpHalf + c.bp + c.bt;
+        const gp_Pnt bc = at3(QPointF(-(reach + 14), S.cpBolt), z0 + c.bh / 2);
+        brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc, S.px), c.bd / 2, 2 * reach + 28).Shape());
+        for (double e : {0.0, 2 * reach + 18})
+          brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc.Translated(gp_Vec(S.px) * e), S.px), c.bd * 0.9, 10).Shape());
+      }
+    }
   // a hollow box tube between two heights, at a point along the facade
   auto tube = [&](const gp_Pnt& base, const gp_Dir& dd, const gp_Dir& nn, double xc, double w, double d, double z0, double z1, double t) {
     gp_Pnt c0 = base.Translated(gp_Vec(dd) * (xc - w / 2) + gp_Vec(Z) * z0);
@@ -1586,30 +1790,6 @@ static Parts curtain(const Feature& f, const Model& m) {
     const int nb = S.pos.size() - 1;
     const gp_Dir xM = side > 0 ? dd : gp_Dir(-gp_Vec(dd));
     const gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
-    // ---- a corner post (its outer faces flush with the glass): the section set for it, or a square tube
-    if (S.c0 && c.corner == 2) {
-      if (!lp.isEmpty()) {
-        // along the side: s from -gOut to csx - gOut; across: from -gOut into the building
-        const double sx = side > 0 ? 1 : -1;
-        QVector<SkShape> moved2;
-        const double dx = sx > 0 ? -gOut - bp.left() : gOut - bp.right();
-        for (const SkShape& sh : lp) moved2.push_back(moved(sh, dx, -gOut - bp.top()));
-        Plane3 pl;
-        pl.o = A.Translated(gp_Vec(Z) * zLo);
-        pl.n = Z;
-        pl.x = xM;
-        TopoDS_Shape face = sectionFace(moved2, pl);
-        if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape());
-      } else {
-        const double a0 = -gOut, a1 = c.csx - gOut, b1 = c.csy - gOut, t = 3;
-        TopoDS_Shape o = boxAt(A, dd, nn, a0, a1, a0, b1, zLo, zHi);
-        TopoDS_Shape in = boxAt(A, dd, nn, a0 + t, a1 - t, a0 + t, b1 - t, zLo - 1, zHi + 1);
-        if (!o.IsNull() && !in.IsNull()) {
-          BRepAlgoAPI_Cut op(o, in);
-          frame.push_back(op.HasErrors() ? o : op.Shape());
-        }
-      }
-    }
     // ---- stick brackets: two steel angles on the slab / beam face either side of a mullion (or post), clamping it
     // with a through bolt (slotted for in / out), each angle fixed to the face with anchors
     auto bracketsAt = [&](double sc, double w) {
@@ -1641,7 +1821,6 @@ static Parts curtain(const Feature& f, const Model& m) {
           brk.push_back(BRepPrimAPI_MakeCylinder(gp_Ax2(bc.Translated(gp_Vec(dd) * e), dd), c.bd * 0.9, 10).Shape());
       }
     };
-    if (S.c0 && c.corner == 2) bracketsAt((c.csx - 2 * gOut) / 2, c.csx);
     // ---- mullions
     for (int k = 0; k <= nb; ++k) {
       if (!S.mull[k]) continue;
@@ -1734,7 +1913,17 @@ static Parts curtain(const Feature& f, const Model& m) {
         pl.n = ax;
         pl.x = gp_Dir(xv);
         TopoDS_Shape face = sectionFace(sec, pl);
-        if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, run).Shape());
+        if (face.IsNull()) return;
+        TopoDS_Shape bar = BRepPrimAPI_MakePrism(face, run).Shape();
+        // ending on a corner post: cut along its side (a bevel for a square corner)
+        if (c.corner == 2) {
+          const int pi = k == 0 && S.c0 ? i : k == nb - 1 && S.c1 ? i + 1 : -1;
+          if (pi >= 0 && pi < postCut.size() && !postCut[pi].IsNull()) {
+            BRepAlgoAPI_Cut op(bar, postCut[pi]);
+            if (!op.HasErrors()) bar = op.Shape();
+          }
+        }
+        frame.push_back(bar);
       };
       for (int bnd = 0; bnd < c.bands(); ++bnd)
         for (const CwCut& cut : c.cuts(i, k, unit ? bnd : -1)) member(cut);
