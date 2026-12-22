@@ -168,13 +168,40 @@ bool Viewer::snapUV(const QPoint& pos, const Plane3& pl, QPointF& uv, const QPoi
 
 Plane3 Viewer::levelPlane(double dz) const {
   Plane3 p;
-  p.o = gp_Pnt(0, 0, planLevel() + dz);
+  p.o = gp_Pnt(0, 0, drawBase() + dz);
   return p;
+}
+
+double Viewer::drawBase() const { return planLevel() + tp.value("work.z", 0); }
+
+bool Viewer::realSnap(const SnapPt& s) {
+  return (s.k == SnapPt::End || s.k == SnapPt::Mid || s.k == SnapPt::Int || s.k == SnapPt::Center) && !s.plan;
+}
+
+bool Viewer::followSnapZ() const {
+  return drawFollowsSnap() && !asmMode && cur != Tool::Move && cur != Tool::Copy && cur != Tool::Rotate && cur != Tool::Mirror &&
+         cur != Tool::Drop && cur != Tool::Measure;
+}
+
+void Viewer::setDrawLevel(double z, bool followSnap) {
+  tp["work.z"] = z;
+  tp["work.snapz"] = followSnap ? 1 : 0;
+  placeGrid();
+  redraw();
+}
+
+// the grid lies on the drawing level, so one sees where new parts go
+void Viewer::placeGrid() {
+  if (ctx.IsNull()) return;
+  gp_Trsf t;
+  t.SetTranslation(gp_Vec(0, 0, drawBase()));
+  for (auto& o : gridObjs) ctx->SetLocation(o, TopLoc_Location(t));
 }
 
 void Viewer::plansChanged() {
   showPlans();
   fitGrid(false);
+  placeGrid();
   redraw();
 }
 
@@ -1147,6 +1174,8 @@ gp_Pnt Viewer::toolPoint(const QPoint& pos, const Plane3& pl, SnapPt* out) {
     if (cur == Tool::AluProfile && (!bpath.isEmpty() || real)) return s.p;
     if (cur == Tool::SteelBeam && !bpath.isEmpty() && upAxis) return s.p;
   }
+  // the first point of a new part may take the height of a point snapped on a part (top of a column, a slab edge)
+  if (bpath.isEmpty() && followSnapZ() && std::abs(pl.n.Z()) > 0.999 && realSnap(s)) return s.p;
   QPointF uv = pl.uv(s.p);
   return pl.at(uv.x(), uv.y());
 }
@@ -1334,7 +1363,7 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
     case Tool::TieCol:
     case Tool::SteelCol: {
       const bool steel = cur == Tool::SteelCol, tie = cur == Tool::TieCol;
-      double z0 = planLevel() + toolZ(tp, cur), H = tp.value(steel ? "scol.h" : tie ? "tcol.h" : "col.h", 3000);
+      double z0 = drawBase() + toolZ(tp, cur), H = tp.value(steel ? "scol.h" : tie ? "tcol.h" : "col.h", 3000);
       SkShape loop;
       gp_Pnt c;
       double area = 0;
@@ -1347,7 +1376,10 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
       } else {
         f = memberF(steel ? ts.value("scol.sec", "H 150x150x7x10") : tie ? ts.value("tcol.sec", "RECT 100x100") : ts.value("col.sec", "RECT 300x300"), {},
                     tie ? "tiecol" : "column", steel ? "steel" : "rc");
-        if (!fromLoop) c = toolPoint(pos, levelPlane(toolZ(tp, cur)));
+        if (!fromLoop) {
+          c = toolPoint(pos, levelPlane(toolZ(tp, cur)));
+          z0 = c.Z();  // the level, or the height of the point snapped on a part (on top of a slab, a beam)
+        }
         if (steel) f.P["roll"] = tp.value("scol.roll", 0);
       }
       f.p3 = {gp_Pnt(c.X(), c.Y(), z0), gp_Pnt(c.X(), c.Y(), z0 + H)};
@@ -1357,8 +1389,8 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
     }
     case Tool::AluProfile:
       if (tp.value("alu.dir") > 0.5) {
-        double z0 = planLevel() + toolZ(tp, cur);
         gp_Pnt c = toolPoint(pos, levelPlane(toolZ(tp, cur)));
+        const double z0 = c.Z();
         Feature f = memberF(ts.value("alu.sec", "ALU 44.5x101.6x1.6"), {gp_Pnt(c.X(), c.Y(), z0), gp_Pnt(c.X(), c.Y(), z0 + tp.value("alu.h", 2400))}, "alu", "alu");
         f.P["roll"] = tp.value("alu.roll", 0);
         emit commit(f);
@@ -1398,6 +1430,11 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
       }
       SnapPt s;
       gp_Pnt p = toolPoint(pos, bplane, &s);
+      // the first point on a part at another height: the whole piece is drawn at that height
+      if (bpath.isEmpty() && std::abs(bplane.n.Z()) > 0.999 && std::abs(p.Z() - bplane.o.Z()) > 1e-6) {
+        bplane.o = gp_Pnt(0, 0, p.Z());
+        setStatus(QString("วาดที่ระดับ +%1 มม. ตามจุดที่สแนป").arg(fmt(p.Z() - planLevel())));
+      }
       // back on the first point: close the outline
       if ((cur == Tool::Slab || cur == Tool::AluProfile) && bpath.size() >= 3) {
         Standard_Integer sx, sy;

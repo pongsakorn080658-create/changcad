@@ -1320,6 +1320,39 @@ QWidget* MainWindow::buildCenter() {
   });
   bl->addWidget(secBox);
   bl->addWidget(secSlider);
+  // the level every tool draws new parts on, and snapping to parts at any height
+  QLabel* lvL = new QLabel("ระดับวาด");
+  lvL->setObjectName("muted");
+  QDoubleSpinBox* lv = new QDoubleSpinBox;
+  lv->setRange(-1e6, 1e6);
+  lv->setDecimals(0);
+  lv->setSingleStep(100);
+  lv->setSuffix(" มม.");
+  lv->setValue(0);  // the view is made after this bar
+  lv->setKeyboardTracking(false);
+  lv->setToolTip("ระดับที่ทุกเครื่องมือใช้วาด / สร้างชิ้นงานใหม่ (นับจากแปลนที่เปิดอยู่) · เส้นกริดย้ายไปอยู่ที่ระดับนี้ · "
+                 "เช่น 3000 = วาดบนชั้น 2 · ค่าระดับของแต่ละเครื่องมือ (เช่น ระดับคาน) นับต่อจากระดับนี้");
+  QCheckBox* lf = new QCheckBox("สแนปทุกระดับ");
+  lf->setChecked(true);
+  lf->setToolTip("จุดแรกที่สแนปบนชิ้นงาน (มุม ปลาย กึ่งกลาง ศูนย์กลาง) ให้ชิ้นใหม่อยู่ที่ความสูงของจุดนั้นเลย "
+                 "เช่น วางเสาบนพื้นชั้นบน วาดผนัง/คาน/โปรไฟล์ต่อจากหัวเสา · ปิด = วาดที่ระดับวาดเสมอ (สแนปแค่ตำแหน่ง)");
+  auto applyLv = [this, lv, lf] {
+    view->setDrawLevel(lv->value(), lf->isChecked());
+    toast(QString("วาดที่ระดับ +%1 มม.%2").arg(QString::number(lv->value(), 'f', 0), lf->isChecked() ? " · สแนปจุดบนชิ้นงานได้ทุกระดับ" : ""));
+  };
+  connect(lv, &QDoubleSpinBox::valueChanged, this, [applyLv](double) { applyLv(); });
+  connect(lv, &QDoubleSpinBox::editingFinished, this, [this] { view->setFocus(); });
+  connect(lf, &QCheckBox::toggled, this, [applyLv](bool) { applyLv(); });
+  // the bar may get narrow: the lists shrink rather than push the window wider
+  for (QComboBox* c : {style, proj, secBox}) {
+    c->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    c->setMinimumContentsLength(7);
+  }
+  lv->setMaximumWidth(100);
+  bl->addSpacing(8);
+  bl->addWidget(lvL);
+  bl->addWidget(lv);
+  bl->addWidget(lf);
   bl->addStretch(1);
   QLabel* nav = new QLabel("Shift + กดล้อลาก = หมุน · กดล้อลาก = เลื่อน · หมุนล้อ = ซูม · คลิกขวา = เมนู");
   nav->setObjectName("muted");

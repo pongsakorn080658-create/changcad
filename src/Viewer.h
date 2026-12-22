@@ -94,6 +94,11 @@ public:
   const QVector<int>& selectedBodies() const { return selMany; }
   QVector<int> groupOf(int body) const;   // what moves with this part: its set, or all picked parts
   void setGrid(double step, double extent, double snap);
+  // the level new parts are drawn on (mm above the plan level; the grid moves there), and whether the
+  // first point of a new part takes the height of a point snapped on a part (top of a column, slab edge)
+  void setDrawLevel(double z, bool followSnap);
+  double drawLevel() const { return tp.value("work.z", 0); }
+  bool drawFollowsSnap() const { return tp.value("work.snapz", 1) > 0.5; }
   void setGridShown(bool on);  // F7: show or hide the grid lines
   bool gridShown() const { return gridOn; }
   void showSketch(int fid) { focusSketch = fid; }
@@ -204,7 +209,11 @@ private:
   void showSnap(const SnapPt& s, const gp_Pnt* base);
   void clearSnap();
   QString snapName(const SnapPt& s) const;
-  Plane3 levelPlane(double dz) const;     // horizontal plane at the plan level + dz
+  Plane3 levelPlane(double dz) const;     // horizontal plane at the drawing level + dz
+  double drawBase() const;                // plan level + drawing level
+  bool followSnapZ() const;               // a new part's first point takes a snapped point's height
+  static bool realSnap(const SnapPt& s);  // a point on a part (corner, end, middle, centre), not on a plan
+  void placeGrid();
   void showPath3(const QVector<gp_Pnt>& pts, const gp_Pnt* cur, bool closed);
   // building tools
   bool buildPress(const Hit& h, const QPoint& pos);

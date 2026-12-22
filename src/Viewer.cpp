@@ -317,6 +317,7 @@ void Viewer::buildGrid() {
   add(major, 0xbcb9b2, 1.0);
   add(ax, 0xe06666, 1.6);
   add(ay, 0x5aa469, 1.6);
+  placeGrid();
   redraw();
 }
 
@@ -767,7 +768,10 @@ Plane3 Viewer::defaultPlane() const {
   if (view.IsNull()) return p;
   gp_Dir dir = view->Camera()->Direction();
   double ax = std::abs(dir.X()), ay = std::abs(dir.Y()), az = std::abs(dir.Z());
-  if (az >= ax * 0.6 && az >= ay * 0.6) return p;  // ground
+  if (az >= ax * 0.6 && az >= ay * 0.6) {
+    p.o = gp_Pnt(0, 0, drawBase());  // the ground at the drawing level
+    return p;
+  }
   if (ay >= ax) {
     bool fromFront = dir.Y() > 0;  // camera looks towards +Y => sees the front (-Y) side
     p.n = fromFront ? gp_Dir(0, -1, 0) : gp_Dir(0, 1, 0);
@@ -1127,6 +1131,11 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
       if (!rayPlane(pos, pl, p)) return false;
     } else {
       pl = defaultPlane();
+      // a corner / end / middle of a part at another height: the drawing goes through that point
+      if (followSnapZ()) {
+        SnapPt s = snapAt(pos, &pl, nullptr);
+        if (realSnap(s)) pl.o = s.p;
+      }
       if (!rayPlane(pos, pl, p)) return false;
     }
     // continue drawing into the last unused sketch when it lies on the same plane
