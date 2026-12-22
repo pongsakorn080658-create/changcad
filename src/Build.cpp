@@ -9,6 +9,14 @@
 #include <QTextStream>
 
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Section.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
+#include <ShapeAnalysis_FreeBounds.hxx>
+#include <TopTools_HSequenceOfShape.hxx>
+#include <Standard_Failure.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBndLib.hxx>
@@ -2550,6 +2558,10 @@ PanelGeo panelGeo(const Feature& f) {
 static void addCuts(Flat& out, const Feature& pf, const Model& m);
 Flat flatPattern(const Feature& f, const Model* m) {
   Flat out;
+  if (sectionInPieces(f)) {
+    const QVector<Flat> all = flatPieces(f, m);
+    return all.isEmpty() ? out : all[0];
+  }
   if (f.S.contains("sec")) {
     // unrolled: the drawn face's runs side by side (sheet: less the bend deduction at each fold), grooves / bends between
     const QVector<QPointF> pts = panelSection(f);
@@ -2825,6 +2837,220 @@ bool panelInFrame(const QVector<gp_Pnt>& pts, const gp_Dir& fallback, const gp_D
   return true;
 }
 
+// ---- the drawn section as a line one can walk along (unrolled length s)
+namespace {
+struct SecLine {
+  QVector<QPointF> p;
+  bool closed = false;
+  QVector<double> at;  // unrolled length at each point, plus the end (closed: back at the first point)
+  double L = 0;
+  int segs() const { return closed ? p.size() : p.size() - 1; }
+  QPointF pt(int i) const { return p[i % p.size()]; }
+  QPointF pointAt(double s, QPointF* dir = nullptr) const {
+    s = std::clamp(s, 0.0, L);
+    int i = 0;
+    while (i + 1 < segs() && at[i + 1] < s) ++i;
+    const QPointF a = pt(i), b = pt(i + 1);
+    const double l = at[i + 1] - at[i];
+    const QPointF d = l > 1e-9 ? (b - a) / l : QPointF(1, 0);
+    if (dir) *dir = d;
+    return a + d * (s - at[i]);
+  }
+  // from s0 to s1 with the folds between
+  QVector<QPointF> sub(double s0, double s1) const {
+    QVector<QPointF> out{pointAt(s0)};
+    for (int i = 1; i < segs(); ++i)
+      if (at[i] > s0 + 1e-6 && at[i] < s1 - 1e-6) out.push_back(pt(i));
+    out.push_back(pointAt(s1));
+    return out;
+  }
+};
+SecLine secLine(const Feature& f) {
+  SecLine l;
+  l.p = panelSection(f);
+  l.closed = f.p("closed") > 0.5 && l.p.size() >= 3;
+  l.at = {0};
+  for (int i = 0; i < l.segs(); ++i) l.at.push_back(l.at.last() + QLineF(l.pt(i), l.pt(i + 1)).length());
+  l.L = l.at.last();
+  return l;
+}
+QPointF leftOf(const QPointF& d) { return QPointF(-d.y(), d.x()); }
+// equal panels no wider than w with joints j between (closed: a joint after every panel)
+QVector<QPair<double, double>> divideRun(double L, double w, double j, bool closed) {
+  QVector<QPair<double, double>> out;
+  if (L <= 1e-6) return out;
+  if (w <= 1e-6) {
+    if (!closed) out.push_back({0, L});
+    return out;
+  }
+  const int n = closed ? std::max(1, int(std::ceil(L / (w + j) - 1e-9))) : std::max(1, int(std::ceil((L + j) / (w + j) - 1e-9)));
+  const double pw = closed ? L / n - j : (L - (n - 1) * j) / n;
+  if (pw <= 1) return {{0, L}};
+  for (int i = 0; i < n; ++i) out.push_back({i * (pw + j), i * (pw + j) + pw});
+  return out;
+}
+}  // namespace
+
+bool sectionInPieces(const Feature& f) {
+  return f.S.contains("sec") && (f.p("pw") > 0 || f.p("ph") > 0 || f.p("fe") > 0);
+}
+
+QVector<SecPiece> sectionPieces(const Feature& f) {
+  QVector<SecPiece> out;
+  const SecLine l = secLine(f);
+  if (l.p.size() < 2) return out;
+  const double jw = std::max(0.0, f.p("jw", 10)), len = std::max(1.0, f.p("len", 3000));
+  const auto cols = divideRun(l.L, std::max(0.0, f.p("pw")), jw, l.closed);
+  const auto rows = divideRun(len, std::max(0.0, f.p("ph")), jw, false);
+  for (int r = 0; r < rows.size(); ++r)
+    for (int c = 0; c < cols.size(); ++c) out.push_back({cols[c].first, cols[c].second, rows[r].first, rows[r].second, c, r});
+  return out;
+}
+
+void frameTube(const QString& spec, double& W, double& D, double& th) {
+  const QVector<double> v = nums(spec);
+  W = 38, D = 38, th = 1.6;
+  if (v.size() >= 3) W = v[0], D = v[1], th = v[2];
+  else if (v.size() == 2) W = D = v[0], th = v[1];
+  else if (v.size() == 1) W = D = v[0];
+  W = std::max(5.0, W), D = std::max(5.0, D), th = std::clamp(th, 0.3, std::min(W, D) / 2 - 0.1);
+}
+
+// a rectangular tube from a to b, W across along wd, D across the other way
+static TopoDS_Shape tubeBar(const gp_Pnt& a, const gp_Pnt& b, const gp_Dir& wd, double W, double D, double th) {
+  const gp_Vec ax(a, b);
+  if (ax.Magnitude() < 1) return TopoDS_Shape();
+  const gp_Dir z(ax);
+  gp_Vec xv = gp_Vec(wd) - gp_Vec(z) * gp_Vec(wd).Dot(gp_Vec(z));
+  if (xv.Magnitude() < 1e-6) xv = gp_Vec(perp(z));
+  const gp_Dir x(xv), y = z.Crossed(x);
+  auto rect = [&](double w, double d) {
+    BRepBuilderAPI_MakePolygon mp;
+    for (const QPointF& q : QVector<QPointF>{{-w / 2, -d / 2}, {w / 2, -d / 2}, {w / 2, d / 2}, {-w / 2, d / 2}})
+      mp.Add(a.Translated(gp_Vec(x) * q.x() + gp_Vec(y) * q.y()));
+    mp.Close();
+    return mp.Wire();
+  };
+  BRepBuilderAPI_MakeFace mf(rect(W, D), Standard_True);
+  if (!mf.IsDone()) return TopoDS_Shape();
+  if (W - 2 * th > 0.5 && D - 2 * th > 0.5) mf.Add(TopoDS::Wire(rect(W - 2 * th, D - 2 * th).Reversed()));
+  if (!mf.IsDone()) return TopoDS_Shape();
+  return BRepPrimAPI_MakePrism(mf.Face(), ax).Shape();
+}
+
+QVector<FrameBar> acpFrameBars(const Feature& f, QString* specOut) {
+  QVector<FrameBar> out;
+  if (!f.S.contains("sec") || f.p("frame") < 0.5) return out;
+  const SecLine l = secLine(f);
+  if (l.p.size() < 2 || l.L < 10) return out;
+  const QString spec = f.s("fsec", "BOX 38x38x1.6");
+  if (specOut) *specOut = spec;
+  double W, D, th;
+  frameTube(spec, W, D, th);
+  const double t = std::max(0.1, f.p("t", f.s("kind") == "sheet" ? 1.5 : 4)), fe = std::max(0.0, f.p("fe"));
+  const double side = f.p("tside", 1) >= 0 ? 1 : -1, len = std::max(1.0, f.p("len", 3000));
+  const double depth = std::max(t, fe) + D / 2;  // the tubes sit behind the flanges
+  const gp_Vec E = gp_Vec(f.pl.n) * (f.p("dir", 1) >= 0 ? 1 : -1);
+  const double sp = std::max(0.0, f.p("fsp"));
+  const QVector<SecPiece> ps = sectionPieces(f);
+  // where the uprights go: panel edges (behind the end flanges), joints, folds, then no farther apart than sp
+  struct Up {
+    double s;
+    bool fold;
+    int idx;
+  };
+  QVector<Up> ups;
+  auto addUp = [&](double s, bool fold, int idx) {
+    for (Up& u : ups)
+      if (std::abs(u.s - s) < W) {
+        if (fold) u = {s, true, idx};
+        return;
+      }
+    ups.push_back({s, fold, idx});
+  };
+  for (int i = 1; i < l.segs(); ++i) addUp(l.at[i], true, i);
+  if (l.closed) addUp(0, true, 0);
+  QVector<double> cuts;
+  for (const SecPiece& p : ps)
+    if (p.row == 0) cuts << p.s1;
+  if (!l.closed) {
+    addUp(W / 2, false, -1);
+    addUp(l.L - W / 2, false, -1);
+  }
+  const double jw = std::max(0.0, f.p("jw", 10));
+  for (double c : cuts)
+    if (l.closed || c < l.L - 1) addUp(std::min(l.L, c + jw / 2), false, -1);
+  std::sort(ups.begin(), ups.end(), [](const Up& a, const Up& b) { return a.s < b.s; });
+  if (sp > W) {
+    QVector<Up> more;
+    const int n = ups.size();
+    for (int i = 0; i < (l.closed ? n : n - 1); ++i) {
+      const double a = ups[i].s, b = i + 1 < n ? ups[i + 1].s : ups[0].s + l.L;
+      const int k = int(std::ceil((b - a) / sp - 1e-9));
+      for (int j = 1; j < k; ++j) more.push_back({std::fmod(a + (b - a) * j / k, l.L), false, -1});
+    }
+    for (const Up& u : more) addUp(u.s, false, -1);
+    std::sort(ups.begin(), ups.end(), [](const Up& a, const Up& b) { return a.s < b.s; });
+  }
+  const QVector<QPointF> back = offsetLine(l.p, depth * side, l.closed);
+  auto backAt = [&](const Up& u, QPointF& dir) {
+    if (u.fold && u.idx >= 0 && u.idx < back.size()) {
+      QPointF d0, d1;
+      l.pointAt(std::max(0.0, l.at[u.idx] - 1), &d0);
+      l.pointAt(std::min(l.L, l.at[u.idx] + 1), &d1);
+      if (u.idx == 0 && l.closed) l.pointAt(l.L - 1, &d0);
+      const QPointF m = d0 + d1;
+      const double ml = std::hypot(m.x(), m.y());
+      dir = ml > 1e-9 ? m / ml : d1;
+      return back[u.idx];
+    }
+    const QPointF q = l.pointAt(u.s, &dir);
+    return q + leftOf(dir) * (depth * side);
+  };
+  auto P3 = [&](const QPointF& q, double z) { return f.pl.at(q.x(), q.y()).Translated(E * z); };
+  auto V3 = [&](const QPointF& d) {
+    const gp_Vec v = gp_Vec(f.pl.x) * d.x() + gp_Vec(f.pl.y()) * d.y();
+    return v.Magnitude() > 1e-9 ? gp_Dir(v) : gp_Dir(f.pl.x);
+  };
+  QVector<QPointF> at2;
+  QVector<QPointF> dirs;
+  for (const Up& u : ups) {
+    QPointF d;
+    const QPointF q = backAt(u, d);
+    at2 << q;
+    dirs << d;
+    out.push_back({P3(q, 0), P3(q, len), V3(d), true, len});
+  }
+  // rails: along the bottom and top edges, every horizontal joint, no farther apart than sp, between the uprights
+  QVector<double> zs{W / 2, len - W / 2};
+  QVector<double> rowEnds;
+  for (const SecPiece& p : ps)
+    if (p.col == 0 && p.z1 < len - 1) rowEnds << p.z1;
+  for (double z : rowEnds) zs << z + jw / 2;
+  std::sort(zs.begin(), zs.end());
+  if (sp > W) {
+    QVector<double> more;
+    for (int i = 0; i + 1 < zs.size(); ++i) {
+      const int k = int(std::ceil((zs[i + 1] - zs[i]) / sp - 1e-9));
+      for (int j = 1; j < k; ++j) more << zs[i] + (zs[i + 1] - zs[i]) * j / k;
+    }
+    zs << more;
+    std::sort(zs.begin(), zs.end());
+  }
+  const int n = at2.size();
+  for (double z : zs)
+    for (int i = 0; i < (l.closed ? n : n - 1); ++i) {
+      const QPointF a = at2[i], b = at2[(i + 1) % n];
+      QPointF d = b - a;
+      const double dl = std::hypot(d.x(), d.y());
+      if (dl < W + 5) continue;
+      d /= dl;
+      const QPointF a2 = a + d * (W / 2), b2 = b - d * (W / 2);
+      out.push_back({P3(a2, z), P3(b2, z), gp_Dir(E), false, dl - W});
+    }
+  return out;
+}
+
 static Parts sectionPanel(const Feature& f) {
   Parts out;
   const QVector<QPointF> pts = panelSection(f);
@@ -2836,14 +3062,53 @@ static Parts sectionPanel(const Feature& f) {
   const double t = std::max(0.1, f.p("t", f.s("kind") == "sheet" ? 1.5 : 4));
   const double side = f.p("tside", 1) >= 0 ? 1 : -1;
   const double len = std::max(1.0, f.p("len", 3000));
-  const gp_Vec push = gp_Vec(f.pl.n) * (len * (f.p("dir", 1) >= 0 ? 1 : -1));
-  const QVector<QPointF> off = offsetLine(pts, t * side, closed);
-  if (!closed) {
+  const gp_Vec E = gp_Vec(f.pl.n) * (f.p("dir", 1) >= 0 ? 1 : -1);
+  const gp_Vec push = E * len;
+  const QVector<SecPiece> pieces = sectionInPieces(f) ? sectionPieces(f) : QVector<SecPiece>();
+  if (!pieces.isEmpty()) {
+    // panel by panel: the face, its thickness, and a flange on each edge folded to the back
+    const SecLine l = secLine(f);
+    const double fe = std::max(0.0, f.p("fe"));
+    QVector<TopoDS_Shape> all;
+    auto prism = [&](const QVector<QPointF>& poly, double z, double h) {
+      Plane3 pl = f.pl;
+      pl.o = f.pl.o.Translated(E * z);
+      TopoDS_Face face = polyFace(pl, poly);
+      return !face.IsNull() && h > 1e-6 ? BRepPrimAPI_MakePrism(face, E * h).Shape() : TopoDS_Shape();
+    };
+    auto band = [&](const QVector<QPointF>& line, double d0, double d1) {
+      QVector<QPointF> a = d0 == 0 ? line : offsetLine(line, d0, false), poly = a;
+      const QVector<QPointF> b = offsetLine(line, d1, false);
+      for (int i = b.size() - 1; i >= 0; --i) poly.push_back(b[i]);
+      return poly;
+    };
+    for (const SecPiece& pc : pieces) {
+      const QVector<QPointF> sub = l.sub(pc.s0, pc.s1);
+      if (sub.size() < 2) continue;
+      if (fe <= t + 1e-6 || pc.s1 - pc.s0 <= 2 * t + 1 || pc.z1 - pc.z0 <= 2 * t + 1) {
+        all.push_back(prism(band(sub, 0, t * side), pc.z0, pc.z1 - pc.z0));
+        continue;
+      }
+      // one solid per panel: a tray as deep as the flange, its inside taken out
+      const TopoDS_Shape tray = prism(band(sub, 0, fe * side), pc.z0, pc.z1 - pc.z0);
+      const TopoDS_Shape in = prism(band(l.sub(pc.s0 + t, pc.s1 - t), t * side, (fe + 1) * side), pc.z0 + t, pc.z1 - pc.z0 - 2 * t);
+      if (tray.IsNull()) continue;
+      TopoDS_Shape one = tray;
+      if (!in.IsNull()) {
+        BRepAlgoAPI_Cut op(tray, in);
+        if (!op.HasErrors()) one = op.Shape();
+      }
+      all.push_back(one);
+    }
+    out.a = compound(all);
+  } else if (!closed) {
+    const QVector<QPointF> off = offsetLine(pts, t * side, closed);
     QVector<QPointF> poly = pts;
     for (int i = off.size() - 1; i >= 0; --i) poly.push_back(off[i]);
     TopoDS_Face face = polyFace(f.pl, poly);
     if (!face.IsNull()) out.a = BRepPrimAPI_MakePrism(face, push).Shape();
   } else {
+    const QVector<QPointF> off = offsetLine(pts, t * side, closed);
     const bool offOut = std::abs(polyArea(off)) > std::abs(polyArea(pts));
     TopoDS_Face fo = polyFace(f.pl, offOut ? off : pts), fi = polyFace(f.pl, offOut ? pts : off);
     if (!fo.IsNull() && !fi.IsNull()) {
@@ -2853,6 +3118,26 @@ static Parts sectionPanel(const Feature& f) {
     }
   }
   if (out.a.IsNull()) out.err = "สร้างแผ่นจากหน้าตัดไม่สำเร็จ (เส้นตัดกันเอง?)";
+  // the steel frame behind the joints
+  QString spec;
+  const QVector<FrameBar> bars = acpFrameBars(f, &spec);
+  if (!bars.isEmpty()) {
+    double W, D, th;
+    frameTube(spec, W, D, th);
+    QVector<TopoDS_Shape> ts;
+    for (const FrameBar& b : bars) {
+      // an upright: W along the panel, D into the depth · a rail: W along the length, D into the depth
+      const TopoDS_Shape s = tubeBar(b.a, b.b, b.wd, W, D, th);
+      if (!s.IsNull()) ts.push_back(s);
+    }
+    out.b = compound(ts);
+  }
+  if (out.b.IsNull()) {  // no frame: an empty part, so a frame turned off goes away
+    BRep_Builder bb;
+    TopoDS_Compound c;
+    bb.MakeCompound(c);
+    out.b = c;
+  }
   return out;
 }
 
@@ -3072,7 +3357,84 @@ QVector<Feature> cutPlan(const Model& m, const Feature& base, int clicked, QVect
 
 // cut-outs on the panel's face, in flat pattern coordinates (the face keeps the panel plane's x, y)
 static void clipFlat(Flat& out, const Feature& pf, const QVector<QPair<gp_Pnt, gp_Vec>>& halves);
+TopoDS_Shape cutterWithGap(const TopoDS_Shape& tool, double gap) {
+  if (gap <= 0.01 || tool.IsNull()) return tool;
+  try {
+    QVector<TopoDS_Shape> grown;
+    for (TopExp_Explorer sx(tool, TopAbs_SOLID); sx.More(); sx.Next()) {
+      BRepOffsetAPI_MakeOffsetShape off;
+      off.PerformByJoin(sx.Current(), gap, 1e-4, BRepOffset_Skin, Standard_False, Standard_False, GeomAbs_Intersection);
+      if (!off.IsDone()) return tool;
+      grown.push_back(off.Shape());
+    }
+    if (!grown.isEmpty()) return compound(grown);
+  } catch (const Standard_Failure&) {
+  }
+  return tool;
+}
+
+QVector<QVector<gp_Pnt>> planeLoops(const TopoDS_Shape& s, const gp_Pln& pln) {
+  QVector<QVector<gp_Pnt>> out;
+  if (s.IsNull()) return out;
+  try {
+    BRepAlgoAPI_Section sec(s, pln, Standard_False);
+    sec.Approximation(Standard_True);
+    sec.Build();
+    if (!sec.IsDone()) return out;
+    Handle(TopTools_HSequenceOfShape) edges = new TopTools_HSequenceOfShape, wires;
+    for (TopExp_Explorer ex(sec.Shape(), TopAbs_EDGE); ex.More(); ex.Next()) edges->Append(ex.Current());
+    if (edges->IsEmpty()) return out;
+    ShapeAnalysis_FreeBounds::ConnectEdgesToWires(edges, 1e-3, Standard_False, wires);
+    for (int i = 1; i <= wires->Length(); ++i) {
+      QVector<gp_Pnt> loop;
+      for (BRepTools_WireExplorer we(TopoDS::Wire(wires->Value(i))); we.More(); we.Next()) {
+        BRepAdaptor_Curve c(we.Current());
+        QVector<gp_Pnt> q;
+        if (c.GetType() == GeomAbs_Line) {
+          q = {c.Value(c.FirstParameter()), c.Value(c.LastParameter())};
+        } else {
+          GCPnts_TangentialDeflection d(c, 0.15, 0.3);
+          for (int k = 1; k <= d.NbPoints(); ++k) q.push_back(d.Value(k));
+        }
+        if (we.Current().Orientation() == TopAbs_REVERSED) std::reverse(q.begin(), q.end());
+        for (int k = 0; k + 1 < q.size(); ++k) loop.push_back(q[k]);
+      }
+      if (loop.size() >= 3) out.push_back(loop);
+    }
+  } catch (const Standard_Failure&) {
+  }
+  return out;
+}
+
+// the parts cut out of a panel later ("cut around" a column): their outline on the plane, in the panel as built
+static QVector<QVector<gp_Pnt>> boolHoles(const Feature& pf, const Model& m, const gp_Pln& pln) {
+  QVector<QVector<gp_Pnt>> out;
+  gp_Trsf T;
+  bool after = false;
+  for (const Feature& g : m.feats) {
+    if (g.id == pf.id) {
+      after = true;
+      continue;
+    }
+    if (!after || g.off || g.body != pf.body) continue;
+    if (g.type == FT::Move) {
+      T = g.trsf * T;
+      continue;
+    }
+    if (g.type != FT::Boolean || g.s("op") != "subtract" || !m.shape.contains(g.src)) continue;
+    const TopoDS_Shape tool = placedBy(cutterWithGap(m.shape[g.src], g.p("gap")), T.Inverted());
+    out += planeLoops(tool, pln);
+  }
+  return out;
+}
+
 static void addCuts(Flat& out, const Feature& pf, const Model& m) {
+  // cut around a column: where it passes the face
+  for (const QVector<gp_Pnt>& loop : boolHoles(pf, m, gp_Pln(pf.pl.o, pf.pl.n))) {
+    QVector<QPointF> q;
+    for (const gp_Pnt& p : loop) q.push_back(pf.pl.uv(p));
+    if (q.size() >= 3) out.holes.push_back(q);
+  }
   QVector<QPair<gp_Pnt, gp_Vec>> halves;  // line cuts: a point on the plane, normal towards the part cut off
   gp_Trsf T;  // panel as built -> where it is when the cut is made
   bool after = false;
@@ -3113,6 +3475,142 @@ static void addCuts(Flat& out, const Feature& pf, const Model& m) {
     }
   }
   if (!halves.isEmpty()) clipFlat(out, pf, halves);
+}
+
+// every panel of a section panel, unrolled: the face (folds as bend lines) with its four flanges, and the holes cut later
+QVector<Flat> flatPieces(const Feature& f, const Model* m) {
+  QVector<Flat> out;
+  if (!sectionInPieces(f)) {
+    Flat one = flatPattern(f, m);
+    if (one.outline.size() >= 3) out.push_back(one);
+    return out;
+  }
+  const SecLine l = secLine(f);
+  const QVector<SecPiece> ps = sectionPieces(f);
+  const bool sheet = f.s("kind") == "sheet";
+  const double t = std::max(0.1, f.p("t", sheet ? 1.5 : 4)), r = std::max(0.0, f.p("r", sheet ? t : 0.5));
+  const double K = std::clamp(f.p("k", sheet ? 0.33 : 0.5), 0.0, 1.0), fe = std::max(0.0, f.p("fe"));
+  const gp_Vec E = gp_Vec(f.pl.n) * (f.p("dir", 1) >= 0 ? 1 : -1);
+  auto deduct = [&](double deg) {
+    if (!sheet) return 0.0;
+    const double th = std::abs(deg) * M_PI / 180;
+    if (f.p("bd", -1) >= 0) return f.p("bd", -1) * (th / (M_PI / 2));
+    return 2 * (r + t) * std::tan(th / 2) - th * (r + K * t);
+  };
+  QVector<double> lens, turns;
+  sectionRuns(l.p, l.closed, lens, turns);
+  // a point of the panel as built -> (s along the section, z along the length)
+  auto unroll = [&](const gp_Pnt& P) {
+    const QPointF uv = f.pl.uv(P);
+    double best = 1e300, s = 0;
+    for (int i = 0; i < l.segs(); ++i) {
+      const QPointF a = l.pt(i), b = l.pt(i + 1), d = b - a;
+      const double dl = std::hypot(d.x(), d.y());
+      if (dl < 1e-9) continue;
+      const double u = std::clamp(((uv.x() - a.x()) * d.x() + (uv.y() - a.y()) * d.y()) / dl, 0.0, dl);
+      const QPointF q = a + d / dl * u;
+      const double dist = std::hypot(uv.x() - q.x(), uv.y() - q.y());
+      if (dist < best) best = dist, s = l.at[i] + u;
+    }
+    return QPointF(s, gp_Vec(f.pl.o, P).Dot(E));
+  };
+  // holes in unrolled coordinates: openings cut later (through) and parts cut around
+  QVector<QVector<QPointF>> holes;
+  QVector<QPair<QPointF, double>> circles;
+  int skipped = 0;
+  if (m && f.body) {
+    gp_Trsf T;
+    bool after = false;
+    for (const Feature& g : m->feats) {
+      if (g.id == f.id) {
+        after = true;
+        continue;
+      }
+      if (!after || g.off || g.body != f.body) continue;
+      if (g.type == FT::Move) {
+        T = g.trsf * T;
+        continue;
+      }
+      if (g.type != FT::Cut) continue;
+      if (g.s("kind") == "line" || (g.p("depth") > 0 && g.p("depth") < t - 1e-6)) {
+        ++skipped;
+        continue;
+      }
+      const gp_Trsf inv = T.Inverted();
+      for (const SkShape& sh : g.shapes) {
+        if (sh.t == "circle") {
+          circles.push_back({unroll(g.pl.at(sh.v[0], sh.v[1]).Transformed(inv)), std::abs(sh.v[2])});
+          continue;
+        }
+        QVector<QPointF> q;
+        for (const QPointF& k : skPoints(sh)) q.push_back(unroll(g.pl.at(k.x(), k.y()).Transformed(inv)));
+        if (q.size() >= 3) holes.push_back(q);
+      }
+    }
+    // cut around: on the plane of each straight run of the face, kept where it lies on that run
+    for (int i = 0; i < l.segs(); ++i) {
+      const QPointF a = l.pt(i), b = l.pt(i + 1);
+      QPointF d = b - a;
+      const double dl = std::hypot(d.x(), d.y());
+      if (dl < 1) continue;
+      d /= dl;
+      const QPointF nl = leftOf(d);
+      const gp_Vec n3 = gp_Vec(f.pl.x) * nl.x() + gp_Vec(f.pl.y()) * nl.y();
+      for (const QVector<gp_Pnt>& loop : boolHoles(f, *m, gp_Pln(f.pl.at(a.x(), a.y()), gp_Dir(n3)))) {
+        QVector<QPointF> q;
+        double mid = 0;
+        for (const gp_Pnt& P : loop) {
+          q.push_back(unroll(P));
+          mid += q.last().x() / loop.size();
+        }
+        if (mid >= l.at[i] - 1 && mid <= l.at[i + 1] + 1) holes.push_back(q);
+      }
+    }
+  }
+  const double BD = fe > t ? deduct(90) : 0, fb = fe > t ? std::max(0.0, fe - BD / 2) : 0;
+  for (const SecPiece& pc : ps) {
+    Flat fl;
+    fl.skipped = skipped;
+    // folds inside this panel, with what each takes off the flat width
+    QVector<double> foldAt;
+    double cut = 0;
+    for (int i = 1; i < l.segs() + (l.closed ? 1 : 0); ++i) {
+      const double sAt = i < l.at.size() ? l.at[i] : l.L;
+      if (sAt <= pc.s0 + 1e-6 || sAt >= pc.s1 - 1e-6) continue;
+      const double dd = (i - 1) < turns.size() ? deduct(turns[i - 1]) : 0;
+      foldAt << (sAt - pc.s0) - BD / 2 - cut - dd / 2;
+      cut += dd;
+    }
+    const double w = pc.s1 - pc.s0 - cut - BD, h = pc.z1 - pc.z0 - BD;
+    // the face from (0,0) to (w,h), flanges fb wide round it, corners left open
+    if (fb > 0) {
+      fl.outline = {{0, -fb}, {w, -fb}, {w, 0}, {w + fb, 0}, {w + fb, h}, {w, h}, {w, h + fb}, {0, h + fb}, {0, h}, {-fb, h}, {-fb, 0}, {0, 0}};
+      fl.bends << QLineF(0, 0, w, 0) << QLineF(w, 0, w, h) << QLineF(0, h, w, h) << QLineF(0, 0, 0, h);
+      fl.box = QRectF(-fb, -fb, w + 2 * fb, h + 2 * fb);
+    } else {
+      fl.outline = {{0, 0}, {w, 0}, {w, h}, {0, h}};
+      fl.box = QRectF(0, 0, w, h);
+    }
+    for (double x : foldAt) fl.bends << QLineF(x, 0, x, h);
+    fl.bendDeduction = deduct(90);
+    // holes of this panel, moved to its corner (s0, z0) and clipped to it
+    const QRectF area(pc.s0 - fb, pc.z0 - fb, pc.s1 - pc.s0 + 2 * fb, pc.z1 - pc.z0 + 2 * fb);
+    for (const QVector<QPointF>& hq : holes) {
+      QPolygonF poly;
+      for (const QPointF& q : hq) poly << q;
+      if (!poly.boundingRect().intersects(area)) continue;
+      const QPolygonF clipped = poly.intersected(QPolygonF(area));
+      if (clipped.size() < 3) continue;
+      QVector<QPointF> loc;
+      for (const QPointF& q : clipped) loc.push_back(QPointF(q.x() - pc.s0 - BD / 2, q.y() - pc.z0 - BD / 2));
+      if (loc.size() > 3 && QLineF(loc.first(), loc.last()).length() < 1e-6) loc.pop_back();
+      fl.holes.push_back(loc);
+    }
+    for (const auto& c : circles)
+      if (area.contains(c.first)) fl.circles.push_back({QPointF(c.first.x() - pc.s0 - BD / 2, c.first.y() - pc.z0 - BD / 2), c.second});
+    out.push_back(fl);
+  }
+  return out;
 }
 
 // the front skin of a flange, unrolled: pieces along the flat length s, each a straight run in (u outwards, w back)
@@ -3933,8 +4431,9 @@ bool Model::applyBuild(Feature& f) {
         return true;
       }
       const TopoDS_Shape& a = shape[f.body];
-      const TopoDS_Shape& b = shape[f.src];
       QString op = f.s("op", "union");
+      // cut around: the part cutting is grown by the clearance first
+      const TopoDS_Shape b = op == "subtract" ? Build::cutterWithGap(shape[f.src], f.p("gap")) : shape[f.src];
       TopoDS_Shape res;
       if (op == "subtract") {
         BRepAlgoAPI_Cut algo(a, b);

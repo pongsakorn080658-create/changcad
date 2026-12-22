@@ -1365,6 +1365,23 @@ QVector<Piece> pieces(const Model& m) {
     std::sort(p.holes.begin(), p.holes.end(), [](const Hole& x, const Hole& y) { return x.at < y.at; });
     raw.push_back(p);
   }
+  // the steel frame behind composite panels drawn by their section: uprights and rails, by length
+  for (const Feature& f : m.feats) {
+    if (f.type != FT::Panel || f.off || f.p("frame") < 0.5 || !f.body2) continue;
+    QString spec;
+    const QVector<Build::FrameBar> bars = Build::acpFrameBars(f, &spec);
+    const double kgm = secProps(spec, m, 7.85).kgm;
+    for (const Build::FrameBar& b : bars) {
+      Piece p;
+      p.spec = spec;
+      p.sec = QString("โครงเหล็กคอมโพสิต %1 (%2)").arg(spec, b.vertical ? "ตั้ง" : "นอน");
+      p.len = std::round(b.len);
+      p.qty = 1;
+      p.from << nameOf(f.body2, "โครงเหล็กคอมโพสิต");
+      p.kgm = kgm;
+      raw.push_back(p);
+    }
+  }
   // members (and copies of them)
   for (const Body& b : m.bodies) {
     if (!m.shape.contains(b.id) || m.shape[b.id].IsNull()) continue;

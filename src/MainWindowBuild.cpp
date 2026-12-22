@@ -181,6 +181,7 @@ bool MainWindow::assignParts(Feature& f) {
     case FT::Panel:
       if (f.s("kind") == "sheet") f.body = mk("แผ่นชีท", "alu_raw", "แผ่นชีท");
       else f.body = mk("แผ่นคอมโพสิต", "acp_silver", "แผ่นคอมโพสิต");
+      if (f.p("frame") > 0.5) f.body2 = mk("โครงเหล็กคอมโพสิต", "steel_primer", "โครงเหล็กคอมโพสิต");
       return true;
     case FT::Wall:
       if (f.s("group") != "glass") return false;
@@ -973,10 +974,12 @@ void MainWindow::exportFlat(int featureId) {
     if (f.type != FT::Panel || f.off || (featureId && f.id != featureId)) continue;
     const Body* b = model.body(f.body);
     if (b && !model.bodyShown(*b) && !featureId) continue;
-    Build::Flat fl = Build::flatPattern(f, &model);
-    if (fl.outline.size() < 3) continue;
+    const QVector<Build::Flat> all = Build::flatPieces(f, &model);
+    if (all.isEmpty()) continue;
     if (first) acp = f.s("kind") != "sheet", first = false;
-    flats.push_back({b ? b->name : Model::featureTitle(f), fl});
+    const QString nm = b ? b->name : Model::featureTitle(f);
+    for (int k = 0; k < all.size(); ++k)
+      if (all[k].outline.size() >= 3) flats.push_back({all.size() > 1 ? QString("%1-%2").arg(nm).arg(k + 1) : nm, all[k]});
   }
   if (flats.isEmpty()) {
     toast("ยังไม่มีแผ่นคอมโพสิตหรือแผ่นชีทให้คลี่", true);
@@ -1722,9 +1725,18 @@ void MainWindow::fillToolSettings() {
         tcheck("พับปีก (ตามค่าปีกด้านล่าง)", pre + "fold4");
       } else if (mode == 2) {
         tnum("ความยาว (ดันออกจากหน้าตัด)", pre + "len", 1, 1e6, 0, mm);
-        tchoice("เนื้อแผ่นอยู่ทาง", pre + "tside", {"ซ้ายของเส้นที่วาด", "ขวาของเส้นที่วาด"}, {1, -1});
+        tchoice("พับปีก / ด้านหลังแผ่น อยู่ทาง", pre + "tside", {"ซ้ายของเส้นที่วาด", "ขวาของเส้นที่วาด"}, {1, -1});
+        tnum("ปีกพับ (0 = ไม่พับ)", pre + "sfe", 0, 500, 1, mm);
+        tnum("แบ่งแผ่นกว้างไม่เกิน (0 = ไม่แบ่ง)", pre + "spw", 0, 1e5, 0, mm);
+        tnum("แบ่งแผ่นสูงไม่เกิน (0 = ไม่แบ่ง)", pre + "sph", 0, 1e5, 0, mm);
+        tnum("ร่องรอยต่อ", pre + "sjw", 0, 200, 1, mm);
+        tcheck("โครงเหล็กอัตโนมัติตามร่องแผ่น", pre + "sframe");
+        ttext("เหล็กโครง", pre + "fsec", "เหล็กกล่อง กว้าง x ลึก x หนา เช่น BOX 38x38x1.6, BOX 25x50x1.6");
+        tnum("ระยะโครงไม่เกิน (0 = ตามร่อง)", pre + "sfsp", 0, 1e5, 0, mm);
         QLabel* i = new QLabel("คลิกตามเส้น DXF ที่นำเข้า (สแนปปลายเส้น จุดตัด กึ่งกลาง) หรือพิมพ์ความยาวแล้ว Enter · กลับมาคลิกจุดแรก = รูปปิด · "
-                               "Enter จบ ได้แผ่น 3D เลย · คลิกแผ่นทีหลังเพื่อแก้ความยาวแต่ละช่วงและมุมพับ ดูแผ่นคลี่ ส่งออก DXF");
+                               "Enter จบ ได้แผ่น 3D เลย แบ่งแผ่นตามร่อง ปีกพับไปด้านที่เลือก และโครงเหล็กกล่องวิ่งหลังร่องทุกแนว (ตั้ง + นอน) ขอบแผ่น และมุมพับ · "
+                               "คลิกแผ่นทีหลังเพื่อแก้ความยาวแต่ละช่วง มุมพับ ปีก ร่อง โครง ดูแผ่นคลี่ทีละแผ่น ส่งออก DXF · "
+                               "ยึดโครงเข้าผนังด้วยเครื่องมือ <b>ขาเหล็ก</b>");
         i->setObjectName("muted");
         i->setWordWrap(true);
         propsLay->addLayout(form);
@@ -2908,7 +2920,31 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         Build::sectionRuns(pts, closed, lens, turns);
         pnum("ความยาว (ตามแนวดัน)", "len", 3000, 1, 1e6, 0, mm);
         pnum("ความหนา", "t", sheet ? 1.5 : 4, 0.3, 50, 2, mm);
-        choice("เนื้อแผ่นอยู่ทาง", {"ซ้ายของเส้นที่วาด", "ขวาของเส้นที่วาด"}, f.p("tside", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["tside"] = v == 0 ? 1 : -1; });
+        choice("พับปีก / ด้านหลังแผ่น อยู่ทาง", {"ซ้ายของเส้นที่วาด", "ขวาของเส้นที่วาด"}, f.p("tside", 1) >= 0 ? 0 : 1,
+               [](Feature& g, int v) { g.P["tside"] = v == 0 ? 1 : -1; });
+        pnum("ปีกพับ (0 = ไม่พับ)", "fe", 0, 0, 500, 1, mm);
+        pnum("แบ่งแผ่นกว้างไม่เกิน (0 = ไม่แบ่ง)", "pw", 0, 0, 1e5, 0, mm);
+        pnum("แบ่งแผ่นสูงไม่เกิน (0 = ไม่แบ่ง)", "ph", 0, 0, 1e5, 0, mm);
+        pnum("ร่องรอยต่อ", "jw", 10, 0, 200, 1, mm);
+        choice("โครงเหล็กตามร่องแผ่น", {"ไม่มี", "มี (เหล็กกล่องหลังร่อง ขอบ มุมพับ)"}, f.p("frame") > 0.5 ? 1 : 0, [this](Feature& g, int v) {
+          g.P["frame"] = v;
+          if (v && !g.body2) {
+            g.body2 = model.addBody(nextName("โครงเหล็กคอมโพสิต"), "steel_primer");
+            model.body(g.body2)->layer = "โครงเหล็กคอมโพสิต";
+          }
+        });
+        if (f.p("frame") > 0.5) {
+          text("เหล็กโครง", f.s("fsec", "BOX 38x38x1.6"), "เหล็กกล่อง กว้าง x ลึก x หนา เช่น BOX 38x38x1.6",
+               [](Feature& g, const QString& v) { g.S["fsec"] = v; });
+          pnum("ระยะโครงไม่เกิน (0 = ตามร่อง)", "fsp", 0, 0, 1e5, 0, mm);
+          QString spec;
+          const QVector<Build::FrameBar> bars = Build::acpFrameBars(f, &spec);
+          double up = 0, rail = 0;
+          int nu = 0, nr = 0;
+          for (const Build::FrameBar& b : bars) (b.vertical ? up : rail) += b.len, ++(b.vertical ? nu : nr);
+          info(QString("โครง %1: เสาตั้ง %2 ท่อน รวม %3 ม. · คานนอน %4 ท่อน รวม %5 ม.")
+                   .arg(spec).arg(nu).arg(num(std::round(up / 100) / 10)).arg(nr).arg(num(std::round(rail / 100) / 10)));
+        }
         choice("ดันไปทาง", {"ด้านหน้าระนาบ", "ด้านหลังระนาบ"}, f.p("dir", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["dir"] = v == 0 ? 1 : -1; });
         choice("รูปหน้าตัด", {"เปิด", "ปิดรอบ"}, closed ? 1 : 0, [](Feature& g, int v) { g.P["closed"] = v; });
         QStringList ls, as;
@@ -2943,12 +2979,22 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         propsLay->addLayout(form);
         form = nullptr;
         FlatView* fv = new FlatView;
-        fv->fl = Build::flatPattern(f, &model);
+        const QVector<Build::Flat> all = Build::flatPieces(f, &model);
+        fv->fl = all.isEmpty() ? Build::flatPattern(f, &model) : all[0];
         fv->acp = !sheet;
         propsLay->addWidget(fv);
+        QString many;
+        if (all.size() > 1) {
+          // the sizes to cut, the same ones counted together
+          QMap<QString, int> sizes;
+          for (const Build::Flat& x : all) ++sizes[QString("%1 × %2").arg(num(std::round(x.box.width())), num(std::round(x.box.height())))];
+          QStringList parts;
+          for (auto it = sizes.begin(); it != sizes.end(); ++it) parts << QString("%1 ×%2").arg(it.key()).arg(it.value());
+          many = QString("<br>แบ่งเป็น %1 แผ่น (แผ่นคลี่รวมปีก): %2 · ภาพบน = แผ่นแรก").arg(all.size()).arg(parts.join(" · "));
+        }
         QLabel* fi = new QLabel(QString("แผ่นคลี่ %1 × %2 มม. · %3 %4").arg(num(std::round(fv->fl.box.width() * 10) / 10), num(fv->fl.box.height()))
                                     .arg(fv->fl.bends.size())
-                                    .arg(sheet ? "เส้นพับ" : "ร่องเซาะ (V-groove) ด้านหลัง"));
+                                    .arg(sheet ? "เส้นพับ" : "ร่องเซาะ (V-groove) ด้านหลัง") + many);
         fi->setObjectName("muted");
         fi->setWordWrap(true);
         propsLay->addWidget(fi);

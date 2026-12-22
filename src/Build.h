@@ -10,6 +10,7 @@
 #include <QVector>
 
 #include <TopoDS_Face.hxx>
+#include <gp_Pln.hxx>
 
 #include "Model.h"
 
@@ -50,6 +51,28 @@ QString panelSectionText(const QVector<QPointF>& pts);
 // the section as runs and turns (degrees, + to the left) and back: from a start point and the first run's direction
 void sectionRuns(const QVector<QPointF>& pts, bool closed, QVector<double>& lens, QVector<double>& turns);
 QVector<QPointF> sectionFromRuns(const QPointF& start, double dirDeg, const QVector<double>& lens, const QVector<double>& turns);
+// A section panel cut into panels at joints: pw the widest panel along the unrolled section, ph along the length
+// (0 = not cut), jw the joint · fe a flange (return) on every edge, folded to the back (the tside side of the drawn line)
+// · frame: a steel tube grid behind the joints, the panel edges and the folds (fsec BOX WxDxt, fsp most spacing, 0 = joints only)
+struct SecPiece {
+  double s0 = 0, s1 = 0, z0 = 0, z1 = 0;  // along the unrolled section and along the length
+  int col = 0, row = 0;
+};
+QVector<SecPiece> sectionPieces(const Feature& f);  // a closed loop not cut: none (one seamless piece)
+bool sectionInPieces(const Feature& f);             // cut at joints or with flanges
+struct FrameBar {
+  gp_Pnt a, b;
+  gp_Dir wd;          // the tube's width across the bar (the other side is its depth)
+  bool vertical = true;
+  double len = 0;
+};
+QVector<FrameBar> acpFrameBars(const Feature& f, QString* spec = nullptr);
+void frameTube(const QString& spec, double& W, double& D, double& th);
+QVector<Flat> flatPieces(const Feature& f, const Model* m);  // every panel to cut: one for a panel not in pieces
+// the part that cuts another one in a "cut around" step (Boolean subtract): grown by the clearance gap
+TopoDS_Shape cutterWithGap(const TopoDS_Shape& tool, double gap);
+// closed outlines where a solid crosses a plane (points in order)
+QVector<QVector<gp_Pnt>> planeLoops(const TopoDS_Shape& s, const gp_Pln& pln);
 // a sheet filling a frame from its corners clicked (4, or 2 opposite): the plane facing the viewer (eye: the view
 // direction), the rectangle inside the corners less gap all round, pushed back by inset. pl.o is its lower left corner.
 bool panelInFrame(const QVector<gp_Pnt>& pts, const gp_Dir& fallback, const gp_Dir& eye, double gap, double inset, Plane3& pl, double& W, double& H);

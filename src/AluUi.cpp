@@ -563,9 +563,12 @@ void MainWindow::showProduction() {
     if (f.type != FT::Panel || f.off) continue;
     const Body* b = model.body(f.body);
     if (b && !model.bodyShown(*b)) continue;
-    Build::Flat fl = Build::flatPattern(f, &model);
-    if (fl.outline.size() < 3 || fl.box.width() <= 0) continue;
-    flats.push_back({b ? b->name : Model::featureTitle(f), fl});
+    const QVector<Build::Flat> all = Build::flatPieces(f, &model);
+    const QString nm = b ? b->name : Model::featureTitle(f);
+    for (int k = 0; k < all.size(); ++k) {
+      if (all[k].outline.size() < 3 || all[k].box.width() <= 0) continue;
+      flats.push_back({all.size() > 1 ? QString("%1-%2").arg(nm).arg(k + 1) : nm, all[k]});
+    }
   }
   QMap<QString, double> kgm;
   QMap<QString, Alu::SecProps> secOf;

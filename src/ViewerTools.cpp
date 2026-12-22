@@ -1127,6 +1127,9 @@ bool Viewer::panelFinish(Feature& f, bool quiet) {
     f.P["len"] = tp.value(pre + "len", 3000);
     f.P["tside"] = tp.value(pre + "tside", 1) >= 0 ? 1 : -1;
     f.P["dir"] = 1;
+    // panels with joints, flanges folded to the back, and the steel frame behind the joints
+    for (const char* k : {"pw", "ph", "jw", "fe", "frame", "fsp"}) f.P[k] = tp.value(pre + "s" + k);
+    f.S["fsec"] = ts.value(pre + "fsec", "BOX 38x38x1.6");
     return true;
   }
   if (mode != 1 || bpath.size() < 2) return false;
@@ -2003,6 +2006,10 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 1}, {"sheet.mode", 1}, {"acp.gap", 2}, {"sheet.gap", 2},
+        {"acp.spw", 1200}, {"acp.sph", 2400}, {"acp.sjw", 10}, {"acp.sfe", 25}, {"acp.sframe", 1}, {"acp.sfsp", 0},
+        {"sheet.spw", 1200}, {"sheet.sph", 2400}, {"sheet.sjw", 10}, {"sheet.sfe", 20}, {"sheet.sframe", 1}, {"sheet.sfsp", 0},
+        {"arm.perp", 1}, {"arm.a", 75}, {"arm.b", 75}, {"arm.t", 6}, {"arm.h", 100}, {"arm.d", 12}, {"arm.n", 2}, {"arm.gap", 10},
+        {"ca.gap", 10},
         {"acp.in", 0}, {"sheet.in", 0}, {"acp.fold4", 0}, {"sheet.fold4", 0}, {"acp.len", 3000}, {"sheet.len", 3000}, {"acp.tside", 1}, {"sheet.tside", 1},
         {"cut.depth", 0}, {"cut.stack", 0}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},
         // kits
@@ -2022,7 +2029,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"rf.kind", 0}, {"rf.clr", 2}, {"rf.ft", 10}, {"roof.og", 300}, {"roof.hd", 200}, {"roof.dir", 0}, {"roof.rot", 0}, {"roof.gut", 1}, {"roof.gw", 150}, {"roof.gd", 150}, {"roof.bs", 1000}};
   ts = {{"rf.spec", "BOX 40x80x3.2"}, {"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
         {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
-        {"cw.ms", "MUL 65x150x2.5"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"},
+        {"cw.ms", "MUL 65x150x2.5"}, {"acp.fsec", "BOX 38x38x1.6"}, {"sheet.fsec", "BOX 38x38x1.6"}, {"arm.sec", "BOX 50x50x2.3"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"},
         {"roof.tc", "C 100x50x20x2.3"}, {"roof.tw", "C 75x45x15x2.3"}, {"roof.pu", "C 100x50x20x2.3"}};
 }
 

@@ -13,6 +13,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
+#include <QPolygonF>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <QFileInfo>
@@ -738,6 +739,78 @@ static int selftest(const QString& outDir) {
                       "awning sides %11 · saved %12 removed %13")
                   .arg(fams.size()).arg(put).arg(raised).arg(fits).arg(leaves).arg(put2).arg(jambs).arg(leafSides).arg(springs).arg(bolts).arg(awnings)
                   .arg(saved).arg(gone));
+      }
+      {
+        // composite drawn along a line (L in plan, 3000 high): 5 x 2 panels with 10 mm joints, 25 mm flanges to the back,
+        // a steel grid behind the joints / ends / the fold; then cut around a column crossing the face (10 mm clear)
+        Model pm;
+        Feature f;
+        f.type = FT::Panel;
+        f.S["kind"] = "acp";
+        f.S["sec"] = Build::panelSectionText({{0, 0}, {3000, 0}, {3000, 2000}});
+        f.P["t"] = 4;
+        f.P["tside"] = -1;  // the back to the right of the line: +y side of the first run is the front... behind is -y
+        f.P["len"] = 3000;
+        f.P["dir"] = 1;
+        f.P["pw"] = 1200;
+        f.P["ph"] = 2400;
+        f.P["jw"] = 10;
+        f.P["fe"] = 25;
+        f.P["frame"] = 1;
+        f.S["fsec"] = "BOX 38x38x1.6";
+        f.id = pm.newId();
+        f.body = pm.addBody("acp", "acp_silver");
+        f.body2 = pm.addBody("frame", "steel_primer");
+        pm.feats.push_back(f);
+        Feature col;
+        col.type = FT::Member;
+        col.S["sec"] = "RECT 300x300";
+        col.S["kind"] = "column";
+        col.S["group"] = "rc";
+        col.p3 = {gp_Pnt(1500, -100, 0), gp_Pnt(1500, -100, 3500)};
+        col.id = pm.newId();
+        col.body = pm.addBody("col", "concrete");
+        pm.feats.push_back(col);
+        pm.rebuild();
+        const QVector<Build::SecPiece> pcs = Build::sectionPieces(pm.feats[0]);
+        const QVector<Build::Flat> fl0 = Build::flatPieces(pm.feats[0], &pm);
+        QString spec;
+        const QVector<Build::FrameBar> bars = Build::acpFrameBars(pm.feats[0], &spec);
+        int ups = 0, rails = 0, listed = 0;
+        for (const Build::FrameBar& b : bars) ++(b.vertical ? ups : rails);
+        for (const Alu::Piece& p : Alu::pieces(pm))
+          if (p.sec.startsWith("โครงเหล็กคอมโพสิต")) listed += p.qty;
+        GProp_GProps g0;
+        BRepGProp::VolumeProperties(pm.shape[f.body], g0);
+        const bool frameShape = pm.shape.contains(f.body2) && !pm.shape[f.body2].IsNull();
+        Feature ca;
+        ca.type = FT::Boolean;
+        ca.S["op"] = "subtract";
+        ca.P["keep"] = 1;
+        ca.P["gap"] = 10;
+        ca.body = f.body;
+        ca.src = col.body;
+        ca.id = pm.newId();
+        pm.feats.push_back(ca);
+        pm.rebuild();
+        GProp_GProps g1;
+        BRepGProp::VolumeProperties(pm.shape[f.body], g1);
+        const QVector<Build::Flat> fl1 = Build::flatPieces(pm.feats[0], &pm);
+        double holeW = 0;
+        int holes = 0;
+        for (const Build::Flat& x : fl1) holes += x.holes.size();
+        if (fl1.size() > 1 && !fl1[1].holes.isEmpty()) {
+          QPolygonF hp;
+          for (const QPointF& q : fl1[1].holes[0]) hp << q;
+          holeW = hp.boundingRect().width();
+        }
+        check(pcs.size() == 10 && fl0.size() == 10 && std::abs(fl0[0].box.width() - 1042) < 0.6 && std::abs(fl0[0].box.height() - 1545) < 0.6 &&
+                  ups == 6 && rails == 15 && listed == 21 && frameShape && pm.shape.contains(col.body) && g1.Mass() < g0.Mass() - 1000 &&
+                  holes == 2 && std::abs(holeW - 320) < 1 && pm.feats[0].err.isEmpty() && pm.feats[2].err.isEmpty(),
+              QString("composite along a line: %1 panels, flat %2 x %3 · frame %4 uprights %5 rails, cut list %6 · cut around column: "
+                      "volume %7 -> %8 cm3, holes in flats %9, hole %10 wide %11")
+                  .arg(pcs.size()).arg(fl0.isEmpty() ? 0 : fl0[0].box.width()).arg(fl0.isEmpty() ? 0 : fl0[0].box.height()).arg(ups).arg(rails)
+                  .arg(listed).arg(g0.Mass() / 1000, 0, 'f', 0).arg(g1.Mass() / 1000, 0, 'f', 0).arg(holes).arg(holeW).arg(pm.feats[2].err + pm.feats[1].err));
       }
       {
         // an awning in the bottom cell of bay 1 (its outer frame replacing both transoms), a casement above it shown open
