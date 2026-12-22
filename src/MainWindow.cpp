@@ -1,6 +1,7 @@
 // ChangCAD - main window.
 #include "MainWindow.h"
 #include "ToyKit.h"
+#include "Edition.h"
 #include "Build.h"
 #include "Alu.h"
 
@@ -220,9 +221,17 @@ static QIcon lightIcon(const QString& name, int px) {
 QIcon mwIcon(const QString& name, int px) { return icon(name, px); }
 
 static QIcon logoIcon(int px) {
-  QString svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'><rect width='34' height='34' rx='9' fill='#2546f0'/>"
-                "<path d='M17 6 27 11.5 17 17 7 11.5Z' fill='#ffc82e'/><path d='M7 11.5v11L17 28V17Z' fill='#fff' opacity='.9'/>"
-                "<path d='M27 11.5v11L17 28V17Z' fill='#fff' opacity='.6'/></svg>";
+  // ChangCAD: a blue tile with a cube · ChangMaker: an orange tile with a toy brick
+  QString svg = Edition::maker()
+                    ? QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'><rect width='34' height='34' rx='9' fill='#ff6a1a'/>"
+                              "<path d='M17 9 28 14.5 17 20 6 14.5Z' fill='#ffd23e'/><path d='M6 14.5v7.5L17 27.5V20Z' fill='#fff' opacity='.95'/>"
+                              "<path d='M28 14.5v7.5L17 27.5V20Z' fill='#fff' opacity='.7'/>"
+                              "<ellipse cx='13' cy='13' rx='2.6' ry='1.4' fill='#e8a800'/><rect x='10.4' y='10.6' width='5.2' height='2.4' fill='#e8a800'/><ellipse cx='13' cy='10.6' rx='2.6' ry='1.4' fill='#ffe066'/>"
+                              "<ellipse cx='21' cy='13' rx='2.6' ry='1.4' fill='#e8a800'/><rect x='18.4' y='10.6' width='5.2' height='2.4' fill='#e8a800'/><ellipse cx='21' cy='10.6' rx='2.6' ry='1.4' fill='#ffe066'/>"
+                              "<ellipse cx='17' cy='16' rx='2.6' ry='1.4' fill='#e8a800'/><rect x='14.4' y='13.6' width='5.2' height='2.4' fill='#e8a800'/><ellipse cx='17' cy='13.6' rx='2.6' ry='1.4' fill='#ffe066'/></svg>")
+                    : QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 34'><rect width='34' height='34' rx='9' fill='#2546f0'/>"
+                              "<path d='M17 6 27 11.5 17 17 7 11.5Z' fill='#ffc82e'/><path d='M7 11.5v11L17 28V17Z' fill='#fff' opacity='.9'/>"
+                              "<path d='M27 11.5v11L17 28V17Z' fill='#fff' opacity='.6'/></svg>");
   QSvgRenderer r(svg.toUtf8());
   QPixmap pm(px * 2, px * 2);
   pm.fill(Qt::transparent);
@@ -257,7 +266,7 @@ struct Ws {
   double grid, extent, snap;
   QVector<WsTool> tools;
 };
-const QVector<Ws>& workspaces() {
+const QVector<Ws>& allWorkspaces() {
   static const QVector<Ws> W{
       {"arch", "สถาปัตย์", "ws_arch", "plaster", 1000, 20000, 50,
        {{"column", "เสา", Tool::Column, true, ""},
@@ -295,6 +304,15 @@ const QVector<Ws>& workspaces() {
         {"angle", "เหล็กฉาก", Tool::Select, false, "เหล็กฉากยึดใช้งานทั่วไป รูกลมหรือสลอต พร้อมแบบผลิต · มาในรอบถัดไป"},
         {"wind", "ตรวจแรงลม", Tool::Wind, true, ""},
         {"cutlist", "รายการผลิต", Tool::CutList, true, ""}}},
+      {"sheet", "งานแผ่น", "acp", "acp_silver", 10, 1500, 1,
+       {{"acp", "คอมโพสิต", Tool::Panel, true, ""},
+        {"sheet", "แผ่นชีท", Tool::Sheet, true, ""},
+        {"clad", "หุ้มคอมโพสิต", Tool::Clad, true, ""},
+        {"arm", "ขาเหล็ก", Tool::Arm, true, ""},
+        {"cutaround", "ตัดหลบ", Tool::CutAround, true, ""},
+        {"drill", "เจาะรู", Tool::Drill, true, ""},
+        {"plate", "เพลท", Tool::Plate, true, ""},
+        {"cutlist", "รายการผลิต", Tool::CutList, true, ""}}},
       {"mech", "เครื่องกล", "gear", "alu_raw", 10, 200, 1,
        {{"gear", "เฟือง", Tool::Gear, true, "วางเฟืองฟันอินโวลูต แก้จำนวนฟันและโมดูลในแผงค่า"},
         {"hole", "รูเจาะ", Tool::Hole, true, "คลิกบนหน้าชิ้นงานเพื่อเจาะรู (H)"},
@@ -302,13 +320,6 @@ const QVector<Ws>& workspaces() {
         {"bolt", "น็อต", Tool::Select, false, "คลังน็อต สกรู แหวน · มาในรอบถัดไป"},
         {"bearing", "ลูกปืน", Tool::Select, false, "ลูกปืนตามเบอร์ เช่น 6204 · มาในรอบถัดไป"},
         {"spring", "สปริง", Tool::Select, false, "สปริงขด · มาในรอบถัดไป"}}},
-      {"goods", "ของใช้", "ws_goods", "ceramic", 10, 200, 1,
-       {{"shell", "เปลือกบาง", Tool::Shell, true, "คลิกหน้าที่จะเปิด แล้วพิมพ์ความหนาผนัง"},
-        {"handle", "หูจับ", Tool::Select, false, "หูจับตามเส้นทาง · มาในรอบถัดไป"},
-        {"lid", "ฝา", Tool::Select, false, "แยกฝาพร้อมบ่าสวม · มาในรอบถัดไป"},
-        {"text", "ตัวอักษร", Tool::Select, false, "ตัวอักษรนูน/จม · มาในรอบถัดไป"},
-        {"loft", "ผิวโค้ง", Tool::Select, false, "ต่อผิวโค้งระหว่าง 2 รูป · มาในช่วงที่ 4"},
-        {"divider", "แบ่งช่อง", Tool::Select, false, "แบ่งช่องในกล่อง · มาในรอบถัดไป"}}},
       {"toy", "ของเล่น", "ws_toy", "abs_red", 10, 200, 1,
        {{"rccar", "รถบังคับ", Tool::Select, false, "รถบังคับประกอบเอง: รถยนต์ สิบล้อ มอเตอร์ไซค์ แมคโคร · เลือกแผงวงจร (รีโมท / Wi-Fi / บลูทูธ) ได้ชิ้นพิมพ์ 3 มิติ รายการของซื้อ ผังต่อสาย วิธีประกอบ และโค้ด Arduino"},
         {"brick", "ตัวต่อ", Tool::Brick, true, "คลิกเพื่อวางตัวต่อ ปรับจำนวนปุ่มในแผงค่า"},
@@ -317,12 +328,30 @@ const QVector<Ws>& workspaces() {
         {"snap", "สแนปล็อก", Tool::Select, false, "เขี้ยวล็อกกดติด · มาในรอบถัดไป"},
         {"pip", "ขยับในชิ้นเดียว", Tool::Select, false, "พิมพ์ 3D ครั้งเดียวขยับได้ · มาในรอบถัดไป"},
         {"safe", "ตรวจปลอดภัย", Tool::Select, false, "หาชิ้นเล็กและมุมแหลม · มาในรอบถัดไป"}}},
+      {"goods", "ของใช้", "ws_goods", "ceramic", 10, 200, 1,
+       {{"shell", "เปลือกบาง", Tool::Shell, true, "คลิกหน้าที่จะเปิด แล้วพิมพ์ความหนาผนัง"},
+        {"handle", "หูจับ", Tool::Select, false, "หูจับตามเส้นทาง · มาในรอบถัดไป"},
+        {"lid", "ฝา", Tool::Select, false, "แยกฝาพร้อมบ่าสวม · มาในรอบถัดไป"},
+        {"text", "ตัวอักษร", Tool::Select, false, "ตัวอักษรนูน/จม · มาในรอบถัดไป"},
+        {"loft", "ผิวโค้ง", Tool::Select, false, "ต่อผิวโค้งระหว่าง 2 รูป · มาในช่วงที่ 4"},
+        {"divider", "แบ่งช่อง", Tool::Select, false, "แบ่งช่องในกล่อง · มาในรอบถัดไป"}}},
   };
+  return W;
+}
+// the workspaces of this program (ChangCAD or ChangMaker), in tab order
+const QVector<Ws>& workspaces() {
+  static const QVector<Ws> W = [] {
+    QVector<Ws> v;
+    for (const Ws& w : allWorkspaces())
+      if (Edition::has(QString::fromUtf8(w.id))) v << w;
+    return v;
+  }();
   return W;
 }
 const Ws& wsById(const QString& id) {
   for (const Ws& w : workspaces()) if (id == w.id) return w;
-  return workspaces()[2];
+  for (const Ws& w : workspaces()) if (Edition::wsDefault() == w.id) return w;
+  return workspaces()[0];
 }
 }  // namespace
 
@@ -511,7 +540,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
   MatLib::get().init();
   curMat = defaultMat();
-  setWorkspace("mech");
+  setWorkspace(Edition::wsDefault());
   fillMaterials();
   rebuild();
   setTool(Tool::Select);
@@ -579,7 +608,7 @@ void MainWindow::checkAutosave() {
   if (found.isEmpty()) return;
   const QFileInfo last = found.first();
   const QString lastTag = last.completeBaseName().mid(5);
-  QMessageBox box(QMessageBox::Question, "ช่างแคด",
+  QMessageBox box(QMessageBox::Question, Edition::name(),
                   QString("ครั้งก่อนโปรแกรมปิดไปโดยงานยังไม่ได้บันทึก\nมีงานที่สำรองไว้อัตโนมัติเมื่อ %1\n\nเปิดงานนั้นกลับมาไหม")
                       .arg(last.lastModified().toString("d/M/yyyy HH:mm")),
                   QMessageBox::NoButton, this);
@@ -641,7 +670,7 @@ static QString toolNameEn(const QString& ic) {
       {"text", "Text"},       {"loft", "Loft"},        {"divider", "Divider"},  {"brick", "Brick"},     {"wheel", "Wheel"},
       {"joint", "Joint"},     {"snap", "Snap fit"},    {"pip", "In-place"},     {"safe", "Safety"},     {"truss", "Truss"},
       {"purlin", "Purlin"},   {"roof", "Roof"},        {"gutter", "Gutter"},    {"section", "Section"}, {"reinf", "Reinforce"},
-      {"angle", "Angle"},     {"arm", "Arm"},          {"cutaround", "Around"}};
+      {"angle", "Angle"},     {"arm", "Arm"},          {"cutaround", "Around"}, {"rccar", "RC car"}};
   return m.value(ic);
 }
 static QString toolNameTh(const QString& ic, const QString& full) {
@@ -795,7 +824,7 @@ QWidget* MainWindow::buildHeader() {
   logo->setPixmap(logoIcon(22).pixmap(22, 22));
   l->addWidget(logo);
   l->addSpacing(4);
-  QLabel* brand = new QLabel("ช่างแคด");
+  QLabel* brand = new QLabel(Edition::name());
   brand->setObjectName("brand");
   l->addWidget(brand);
   brandLbl = brand;
@@ -915,7 +944,7 @@ QString MainWindow::wsLabelText() const {
   const Ws& w = wsById(model.ws);
   if (toolLabels == 2) {
     static const QHash<QString, QString> en = {
-        {"arch", "Architecture"}, {"alu", "Aluminium"}, {"mech", "Mechanical"}, {"goods", "Products"}, {"toy", "Toys"}};
+        {"arch", "Architecture"}, {"alu", "Aluminium"}, {"mech", "Mechanical"}, {"sheet", "Sheet work"}, {"goods", "Products"}, {"toy", "Toys"}};
     const QString e = en.value(QString::fromUtf8(w.id));
     if (!e.isEmpty()) return e;
   }
@@ -1535,7 +1564,7 @@ QWidget* MainWindow::buildRight() {
     toast(QString("นำเข้าวัสดุ %1 รายการ").arg(n));
   });
   connect(expLib, &QPushButton::clicked, this, [this] {
-    QString f = QFileDialog::getSaveFileName(this, "ส่งออกคลังวัสดุ", "วัสดุ-ช่างแคด.json", "คลังวัสดุ (*.json)");
+    QString f = QFileDialog::getSaveFileName(this, "ส่งออกคลังวัสดุ", "วัสดุ-" + Edition::name() + ".json", "คลังวัสดุ (*.json)");
     if (f.isEmpty()) return;
     QString err;
     if (!MatLib::get().exportLibrary(f, &err)) toast(err, true);
@@ -1723,7 +1752,10 @@ void MainWindow::rebuild(bool) {
   lap("rest");
 }
 
-void MainWindow::setWorkspace(const QString& ws, bool) {
+void MainWindow::setWorkspace(const QString& wsIn, bool) {
+  // a workspace of the other program (a file made there, or a demo) opens in this program's own
+  QString ws = wsIn;
+  if (!Edition::has(ws)) ws = Edition::has(model.ws) ? model.ws : Edition::wsDefault();
   model.ws = ws;
   const Ws& w = wsById(ws);
   for (QAbstractButton* b : wsGroup->buttons()) b->setChecked(b->property("ws").toString() == ws);
@@ -1747,14 +1779,14 @@ QString MainWindow::bodyName(FT t) {
 
 void MainWindow::setTitle() {
   QString name = filePath.isEmpty() ? QString("งานใหม่") : QFileInfo(filePath).completeBaseName();
-  setWindowTitle(QString("%1%2 — ช่างแคด").arg(name, dirty ? " *" : ""));
+  setWindowTitle(QString("%1%2 — %3").arg(name, dirty ? " *" : "", Edition::name()));
   if (fileLbl) fileLbl->setText(QString("%1%2").arg(name, dirty ? "  •" : ""));
   if (treeSub) treeSub->setText(QString("%1 · โหมด%2").arg(name, QString::fromUtf8(wsById(model.ws).name)));
 }
 
 bool MainWindow::maybeSave() {
   if (!dirty || model.feats.isEmpty()) return true;
-  auto r = QMessageBox::question(this, "ช่างแคด", "งานนี้ยังไม่ได้บันทึก จะบันทึกก่อนไหม",
+  auto r = QMessageBox::question(this, Edition::name(), "งานนี้ยังไม่ได้บันทึก จะบันทึกก่อนไหม",
                                  QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
   if (r == QMessageBox::Cancel) return false;
   if (r == QMessageBox::Save) return save(false);
@@ -1765,7 +1797,7 @@ bool MainWindow::save(bool as) {
   QString path = filePath;
   if (as || path.isEmpty()) {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    path = QFileDialog::getSaveFileName(this, "บันทึกงาน", dir + "/งานใหม่.ccad", "งานช่างแคด (*.ccad)");
+    path = QFileDialog::getSaveFileName(this, "บันทึกงาน", dir + "/งานใหม่.ccad", "งาน" + Edition::name() + " (*.ccad)");
     if (path.isEmpty()) return false;
     if (!path.endsWith(".ccad", Qt::CaseInsensitive)) path += ".ccad";
   }
@@ -1803,7 +1835,7 @@ void MainWindow::open() {
   if (!maybeSave()) return;
   QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
   QString path = QFileDialog::getOpenFileName(this, "เปิดงาน", dir,
-                                              "งานช่างแคด (*.ccad);;SketchUp (*.skp *.dae *.obj);;"
+                                              "งาน" + Edition::name() + " (*.ccad);;SketchUp (*.skp *.dae *.obj);;"
                                               "ไฟล์ 3D อื่น (*.step *.stp *.iges *.igs *.stl *.brep *.dae *.obj)");
   if (path.isEmpty()) return;
   if (QFileInfo(path).suffix().toLower() == "ccad") {
@@ -1826,7 +1858,7 @@ bool MainWindow::openFile(const QString& path) {
   QJsonDocument d = QJsonDocument::fromJson(f.readAll(), &pe);
   QString err;
   if (d.isNull() || !model.fromJson(d.object(), &err)) {
-    toast(err.isEmpty() ? "ไฟล์เสียหรือไม่ใช่ไฟล์ช่างแคด" : err, true);
+    toast(err.isEmpty() ? "ไฟล์เสียหรือไม่ใช่ไฟล์งานช่างแคด / ช่างเมกเกอร์" : err, true);
     return false;
   }
   filePath = path;
@@ -2008,7 +2040,7 @@ void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
                                                        {"glb", {"glb", "glTF Binary (*.glb)"}},  {"brep", {"brep", "BREP (*.brep)"}}};
   auto it = F.find(fmtName);
   if (it == F.end()) return;
-  QString base = filePath.isEmpty() ? QString("งานช่างแคด") : QFileInfo(filePath).completeBaseName();
+  QString base = filePath.isEmpty() ? QString("งาน") + Edition::name() : QFileInfo(filePath).completeBaseName();
   if (selectedOnly && model.body(selBody)) base = model.body(selBody)->name;
   QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
   QString path = QFileDialog::getSaveFileName(this, "ส่งออก", dir + "/" + base + "." + it->first, it->second);
@@ -2030,7 +2062,7 @@ void MainWindow::saveImage() {
     return;
   }
   QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-  QString path = QFileDialog::getSaveFileName(this, "บันทึกภาพ", dir + "/ช่างแคด.png", "PNG (*.png)");
+  QString path = QFileDialog::getSaveFileName(this, "บันทึกภาพ", dir + "/" + Edition::name() + ".png", "PNG (*.png)");
   if (path.isEmpty()) return;
   if (img.save(path)) toast("บันทึกภาพแล้ว");
 }

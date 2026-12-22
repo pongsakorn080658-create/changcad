@@ -36,6 +36,7 @@
 #include "Kits.h"
 #include "Alu.h"
 #include "ToyKit.h"
+#include "Edition.h"
 #include <BRepCheck_Analyzer.hxx>
 #include <BRep_Builder.hxx>
 #include <TopoDS_Compound.hxx>
@@ -2531,7 +2532,7 @@ static int iconSheet(const QString& out) {
   return img.save(out) ? 0 : 1;
 }
 
-int main(int argc, char** argv) {
+int changMain(int argc, char** argv) {
   QStringList args;
   for (int i = 1; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
   bool test = args.contains("--selftest");
@@ -2544,9 +2545,12 @@ int main(int argc, char** argv) {
   OSD::SetSignal(Standard_False);
 #endif
   SafeApp app(argc, argv);
-  app.setApplicationName("ChangCAD");
-  app.setOrganizationName("ChangCAD");
-  app.setApplicationDisplayName("ช่างแคด");
+  // --edition cad|maker picks the program when testing one build as the other
+  if (int ei = args.indexOf("--edition"); ei >= 0 && ei + 1 < args.size())
+    Edition::set(args[ei + 1] == "maker" ? Edition::Maker : Edition::Cad);
+  app.setApplicationName(Edition::appId());
+  app.setOrganizationName(Edition::appId());
+  app.setApplicationDisplayName(Edition::name());
   app.setApplicationVersion(CHANGCAD_VERSION);
   for (const char* f : {":/fonts/IBMPlexSansThai-Regular.ttf", ":/fonts/IBMPlexSansThai-Medium.ttf", ":/fonts/IBMPlexSansThai-SemiBold.ttf"}) QFontDatabase::addApplicationFont(f);
   if (int bi = args.indexOf("--bench-dxf"); bi >= 0 && bi + 1 < args.size()) return benchDxf(args[bi + 1]);

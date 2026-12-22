@@ -1485,7 +1485,7 @@ void Model::prunePlanStore() {
 
 bool Model::fromJson(const QJsonObject& o, QString* err) {
   if (o["app"].toString() != "ChangCAD") {
-    if (err) *err = "ไม่ใช่ไฟล์ของช่างแคด";
+    if (err) *err = "ไม่ใช่ไฟล์งานช่างแคด / ช่างเมกเกอร์";
     return false;
   }
   clear();

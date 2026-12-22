@@ -1,4 +1,6 @@
-# Builds the Windows program and its installer (ChangCAD-x.y.z-Setup.exe).
+# Builds the two Windows programs and their installers from one code base:
+#   ChangCAD-x.y.z-Setup.exe   (ช่างแคด: architecture, aluminium, sheet work, mechanical)
+#   ChangMaker-x.y.z-Setup.exe (ช่างเมกเกอร์: toys and household goods)
 # Every push: the installer and a portable zip are attached to the workflow run (Actions tab -> run -> Artifacts).
 # A tag such as v0.1.0: the same files are also published as a GitHub release.
 name: Windows installer
@@ -68,14 +70,17 @@ jobs:
         run: |
           $occtBin = Join-Path '${{ steps.occt.outputs.environment-path }}' 'Library\bin'
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item build\changcad.exe dist\
-          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations --no-system-d3d-compiler --no-opengl-sw dist\changcad.exe
-          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          Copy-Item build\changcad.exe, build\changmaker.exe dist\
+          foreach ($exe in 'changcad.exe', 'changmaker.exe') {
+            & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations --no-system-d3d-compiler --no-opengl-sw "dist\$exe"
+            if ($LASTEXITCODE -ne 0) { throw "windeployqt failed for $exe" }
+          }
           # headless mode (--selftest, command-line export) needs the offscreen platform plugin
           New-Item -ItemType Directory -Force dist\platforms | Out-Null
           Copy-Item "$env:QT_ROOT_DIR\plugins\platforms\qoffscreen.dll" dist\platforms\
           # OpenCascade and the libraries it uses
           .\scripts\collect-dlls.ps1 -Exe dist\changcad.exe -SearchDirs $occtBin -Dest dist
+          .\scripts\collect-dlls.ps1 -Exe dist\changmaker.exe -SearchDirs $occtBin -Dest dist
           # Visual C++ runtime next to the program, so no separate redistributable is needed
           Copy-Item "$env:VCToolsRedistDir\x64\Microsoft.VC143.CRT\*.dll" dist\
           Copy-Item README.md, THIRD-PARTY-NOTICES.txt dist\
@@ -102,11 +107,13 @@ jobs:
           New-Item -ItemType Directory -Force screenshots | Out-Null
           $runs = @(
             @{ name = 'windows-design.png'; args = @('--demo', 'mech') },
-            @{ name = 'windows-assembly.png'; args = @('--demo', 'gears', '--asm', '1.0') }
+            @{ name = 'windows-assembly.png'; args = @('--demo', 'gears', '--asm', '1.0') },
+            @{ name = 'windows-maker.png'; exe = 'changmaker.exe'; args = @('--demo', 'rc:car') }
           )
           foreach ($r in $runs) {
             $shot = Join-Path $PWD "screenshots\$($r.name)"
-            $p = Start-Process -FilePath guitest\changcad.exe -ArgumentList ($r.args + @('--size', '1400x860', '--shot', "`"$shot`"")) -PassThru
+            $exe = if ($r.exe) { $r.exe } else { 'changcad.exe' }
+            $p = Start-Process -FilePath "guitest\$exe" -ArgumentList ($r.args + @('--size', '1400x860', '--shot', "`"$shot`"")) -PassThru
             if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force; throw "the program did not finish" }
             Write-Host "$($r.name): exit code $($p.ExitCode)"
             if (-not (Test-Path $shot)) { throw "no screenshot $($r.name)" }
@@ -125,9 +132,16 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
-          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DSourceDir=$PWD\dist" "/DOutputDir=$PWD\out" installer\changcad.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
-          Compress-Archive -Path dist\* -DestinationPath "out\ChangCAD-${{ steps.ver.outputs.version }}-portable.zip"
+          $v = '${{ steps.ver.outputs.version }}'
+          foreach ($iss in 'changcad.iss', 'changmaker.iss') {
+            & $iscc "/DAppVersion=$v" "/DSourceDir=$PWD\dist" "/DOutputDir=$PWD\out" "installer\$iss"
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed for $iss" }
+          }
+          # one portable zip per program (each without the other program's exe)
+          foreach ($pair in @(@('ChangCAD', 'changmaker.exe'), @('ChangMaker', 'changcad.exe'))) {
+            $files = Get-ChildItem dist | Where-Object { $_.Name -ne $pair[1] } | ForEach-Object { $_.FullName }
+            Compress-Archive -Path $files -DestinationPath "out\$($pair[0])-$v-portable.zip"
+          }
           Get-ChildItem out | Format-Table Name, Length
 
       - name: Upload
@@ -150,13 +164,14 @@ jobs:
           $notes = @"
           รุ่นทดลองล่าสุด สร้างอัตโนมัติจากโค้ดบน main (commit $($env:GITHUB_SHA.Substring(0,7)))
 
-          - **ChangCAD-${{ steps.ver.outputs.version }}-Setup.exe** ตัวติดตั้งสำหรับ Windows 10/11 64 บิต
-          - **ChangCAD-${{ steps.ver.outputs.version }}-portable.zip** แตกไฟล์แล้วเปิด changcad.exe ได้เลย ไม่ต้องติดตั้ง
+          - **ChangCAD-${{ steps.ver.outputs.version }}-Setup.exe** ช่างแคด: สถาปัตย์ อลูมิเนียม งานแผ่น เครื่องกล (Windows 10/11 64 บิต)
+          - **ChangMaker-${{ steps.ver.outputs.version }}-Setup.exe** ช่างเมกเกอร์: ของเล่น ของใช้ รถบังคับประกอบเอง (Windows 10/11 64 บิต)
+          - ไฟล์ *-portable.zip แตกไฟล์แล้วเปิด changcad.exe หรือ changmaker.exe ได้เลย ไม่ต้องติดตั้ง
           - ภาพ windows-*.png คือหน้าจอที่ถ่ายจากเครื่อง Windows ตอนทดสอบ
 
           Windows อาจขึ้นหน้าต่าง SmartScreen เพราะตัวติดตั้งยังไม่มีลายเซ็นดิจิทัล ให้กด "More info" แล้ว "Run anyway"
           "@
-          gh release create latest-build @files --target $env:GITHUB_SHA --prerelease --title "ChangCAD ${{ steps.ver.outputs.version }} รุ่นทดลองล่าสุด" --notes $notes
+          gh release create latest-build @files --target $env:GITHUB_SHA --prerelease --title "ChangCAD + ChangMaker ${{ steps.ver.outputs.version }} รุ่นทดลองล่าสุด" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "could not publish the latest build" }
 
       - name: Release (tags only)

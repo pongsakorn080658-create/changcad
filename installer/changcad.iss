@@ -1,4 +1,4 @@
-﻿; ChangCAD (ช่างแคด) Windows installer - Inno Setup 6.3 or newer
+﻿; ChangCAD (ช่างแคด) Windows installer: architecture, aluminium, sheet work, mechanical - Inno Setup 6.3 or newer
 ; Built by the GitHub Actions workflow:
 ;   iscc /DAppVersion=0.1.0 /DSourceDir=<folder with changcad.exe and its DLLs> /DOutputDir=<out> changcad.iss
 
@@ -45,7 +45,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "assoc"; Description: "Open .ccad files with ChangCAD"; GroupDescription: "File types:"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; Excludes: "changmaker.exe"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\ChangCAD (ช่างแคด)"; Filename: "{app}\changcad.exe"

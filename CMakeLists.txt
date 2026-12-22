@@ -13,8 +13,12 @@ endif()
 find_package(Qt6 REQUIRED COMPONENTS Widgets Svg)
 find_package(OpenCASCADE REQUIRED)
 
-add_executable(changcad WIN32 MACOSX_BUNDLE
-  src/main.cpp
+# One code base, two programs:
+#   changcad   ChangCAD (ช่างแคด): architecture, aluminium, sheet work, mechanical
+#   changmaker ChangMaker (ช่างเมกเกอร์): toys and household goods
+# Everything is compiled once into changcore; each program adds only its entry point and icon.
+add_library(changcore OBJECT
+  src/main.cpp src/Edition.h src/Edition.cpp
   src/Model.h src/Model.cpp src/ModelPlace.cpp
   src/Materials.h src/Materials.cpp
   src/Viewer.h src/Viewer.cpp src/ViewerTools.cpp src/ViewerPrs.h
@@ -27,31 +31,40 @@ add_executable(changcad WIN32 MACOSX_BUNDLE
   src/Alu.h src/Alu.cpp src/AluUi.cpp
   src/MeshImport.h src/MeshImport.cpp
   resources/resources.qrc
-  $<$<PLATFORM_ID:Windows>:resources/app.rc>
 )
+add_executable(changcad WIN32 MACOSX_BUNDLE src/AppCad.cpp $<$<PLATFORM_ID:Windows>:resources/app.rc>)
+add_executable(changmaker WIN32 MACOSX_BUNDLE src/AppMaker.cpp $<$<PLATFORM_ID:Windows>:resources/maker.rc>)
 
-target_compile_definitions(changcad PRIVATE
-  CHANGCAD_VERSION="${PROJECT_VERSION}"
-  CHANGCAD_VER_MAJOR=${PROJECT_VERSION_MAJOR}
-  CHANGCAD_VER_MINOR=${PROJECT_VERSION_MINOR}
-  CHANGCAD_VER_PATCH=${PROJECT_VERSION_PATCH})
-target_include_directories(changcad PRIVATE ${OpenCASCADE_INCLUDE_DIR})
 # link every OpenCascade toolkit except the Draw test harness and optional VTK / D3D / GLES bridges
 set(OCC_LIBS ${OpenCASCADE_LIBRARIES})
 list(FILTER OCC_LIBS EXCLUDE REGEX "Draw|DRAW|Test|TKDCAF|TKIVtk|TKD3DHost|TKOpenGles|TKExpress")
-target_link_libraries(changcad PRIVATE Qt6::Widgets Qt6::Svg ${OCC_LIBS})
+target_include_directories(changcore PUBLIC ${OpenCASCADE_INCLUDE_DIR})
+target_link_libraries(changcore PUBLIC Qt6::Widgets Qt6::Svg ${OCC_LIBS})
+target_link_libraries(changcad PRIVATE changcore)
+target_link_libraries(changmaker PRIVATE changcore)
 
 if(MSVC)
   # /EHa: crashes inside OpenCascade (access violations) become exceptions the program catches
   string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
-  target_compile_options(changcad PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/bigobj;/permissive-;/W3;/EHa>")
-  target_compile_definitions(changcad PRIVATE NOMINMAX WNT _USE_MATH_DEFINES)
-else()
-  target_compile_options(changcad PRIVATE -Wall -Wno-deprecated-declarations)
+endif()
+foreach(t changcore changcad changmaker)
+  target_compile_definitions(${t} PRIVATE
+    CHANGCAD_VERSION="${PROJECT_VERSION}"
+    CHANGCAD_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    CHANGCAD_VER_MINOR=${PROJECT_VERSION_MINOR}
+    CHANGCAD_VER_PATCH=${PROJECT_VERSION_PATCH})
+  if(MSVC)
+    target_compile_options(${t} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/bigobj;/permissive-;/W3;/EHa>")
+    target_compile_definitions(${t} PRIVATE NOMINMAX WNT _USE_MATH_DEFINES)
+  else()
+    target_compile_options(${t} PRIVATE -Wall -Wno-deprecated-declarations)
+  endif()
+endforeach()
+if(NOT MSVC)
   find_package(X11)
   if(X11_FOUND)
-    target_link_libraries(changcad PRIVATE ${X11_LIBRARIES})
+    target_link_libraries(changcore PUBLIC ${X11_LIBRARIES})
   endif()
 endif()
 
-install(TARGETS changcad RUNTIME DESTINATION .)
+install(TARGETS changcad changmaker RUNTIME DESTINATION .)

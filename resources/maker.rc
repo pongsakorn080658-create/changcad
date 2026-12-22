@@ -1,0 +1,32 @@
+// Windows resources: program icon (ChangMaker) and version information
+#include <winres.h>
+
+IDI_ICON1 ICON "maker.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION CHANGCAD_VER_MAJOR, CHANGCAD_VER_MINOR, CHANGCAD_VER_PATCH, 0
+ PRODUCTVERSION CHANGCAD_VER_MAJOR, CHANGCAD_VER_MINOR, CHANGCAD_VER_PATCH, 0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "ChangCAD"
+            VALUE "FileDescription", "ChangMaker - toys and household goods"
+            VALUE "FileVersion", CHANGCAD_VERSION
+            VALUE "InternalName", "changmaker"
+            VALUE "OriginalFilename", "changmaker.exe"
+            VALUE "ProductName", "ChangMaker"
+            VALUE "ProductVersion", CHANGCAD_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
