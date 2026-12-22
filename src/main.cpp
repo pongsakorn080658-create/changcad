@@ -853,6 +853,67 @@ static int selftest(const QString& outDir) {
                   .arg(holes).arg(armLen).arg(anchors).arg(bolts).arg(parts3).arg(am.feats[0].err));
       }
       {
+        // the user's own mullion / transom drawn with the nose on the back: turned so the nose faces the glass, no nose
+        // added, the transom's body cut back to the mullion's side and its nose run on to the mullion's nose
+        Model nm;
+        auto loop = [](const QVector<QPointF>& p) {
+          SkShape s;
+          s.t = "path";
+          for (int i = 0; i < p.size(); ++i) {
+            Seg g;
+            g.t = 'L';
+            g.a[0] = p[i].x(), g.a[1] = p[i].y(), g.a[2] = p[(i + 1) % p.size()].x(), g.a[3] = p[(i + 1) % p.size()].y();
+            s.segs.push_back(g);
+          }
+          return s;
+        };
+        auto nosed = [&](const QString& name, double w, double d) {
+          ProfileDef pd;
+          pd.name = name;
+          pd.loops = {loop({{-w / 2, 0}, {w / 2, 0}, {w / 2, d}, {10, d}, {10, d + 25}, {-10, d + 25}, {-10, d}, {-w / 2, d}}),
+                      loop({{-w / 2 + 3, 3}, {w / 2 - 3, 3}, {w / 2 - 3, d - 3}, {-w / 2 + 3, d - 3}})};
+          nm.profiles.push_back(pd);
+        };
+        nosed("NOSEMUL", 65, 150);
+        nosed("NOSETR", 65, 100);
+        Feature f;
+        f.type = FT::Curtain;
+        f.pts = {{0, 0}, {3000, 0}};
+        f.h = 3500;
+        f.P["sp"] = 1500;
+        f.P["br"] = 0;
+        f.P["glass"] = 0;
+        f.S["m"] = "USER:NOSEMUL";
+        f.S["t"] = "USER:NOSETR";
+        f.body = nm.addBody("cw", "alu_white");
+        f.body2 = nm.addBody("cw glass", "glass_clear");
+        f.body3 = nm.addBody("cw br", "steel");
+        const Build::CwLayout L = Build::curtainLayout(f, nm);
+        f.id = nm.newId();
+        nm.feats.push_back(f);
+        nm.rebuild();
+        Bnd_Box bb;
+        if (nm.shape.contains(f.body)) BRepBndLib::Add(nm.shape[f.body], bb);
+        double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+        if (!bb.IsVoid()) bb.Get(x0, y0, z0, x1, y1, z1);
+        double trLen = 0;
+        bool notchNote = false;
+        for (const Alu::Piece& p : Alu::pieces(nm))
+          if (p.sec.contains("NOSETR")) {
+            trLen = p.len;
+            notchNote = p.sec.contains("บากจมูก");
+          }
+        Model plain;
+        const Build::CwLayout L0 = Build::curtainLayout(cwF(plain, 0, 0), plain);
+        check(std::abs(L.noseM - 25) < 0.01 && L.turnM && std::abs(L.gb - 20) < 0.01 && std::abs(L.dM - 150) < 0.01 && std::abs(L.noseT - 25) < 0.01 &&
+                  L.turnT && std::abs((y1 - y0) - 175) < 0.5 && std::abs(trLen - 1480) < 0.6 && notchNote && L0.noseM == 0 && L0.nose > 0 &&
+                  nm.feats[0].err.isEmpty(),
+              QString("profile's own nose: mullion nose %1 turned %2 width %3 depth %4, transom nose %5 turned %6, frame depth %7, transom cut %8 "
+                      "notched %9, box mullion nose added %10 %11")
+                  .arg(L.noseM).arg(L.turnM).arg(L.gb).arg(L.dM).arg(L.noseT).arg(L.turnT).arg(y1 - y0, 0, 'f', 2).arg(trLen, 0, 'f', 1).arg(notchNote)
+                  .arg(L0.nose).arg(nm.feats[0].err));
+      }
+      {
         // an awning in the bottom cell of bay 1 (its outer frame replacing both transoms), a casement above it shown open
         Model vm;
         Feature f = cwF(vm, 0, 0);

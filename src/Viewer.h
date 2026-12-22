@@ -181,6 +181,7 @@ private:
   void applyModes();
   void redraw(bool full = true);
   Hit hitTest(const QPoint& pos);
+  bool faceOn(const QVector<int>& bodies, const QPoint& pos, Hit& out);  // a face of these parts under the mouse
   bool ray(const QPoint& pos, gp_Pnt& o, gp_Dir& d) const;
   bool rayPlane(const QPoint& pos, const Plane3& pl, gp_Pnt& out) const;
   Plane3 defaultPlane() const;

@@ -1646,8 +1646,14 @@ QVector<Piece> pieces(const Model& m) {
                 const double slope = (cut.zR - cut.zL) / run;
                 const double ang = 90 - std::atan(std::abs(slope)) * 180 / M_PI;
                 const QString spec = cut.prof.isEmpty() ? ts : cut.prof;
-                // notched: cut to the nose's length, the body cut back at each end to the mullion's side
-                const double e0 = c.nose > 0.5 ? c.noseFrom(S, k) : c.transomFrom(S, k), e1 = c.nose > 0.5 ? c.noseTo(S, k) : c.transomTo(S, k);
+                // notched: cut to the nose's length (its own, or one added), the body cut back at each end to the mullion's side
+                bool own = c.noseT > 0.5;
+                if (!cut.prof.isEmpty()) {
+                  Build::CwSec cs;
+                  own = Build::cwSection(cut.prof, m, f, f.p("trot"), f.p("tflip") > 0.5, f.p("nauto", 1) > 0.5, true, cs) && cs.nose > 0.5;
+                }
+                const bool nosed = own || c.nose > 0.5;
+                const double e0 = nosed ? c.noseFrom(S, k) : c.transomFrom(S, k), e1 = nosed ? c.noseTo(S, k) : c.transomTo(S, k);
                 const double nA = c.transomFrom(S, k) - e0, nB = e1 - c.transomTo(S, k);
                 piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (e1 - e0) * std::sqrt(1 + slope * slope), 1,
                       std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);

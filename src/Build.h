@@ -118,6 +118,18 @@ struct CwSide {
   bool hasG0 = false, hasG1 = false;  // the glass's end at a corner post (glass meets glass there)
   double g0c = 0, g1c = 0;
 };
+// a curtain wall member's section as the wall uses it: turned / flipped as set, a nose drawn in the profile turned to
+// face the glass (toGlass), the body's front face on the wall line (y = 0, the building at y > 0) and the profile's own
+// nose in front of it (y < 0). detect = false (unitized): no nose looked for, the whole section behind the line
+struct CwSec {
+  QVector<SkShape> loops;
+  double w = 0, d = 0;          // the body's width across and depth behind the line
+  double nose = 0, noseW = 0;   // the profile's own nose: how far it stands in front of the body, its width (0: none)
+  bool turned = false;          // the nose was on the back: turned round to face the glass
+};
+bool cwSection(const QString& name, const Model& m, const Feature& f, double rot, bool flip, bool toGlass, bool detect, CwSec& out,
+               QString* err = nullptr);
+
 struct CwLayout {
   bool unit = false;
   double H = 0, wM = 65, dM = 150, wT = 65, gt = 10, ug = 12, sillH = 70, gutH = 90;
@@ -172,6 +184,8 @@ struct CwLayout {
   int sty = 0;
   bool notch = true;
   double nose = 0;                 // how far the nose (gb wide) stands in front of the members' face
+  double noseM = 0, noseT = 0;     // the mullion's / transom's own nose drawn in its profile (0: none, one is added)
+  bool turnM = false, turnT = false;  // that profile was turned round so its nose faces the glass
   double ppW = 50, ppT = 3, capD = 15, gk = 3;  // stick cover: pressure plate width / thickness, cap depth, gasket
   double capFront() const { return gy + gt + gk + ppT + capD; }  // the cap's face in front of the mullion line
   // a transom's nose ends: notched to the mullion nose (four-sided) or at the mullion sides

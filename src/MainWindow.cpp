@@ -2440,16 +2440,30 @@ void MainWindow::fillProps() {
       delete it;
     }
   };
+  // the panel is made again after every change: keep it where it was scrolled to (the rows just hidden would
+  // otherwise shrink it to nothing and it would come back at another place)
+  auto* propsArea = qobject_cast<QScrollArea*>(propsHost->parentWidget() ? propsHost->parentWidget()->parentWidget() : nullptr);
+  const int keepScroll = propsArea ? propsArea->verticalScrollBar()->value() : 0;
+  propsHost->setMinimumHeight(propsHost->height());
   clearLay(propsLay);
   {
-    // a different part, transom or window picked: show the panel from its top (its own section is there)
+    // a different part, transom, window or tool picked: show the panel from its top (its own section is there)
     static QString lastPick;
-    const QString pick = QString("%1|%2|%3|%4|%5|%6|%7").arg(view->selectedBody()).arg(view->cwSelF).arg(view->cwSelSide).arg(view->cwSelBay)
-                             .arg(view->cwSelOrg).arg(view->cwSelVent).arg(view->cwBrkK);
-    if (pick != lastPick && view->cwSelF)
-      if (auto* sa = qobject_cast<QScrollArea*>(propsHost->parentWidget() ? propsHost->parentWidget()->parentWidget() : nullptr))
-        QTimer::singleShot(0, sa, [sa] { sa->verticalScrollBar()->setValue(0); });
+    const QString pick = QString("%1|%2|%3|%4|%5|%6|%7|%8|%9").arg(view->selectedBody()).arg(view->cwSelF).arg(view->cwSelSide).arg(view->cwSelBay)
+                             .arg(view->cwSelOrg).arg(view->cwSelVent).arg(view->cwBrkK).arg(int(view->tool())).arg(selFeature);
+    const int to = pick != lastPick ? 0 : keepScroll;
     lastPick = pick;
+    if (propsArea)
+      QTimer::singleShot(0, propsArea, [this, propsArea, to] {
+        propsHost->setMinimumHeight(0);
+        QScrollBar* sb = propsArea->verticalScrollBar();
+        sb->setValue(std::min(to, sb->maximum()));
+        // the layout can still grow once the new rows are shown: put it back once more after that
+        QTimer::singleShot(30, propsArea, [propsArea, to] {
+          QScrollBar* b = propsArea->verticalScrollBar();
+          b->setValue(std::min(to, b->maximum()));
+        });
+      });
   }
   auto title = [&](const QString& t, const QString& sub = QString()) {
     QLabel* l = new QLabel(t);

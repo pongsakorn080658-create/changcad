@@ -1,5 +1,8 @@
 // ChangCAD - 3D view implementation.
 #include "Viewer.h"
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <Standard_Failure.hxx>
+#include <gp_Lin.hxx>
 
 #include "Materials.h"
 #include "ViewerPrs.h"
@@ -948,8 +951,15 @@ void Viewer::setTool(Tool t) {
 }
 
 QString Viewer::toolHint() const {
-  if (pickFirst() && stage == 0 && selMany.size() > 1 && cur == Tool::Cut)
-    return QString("เลือกไว้ %1 ชิ้น: คลิกหน้าของชิ้นใดชิ้นหนึ่งในนั้นเพื่อตัดทะลุทุกชิ้นที่เลือก · คลิกชิ้นอื่น = ตัดเฉพาะชิ้นนั้น").arg(selMany.size());
+  if (pickFirst() && stage == 0) {
+    const QString verb = cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด";
+    if (selMany.isEmpty())
+      return QString("ขั้นที่ 1: คลิกเลือกชิ้นที่จะ%1 (หรือเลือกชิ้นด้วยเครื่องมือเลือกก่อน แล้วกดคำสั่งนี้) · Ctrl+คลิก เลือกหลายชิ้น").arg(verb);
+    if (selMany.size() > 1 && cur == Tool::Cut)
+      return QString("เลือกไว้ %1 ชิ้น: คลิกบนหน้าของชิ้นที่เลือกเพื่อเริ่มตัด ตัดทะลุทุกชิ้นที่เลือก · คลิกที่ว่าง = เลือกใหม่").arg(selMany.size());
+    if (cur == Tool::Cut)
+      return QString("ขั้นที่ 2: คลิกบนหน้าของชิ้นที่เลือก แล้ววาดช่องที่จะตัด (โดนเฉพาะชิ้นที่เลือก แม้มีชิ้นอื่นบังอยู่) · คลิกที่ว่าง = เลือกชิ้นใหม่");
+  }
   switch (cur) {
     case Tool::Select:
       if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง · กดล้อลาก = เลื่อน · หมุนล้อ = ซูม";
@@ -1093,22 +1103,41 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     redraw(false);
     return;
   }
-  // cutting tools: the part clicked is the part cut, at once (it shows as picked); Ctrl / Shift + click only gathers
-  // parts to cut through together
+  // cutting tools work on a part chosen first: the part selected before the command, or the first part clicked
+  // after it (that click only chooses it). Then only that part is cut, wherever it is clicked, even behind another
+  // part. Ctrl / Shift + click adds / takes away parts (cut through together); a click on empty space chooses again.
   if (pickFirst() && stage == 0) {
-    if (h.body && !selMany.contains(h.body)) {
-      const bool gather = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
-      emit pickMany({h.body}, gather ? 1 : 0);
-      if (gather) {
-        redraw(false);
+    const QString verb = cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด";
+    const bool gather = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
+    if (gather) {
+      if (h.body) emit pickMany({h.body}, 2);
+      setStatus(QString("เลือกไว้ %1 ชิ้น · คลิกบนหน้าของชิ้นที่เลือกเพื่อเริ่ม%2").arg(selMany.size()).arg(verb));
+      redraw(false);
+      return;
+    }
+    if (selMany.isEmpty()) {
+      if (!h.body) {
+        setStatus("คลิกเลือกชิ้นที่จะ" + verb + "ก่อน");
         return;
       }
-    } else if (h.body && selMany.size() > 1 && !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) && cur != Tool::Cut) {
-      emit pickMany({h.body}, 0);  // notch / drill: the one clicked
-    }
-    if (!h.body) {
-      setStatus("คลิกบนหน้าของชิ้นที่จะ" + QString(cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด") + " · ตัดเฉพาะชิ้นที่คลิก");
+      emit pickMany({h.body}, 0);
+      setStatus(QString("เลือกชิ้นที่จะ%1แล้ว · คลิกบนหน้าของชิ้นนี้เพื่อเริ่ม%1 (โดนเฉพาะชิ้นนี้) · คลิกที่ว่าง = เลือกชิ้นใหม่").arg(verb));
+      redraw(false);
       return;
+    }
+    if (!h.body || !selMany.contains(h.body)) {
+      Hit t;
+      if (!faceOn(selMany, pos, t)) {
+        if (!h.body) {
+          emit pickMany({}, 0);
+          setStatus("ยกเลิกชิ้นที่เลือก · คลิกเลือกชิ้นที่จะ" + verb);
+          redraw(false);
+          return;
+        }
+        setStatus(QString("คลิกบนหน้าของชิ้นที่เลือกไว้ (%1 เฉพาะชิ้นนั้น) · คลิกที่ว่างเพื่อเลือกชิ้นใหม่").arg(verb));
+        return;
+      }
+      h = t;  // the chosen part's face under the mouse, behind whatever is in front of it
     }
   }
   if (buildTool()) {
@@ -2402,4 +2431,32 @@ bool Viewer::asmPress(const Hit& h, const QPoint& d) {
     default:
       return b != 0;
   }
+}
+
+// the nearest face of one of these parts under the mouse, even when another part is in front of it
+bool Viewer::faceOn(const QVector<int>& bodies, const QPoint& pos, Hit& out) {
+  gp_Pnt o;
+  gp_Dir d;
+  if (!model || !ray(pos, o, d)) return false;
+  double best = 1e300;
+  for (int b : bodies) {
+    if (!model->shape.contains(b) || model->shape[b].IsNull()) continue;
+    try {
+      IntCurvesFace_ShapeIntersector it;
+      it.Load(model->shape[b], 1e-6);
+      it.Perform(gp_Lin(o, d), -1e9, 1e9);
+      for (int i = 1; i <= it.NbPnt(); ++i)
+        if (it.WParameter(i) < best) {
+          best = it.WParameter(i);
+          out = Hit();
+          out.k = Hit::Face;
+          out.body = b;
+          out.face = it.Face(i);
+          out.p = it.Pnt(i);
+          out.hasP = true;
+        }
+    } catch (const Standard_Failure&) {
+    }
+  }
+  return best < 1e299;
 }
