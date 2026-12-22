@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <QPolygonF>
@@ -605,6 +606,55 @@ static int selftest(const QString& outDir) {
           }
           check(posts == 1 && angled == 2 && onPost == 8,
                 QString("cut list: %1 corner post, %2 sloped transoms cut at 87°, %3 transoms cut at 45° onto the post").arg(posts).arg(angled).arg(onPost));
+          // at the post: the transoms of the two sides meet on the corner line (mitre), notched round the post, none
+          // in another; set to end on the post's side they stay apart
+          auto atPost = [&](Model& mm, int body, int& levels, double& gap, double& inPost, double& inEach) {
+            QVector<TopoDS_Shape> tr;
+            TopoDS_Shape post;
+            for (TopExp_Explorer ex(mm.shape[body], TopAbs_SOLID); ex.More(); ex.Next()) {
+              Bnd_Box b;
+              BRepBndLib::Add(ex.Current(), b);
+              double x0, y0, z0, x1, y1, z1;
+              b.Get(x0, y0, z0, x1, y1, z1);
+              if (x0 > 3300 || x1 < 2700 || y0 > 300 || y1 < -300) continue;
+              if (z1 - z0 > 2000) post = ex.Current();
+              else if (z1 - z0 < 300 && (x1 - x0 > 300 || y1 - y0 > 300)) tr.push_back(ex.Current());
+            }
+            levels = 0, gap = 1e9, inPost = 0, inEach = 0;
+            auto vol = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+              BRepAlgoAPI_Common op(a, b);
+              GProp_GProps g;
+              if (op.IsDone() && !op.HasErrors()) BRepGProp::VolumeProperties(op.Shape(), g);
+              return std::abs(g.Mass());
+            };
+            for (int a = 0; a < tr.size(); ++a) {
+              if (!post.IsNull()) inPost = std::max(inPost, vol(tr[a], post));
+              for (int b = a + 1; b < tr.size(); ++b) {
+                Bnd_Box ba, bb;
+                BRepBndLib::Add(tr[a], ba);
+                BRepBndLib::Add(tr[b], bb);
+                double ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1;
+                ba.Get(ax0, ay0, az0, ax1, ay1, az1);
+                bb.Get(bx0, by0, bz0, bx1, by1, bz1);
+                if (std::abs((az0 + az1) - (bz0 + bz1)) > 20 || (ax1 - ax0 > ay1 - ay0) == (bx1 - bx0 > by1 - by0)) continue;
+                ++levels;
+                BRepExtrema_DistShapeShape d(tr[a], tr[b]);
+                if (d.IsDone()) gap = std::min(gap, d.Value());
+                inEach = std::max(inEach, vol(tr[a], tr[b]));
+              }
+            }
+          };
+          int lv = 0, lv2 = 0;
+          double gap = 0, inPost = 0, inEach = 0, gap2 = 0, inPost2 = 0, inEach2 = 0;
+          atPost(cm, f.body, lv, gap, inPost, inEach);
+          cm.feats[0].P["cpj"] = 1;
+          cm.rebuild();
+          atPost(cm, f.body, lv2, gap2, inPost2, inEach2);
+          cm.feats[0].P.remove("cpj");
+          cm.rebuild();
+          check(lv >= 2 && gap < 0.01 && inPost < 1 && inEach < 1 && lv2 == lv && gap2 > 5 && inPost2 < 1,
+                QString("transoms at the corner post: mitre at %1 levels, gap %2, in the post %3, in each other %4 · on the post's side: gap %5, in the post %6")
+                    .arg(lv).arg(gap).arg(inPost).arg(inEach).arg(gap2).arg(inPost2));
           int trap = 0;
           for (const Alu::HwRow& r : Alu::hardware(cm))
             if (r.item.startsWith("กระจก") && r.spec.contains("ตัดเอียง")) trap += r.qty;

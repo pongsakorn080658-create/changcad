@@ -177,6 +177,12 @@ struct CwLayout {
   int corner = 0;                  // 0 one mullion, 1 two mullions, 2 corner post on the bisector
   QString post;                    // the corner post's section set by the user (empty: a corner mullion CPOST w x d x t x turn)
   double cpw = 65, cpd = 150, cpt = 3;  // the corner mullion's width across, depth along the bisector, wall
+  bool cpMitre = true;  // at a corner post the transoms run on to the corner line and meet there (mitre), notched round
+                        // the post; false: each ends on the post's side
+  // a transom of bay k ending on a corner post (start: at the side's start) with the mitre: how far its end reaches (s)
+  // over its depth ylo..yhi (along the side's normal; the nose in front is negative) and the in-plan cut angle (90 =
+  // square); false when it doesn't end on a corner post there or ends on the post's side
+  bool mitreReach(int side, int k, bool start, double ylo, double yhi, double& s, double* ang = nullptr) const;
   double me0 = 0, me1 = 0;         // the mullions run on past the bottom / top transom
   double gy = 15, gc = 6, gb = 12; // glass: back face in front of the mullion face; gap to the frame; the frame's middle web
   // stick system: 0 four-sided (glass bonded on the frame's nose, transoms notched so their nose meets the mullion's),

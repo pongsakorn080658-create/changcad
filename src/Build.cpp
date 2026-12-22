@@ -1065,6 +1065,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   c.cpw = std::max(20.0, f.p("cpw", c.wM));
   c.cpd = std::max(40.0, f.p("cpd", c.dM));
   c.cpt = std::clamp(f.p("cpt", 3), 1.0, 12.0);
+  c.cpMitre = f.p("cpj", 0) < 0.5;
   if (!c.unit) {
     c.me0 = std::max(0.0, f.p("me0", 0));
     c.me1 = std::max(0.0, f.p("me1", 0));
@@ -1194,6 +1195,24 @@ double CwLayout::noseTo(const CwSide& S, int k) const {
   const double m1 = transomTo(S, k);
   if (unit || !notch || (k + 2 == S.pos.size() && S.c1 && corner != 1)) return m1;
   return std::max(m1, S.pos[k + 1] - gb / 2);
+}
+
+bool CwLayout::mitreReach(int side, int k, bool start, double ylo, double yhi, double& s, double* ang) const {
+  if (corner != 2 || !cpMitre || unit || side < 0 || side >= sides.size()) return false;
+  const CwSide& S = sides[side];
+  if (S.pos.size() < 2) return false;
+  // the side whose start holds the post, and where that is along this side
+  if (start ? (k != 0 || !S.c0) : (k + 2 != S.pos.size() || !S.c1 || side + 1 >= sides.size())) return false;
+  const CwSide& Q = start ? S : sides[side + 1];
+  if (Q.cpSpec.isEmpty()) return false;
+  const double L0 = start ? 0 : S.L;
+  // the corner line: through the corner point along the bisector (square to the post's width)
+  const double dp = gp_Vec(S.d).Dot(gp_Vec(Q.px)), np = gp_Vec(S.n).Dot(gp_Vec(Q.px));
+  if (std::abs(dp) < 0.05) return false;
+  const double a = L0 - ylo * np / dp, b = L0 - yhi * np / dp;
+  s = start ? std::min(a, b) : std::max(a, b);
+  if (ang) *ang = 90 - std::atan(std::abs(np / dp)) * 180 / M_PI;
+  return true;
 }
 
 double CwLayout::transomTo(const CwSide& S, int k) const {
@@ -2461,14 +2480,20 @@ static Parts curtain(const Feature& f, const Model& m) {
     for (int k = 0; k < nb; ++k) {
       const double s0 = S.pos[k], s1 = S.pos[k + 1];
       // clear span between the mullions (a corner post's face is the bay line itself)
-      const double m0 = c.transomFrom(S, k), m1 = c.transomTo(S, k);
-      if (m1 - m0 < 1) continue;
+      const double this_m0 = c.transomFrom(S, k), this_m1 = c.transomTo(S, k);
+      if (this_m1 - this_m0 < 1) continue;
       // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
       auto member = [&](const CwCut& cut) {
         if (cut.byVent) return;  // the window's outer frame is there
         const CwSec& cs = cut.prof.isEmpty() ? ct : secOf(cut.prof);
         const QVector<SkShape>& sec = cs.loops;
         const double slope = (cut.zR - cut.zL) / (s1 - s0);
+        // ending on a corner post with the mitre: the bar (nose and all) runs on to the corner line, cut there to meet
+        // the other side's transom, and notched round the post
+        double r0 = 0, r1 = 0;
+        const double ylo = -std::max(cs.nose, c.nose) - 2, yhi = cs.d + 2;
+        const bool mt0 = cut.kind < 2 && c.mitreReach(i, k, true, ylo, yhi, r0), mt1 = cut.kind < 2 && c.mitreReach(i, k, false, ylo, yhi, r1);
+        const double m0 = mt0 ? std::min(this_m0, r0 - 2) : this_m0, m1 = mt1 ? std::max(this_m1, r1 + 2) : this_m1;
         const double za = cut.zL + slope * (m0 - s0), zb = cut.zL + slope * (m1 - s0);
         if (cut.kind == 2 || cut.kind == 3) {  // unit sill / gutter (stack joint)
           const double z0 = cut.zL - cut.half, z1 = cut.zL + cut.half;
@@ -2496,7 +2521,7 @@ static Parts curtain(const Feature& f, const Model& m) {
         if (cs.nose > 0.5) {
           // its own nose (drawn in the profile), notched: the bar runs on to the mullions' noses and its body is cut
           // back at each end to the mullion's side, so the nose meets the mullion's nose
-          const double n0 = c.noseFrom(S, k), n1 = c.noseTo(S, k);
+          const double n0 = mt0 ? m0 : c.noseFrom(S, k), n1 = mt1 ? m1 : c.noseTo(S, k);
           if (n0 < m0 - 0.05 || n1 > m1 + 0.05) {
             const double zn0 = cut.zL + slope * (n0 - s0), zn1 = cut.zL + slope * (n1 - s0);
             const gp_Pnt q0 = A.Translated(gp_Vec(dd) * n0 + gp_Vec(Z) * zn0), q1 = A.Translated(gp_Vec(dd) * n1 + gp_Vec(Z) * zn1);
@@ -2520,7 +2545,7 @@ static Parts curtain(const Feature& f, const Model& m) {
           }
         } else if (c.nose > 0.5) {
           // no nose in its profile: one added, notched to the mullions' noses (four-sided) or between their sides
-          const double n0 = c.noseFrom(S, k), n1 = c.noseTo(S, k);
+          const double n0 = mt0 ? m0 : c.noseFrom(S, k), n1 = mt1 ? m1 : c.noseTo(S, k);
           const gp_Pnt q0 = A.Translated(gp_Vec(dd) * n0 + gp_Vec(Z) * (cut.zL + slope * (n0 - s0)));
           const gp_Pnt q1 = A.Translated(gp_Vec(dd) * n1 + gp_Vec(Z) * (cut.zL + slope * (n1 - s0)));
           Plane3 pn = pl;
@@ -2537,12 +2562,32 @@ static Parts curtain(const Feature& f, const Model& m) {
           pc.o = q0;
           coverOn(pc, gp_Vec(q0, q1));
         }
-        // ending on a corner post: cut along its side (a bevel for a square corner)
+        // ending on a corner post: notched round it (the post's outline cut out); with the mitre also cut on the
+        // corner line, where it meets the other side's transom (else it ends on the post's side: a bevel)
         if (c.corner == 2) {
-          const int pi = k == 0 && S.c0 ? i : k == nb - 1 && S.c1 ? i + 1 : -1;
-          if (pi >= 0 && pi < postCut.size() && !postCut[pi].IsNull()) {
-            BRepAlgoAPI_Cut op(bar, postCut[pi]);
-            if (!op.HasErrors()) bar = op.Shape();
+          TopTools_ListOfShape tools;
+          const double zr = cs.w + cs.d + std::abs(zb - za) + 400, zc = (za + zb) / 2;
+          for (int e = 0; e < 2; ++e) {
+            const int pi = e == 0 ? (k == 0 && S.c0 ? i : -1) : (k == nb - 1 && S.c1 ? i + 1 : -1);
+            if (pi < 0 || pi >= postCut.size() || postCut[pi].IsNull()) continue;
+            tools.Append(postCut[pi]);
+            if (!(e == 0 ? mt0 : mt1)) continue;
+            // the far side of the corner line: everything across it from this transom
+            const CwSide& Q = c.sides[pi];
+            const double dp = gp_Vec(dd).Dot(gp_Vec(Q.px));
+            const double sg = e == 0 ? (dp > 0 ? 1 : -1) : (dp > 0 ? -1 : 1);
+            const double big = 3 * (cs.w + cs.d + std::max(cs.nose, c.nose)) + 2000;
+            tools.Append(block(Q.A.Translated(gp_Vec(Q.px) * (sg > 0 ? -big : 0) + gp_Vec(Q.pb) * -big + gp_Vec(Z) * (zc - zr)), Q.px, Q.pb, Z, big,
+                               2 * big, 2 * zr));
+          }
+          if (!tools.IsEmpty()) {
+            TopTools_ListOfShape args;
+            args.Append(bar);
+            BRepAlgoAPI_Cut op;
+            op.SetArguments(args);
+            op.SetTools(tools);
+            op.Build();
+            if (op.IsDone() && !op.HasErrors()) bar = op.Shape();
           }
         }
         frame.push_back(bar);

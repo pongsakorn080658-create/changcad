@@ -1653,12 +1653,30 @@ QVector<Piece> pieces(const Model& m) {
                   own = Build::cwSection(cut.prof, m, f, f.p("trot"), f.p("tflip") > 0.5, f.p("nauto", 1) > 0.5, true, cs) && cs.nose > 0.5;
                 }
                 const bool nosed = own || c.nose > 0.5;
-                const double e0 = nosed ? c.noseFrom(S, k) : c.transomFrom(S, k), e1 = nosed ? c.noseTo(S, k) : c.transomTo(S, k);
+                double e0 = nosed ? c.noseFrom(S, k) : c.transomFrom(S, k), e1 = nosed ? c.noseTo(S, k) : c.transomTo(S, k);
                 const double nA = c.transomFrom(S, k) - e0, nB = e1 - c.transomTo(S, k);
+                // ending on a corner post with the mitre: to the corner line at its longest (nose or back)
+                double r0 = 0, r1 = 0, aA = 90, aB = 90;
+                bool mt0 = false, mt1 = false;
+                if (c.corner == 2) {
+                  Build::CwSec cs;
+                  double nz = c.noseT, dz = c.secSize.value(spec).height();
+                  if (Build::cwSection(spec, m, f, f.p("trot"), f.p("tflip") > 0.5, f.p("nauto", 1) > 0.5, true, cs)) nz = cs.nose, dz = cs.d;
+                  const double ylo = -std::max(nz, c.nose), yhi = dz;
+                  mt0 = c.mitreReach(i, k, true, ylo, yhi, r0, &aA);
+                  mt1 = c.mitreReach(i, k, false, ylo, yhi, r1, &aB);
+                  if (mt0) e0 = std::min(e0, r0);
+                  if (mt1) e1 = std::max(e1, r1);
+                }
                 piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (e1 - e0) * std::sqrt(1 + slope * slope), 1,
                       std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
                 if (nA > 0.5 || nB > 0.5)
                   raw.last().sec = libLabel(spec) + QString(" (บากจมูกชนจมูกเสา: ตัดตัวทรานซัมออกปลายละ %1 เหลือจมูก)").arg(n0(std::max(nA, nB)));
+                if (mt0 || mt1) {
+                  if (mt0) raw.last().angA = std::round(aA * 10) / 10;
+                  if (mt1) raw.last().angB = std::round(aB * 10) / 10;
+                  raw.last().sec = libLabel(spec) + QString(" (ตัดเฉียง %1° ชนกันที่มุม บากหลบเสามุม)").arg(QString::number(std::round((mt0 ? aA : aB) * 10) / 10));
+                }
                 if (c.sty == 1) {
                   // its pressure plate and cap, between the mullions' caps
                   const double e = c.ppW / 2 + 2;
@@ -1669,7 +1687,7 @@ QVector<Piece> pieces(const Model& m) {
                   piece("ฝาครอบ cover cap (ทรานซัม)", capSpec, secProps(capSpec, m).kgm, cl, 1);
                 }
                 // ending on a corner post: that end is cut along the post's side (in plan)
-                if (c.corner == 2) {
+                if (c.corner == 2 && !mt0 && !mt1) {
                   const double sl = k == 0 && S.c0 ? S.cpSlope0 : k + 2 == S.pos.size() && S.c1 ? -S.cpSlope1 : 0;
                   if (std::abs(sl) > 1e-3) {
                     const double a = std::round((90 - std::atan(std::abs(sl)) * 180 / M_PI) * 10) / 10;
