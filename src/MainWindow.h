@@ -128,6 +128,8 @@ private:
   bool assignParts(Feature& f);                 // bodies, materials and layers of a new step
   void fillToolSettings();                       // side panel while a building tool is on
   void fillBuildProps(const Feature& f, QFormLayout*& form);
+  // the picked transom of a curtain wall: profile, level, this bay or the whole level, take it out
+  bool transomEditor(int fid, int side, int bay, double org, QFormLayout* form);
   void fillLayerTree();
   void exportFlat(int featureId);                // 0 = every folded panel
   QString nextName(const QString& base) const;

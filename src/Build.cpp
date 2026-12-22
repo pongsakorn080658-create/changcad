@@ -716,6 +716,56 @@ static QString transomText(const QVector<QVector<double>>& v) {
 
 // a corner post between side P (ending at the corner) and side S (starting there): on the bisector, its front corner on
 // the corner point; the transoms and glass of both sides end on it, the glass meets glass in front of it
+QVector<double> bayWidths(double Le, double sp, int want, int lay, double last) {
+  QVector<double> w;
+  sp = std::max(200.0, sp);
+  const double minW = 100;
+  auto equal = [&](int nb) {
+    nb = std::max(1, nb);
+    for (int k = 0; k < nb; ++k) w.push_back(Le / nb);
+    return w;
+  };
+  if (Le < 1) return equal(1);
+  if (lay == 0) {
+    // equal bays (the last may have its own width)
+    if (last > 1 && last < Le - 1 && want != 1) {
+      const int nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((Le - last) / sp - 1e-9)));
+      for (int k = 0; k + 1 < nb; ++k) w.push_back((Le - last) / (nb - 1));
+      w.push_back(last);
+      return w;
+    }
+    return equal(want >= 1 ? want : int(std::ceil(Le / sp - 1e-9)));
+  }
+  // full bays of the spacing, the rest in the bays that vary: both ends, the first or the last
+  int full = 0;
+  double rest = 0;
+  const int vary = lay == 1 ? 2 : 1;
+  if (want >= vary + 1) {
+    full = want - vary;
+    rest = Le - full * sp;
+    if (rest < vary * minW) return equal(want);
+  } else {
+    full = int(std::floor(Le / sp + 1e-9));
+    rest = Le - full * sp;
+    if (rest < 1) return equal(std::max(1, full));
+    if (full == 0) return equal(1);
+    // a sliver: one full bay goes with it (both ends: each end between half and one spacing)
+    if (lay == 1 || rest < 0.25 * sp) --full, rest += sp;
+  }
+  if (lay == 1) {
+    w.push_back(rest / 2);
+    for (int k = 0; k < full; ++k) w.push_back(sp);
+    w.push_back(rest / 2);
+  } else if (lay == 2) {
+    w.push_back(rest);
+    for (int k = 0; k < full; ++k) w.push_back(sp);
+  } else {
+    for (int k = 0; k < full; ++k) w.push_back(sp);
+    w.push_back(rest);
+  }
+  return w;
+}
+
 static void cornerPost(CwLayout& c, const Feature& f, const Model& m, CwSide& P, CwSide& S, double glassOut) {
   const gp_Dir Z = f.pl.n;
   gp_Vec bv = gp_Vec(S.n) + gp_Vec(P.n);
@@ -812,7 +862,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       QVector<SkShape> l;
       QRectF b;
       const bool qt = (int(std::lround(f.p("trot") / 90.0)) % 2) != 0;
-      c.profHalf[ch.prof] = section(ch.prof, m, &f, l, b) ? (qt ? b.height() : b.width()) / 2 : c.wT / 2;
+      c.profHalf[ch.prof] = ch.prof != "-" && section(ch.prof, m, &f, l, b) ? (qt ? b.height() : b.width()) / 2 : c.wT / 2;
     }
   }
   for (const QString& part : f.s("vent").split(';', Qt::SkipEmptyParts)) {
@@ -847,6 +897,14 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   c.gy = f.p("gy", 15);
   c.gc = std::max(0.0, f.p("gc", 6));
   c.gb = std::max(0.0, f.p("gb", 12));
+  c.sty = std::clamp(int(std::lround(f.p("sty", 0))), 0, 1);
+  c.notch = f.p("notch", c.sty == 0 ? 1 : 0) > 0.5;
+  c.ppW = std::max(c.gb + 10, f.p("ppw", 50));
+  c.ppT = std::clamp(f.p("ppt", 3), 1.0, 20.0);
+  c.capD = std::clamp(f.p("capd", 15), 3.0, 200.0);
+  c.gk = std::clamp(f.p("gk", 3), 0.0, 30.0);
+  // the nose: up to the glass's back (four-sided), through the joint to the pressure plate (cover)
+  c.nose = c.unit || c.gb < 1 ? 0 : c.sty == 1 ? c.gy + c.gt + c.gk : std::max(0.0, c.gy);
   c.gs = f.p("gs", c.unit ? 250 : 200);
   c.ba = std::max(30.0, f.p("ba", 100));
   c.bt = std::clamp(f.p("bt", 8), 2.0, 40.0);
@@ -923,18 +981,14 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     if (S.c0 && c.corner == 2 && !c.sides.isEmpty() && c.sides.back().L >= 1) cornerPost(c, f, m, c.sides.back(), S, glassOut);
     if (S.L - S0 - S1 < 100) S0 = S1 = 0;
     const double Le = S.L - S0 - S1;
-    // bays: a set number or as many as the spacing needs; the last bay may have its own width
-    const int want = std::max(0, int(std::lround(f.p("nb", 0))));
-    const double last = f.p("last", 0);
-    if (last > 1 && last < Le - 1 && want != 1) {
-      const int nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((Le - last) / sp - 1e-9)));
-      const double bay = (Le - last) / (nb - 1);
-      for (int k = 0; k < nb; ++k) S.pos.push_back(S0 + k * bay);
-      S.pos.push_back(S0 + Le);
-    } else {
-      const int nb = want >= 1 ? want : std::max(1, int(std::ceil(Le / sp - 1e-9)));
-      for (int k = 0; k <= nb; ++k) S.pos.push_back(S0 + k * Le / nb);
-    }
+    // bays: this side's own spacing / number / way of dividing, else the wall's
+    const QString si = QString::number(i);
+    const double spi = f.p("sp." + si, 0) >= 200 ? f.p("sp." + si) : sp;
+    const int want = std::max(0, int(std::lround(f.p("nb." + si, -1) >= 0 ? f.p("nb." + si) : f.p("nb", 0))));
+    const int lay = std::clamp(int(std::lround(f.p("lay." + si, -1) >= 0 ? f.p("lay." + si) : f.p("lay", 0))), 0, 3);
+    S.pos.push_back(S0);
+    for (double w : bayWidths(Le, spi, want, lay, f.p("last." + si, f.p("last", 0)))) S.pos.push_back(S.pos.last() + w);
+    S.pos.last() = S0 + Le;
     S.mull.fill(true, S.pos.size());
     if (S.c0 && c.corner != 1) S.mull[0] = false;                 // made by the side before, or a corner post
     if (S.c1 && c.corner == 2) S.mull[S.pos.size() - 1] = false;  // the corner post holds the glass
@@ -952,6 +1006,18 @@ double CwLayout::transomFrom(const CwSide& S, int k) const {
     return s0 + std::max(wM / 2, wM / 2 * std::abs(std::cos(th)) + dM * std::sin(th));
   }
   return s0 + wM / 2;
+}
+
+double CwLayout::noseFrom(const CwSide& S, int k) const {
+  const double m0 = transomFrom(S, k);
+  if (unit || !notch || (k == 0 && S.c0 && corner != 1)) return m0;
+  return std::min(m0, S.pos[k] + gb / 2);
+}
+
+double CwLayout::noseTo(const CwSide& S, int k) const {
+  const double m1 = transomTo(S, k);
+  if (unit || !notch || (k + 2 == S.pos.size() && S.c1 && corner != 1)) return m1;
+  return std::max(m1, S.pos[k + 1] - gb / 2);
 }
 
 double CwLayout::transomTo(const CwSide& S, int k) const {
@@ -1132,11 +1198,15 @@ QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
     const double dz = best->z1 - best->z0;
     c.zL += dz;
     c.zR += dz;
-    c.prof = best->prof;
+    c.prof = best->prof == "-" ? QString() : best->prof;
     if (!c.prof.isEmpty()) c.half = profHalf.value(c.prof, c.half);
     c.changed = true;
+    c.gone = best->prof == "-";
   }
   std::sort(out.begin(), out.end(), [](const CwCut& a, const CwCut& b) { return a.zL + a.zR < b.zL + b.zR; });
+  // taken out in this bay (or the whole level): never the sill or the head
+  for (int j = out.size() - 2; j >= 1; --j)
+    if (out[j].gone) out.remove(j);
   for (int j = 0; j + 1 < out.size(); ++j)
     if (const Vent* v = ventAt(side, bay, out[j].org); v && ventGeo(*v, out[j], out[j + 1]).why.isEmpty()) {
       if ((v->rep & 1) && out[j].kind < 2) out[j].byVent = true;
@@ -1430,6 +1500,9 @@ QVector<CwLayout::Pane> CwLayout::panes() const {
       double g0 = unit ? s0 + ug / 2 + gc : s0 + e, g1 = unit ? s1 - ug / 2 - gc : s1 - e;
       // at a corner: glass to glass (two mullions), up to the post, or as before (one mullion)
       if (k == 0 && S.c0 && corner == 1) g0 = S.convex0 ? -gOut * S.k0 : gy * S.k0;
+      // one mullion at an outside corner stands across this side's glass plane (it is wider than the glass is out):
+      // the glass starts behind it
+      if (k == 0 && S.c0 && corner == 0 && S.convex0 && gy < wM / 2) g0 = std::max(g0, transomFrom(S, 0));
       if (k == nb - 1 && S.c1 && corner == 1) g1 = S.convex1 ? S.L + gy * S.k1 - 2 : S.L - gOut * S.k1;
       if (k == 0 && S.c0 && corner == 2 && S.hasG0) g0 = S.g0c;
       if (k == nb - 1 && S.c1 && corner == 2 && S.hasG1) g1 = S.g1c;
@@ -1915,6 +1988,28 @@ static Parts curtain(const Feature& f, const Model& m) {
     const int nb = S.pos.size() - 1;
     const gp_Dir xM = side > 0 ? dd : gp_Dir(-gp_Vec(dd));
     const gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
+    // ---- the nose: a web gb wide standing out of the member's face (to the glass's back, or through the joint to the
+    // pressure plate), part of the member
+    auto rectPrism = [&](const Plane3& pl, const gp_Vec& run, double x0, double x1, double y0, double y1) {
+      TopoDS_Shape face = sectionFace({rectS(x0, y0, x1 - x0, y1 - y0, 0)}, pl);
+      return face.IsNull() ? TopoDS_Shape() : BRepPrimAPI_MakePrism(face, run).Shape();
+    };
+    auto withNose = [&](const TopoDS_Shape& bar, const Plane3& pl, const gp_Vec& run) {
+      if (c.nose < 0.5 || bar.IsNull()) return bar;
+      TopoDS_Shape n = rectPrism(pl, run, -c.gb / 2, c.gb / 2, -c.nose, 0);
+      if (n.IsNull()) return bar;
+      BRepAlgoAPI_Fuse op(bar, n);
+      return op.HasErrors() ? bar : op.Shape();
+    };
+    // stick cover: a pressure plate over the joint and a cap (a U open to the building) over the plate
+    auto coverOn = [&](const Plane3& pl, const gp_Vec& run) {
+      if (run.Magnitude() < 1) return;
+      const double yB = -(gOut + c.gk), yP = yB - c.ppT, yF = -c.capFront(), a = c.ppW / 2 + 2, ai = c.ppW / 2 + 0.5;
+      TopoDS_Shape plate = rectPrism(pl, run, -c.ppW / 2, c.ppW / 2, yP, yB);
+      if (!plate.IsNull()) frame.push_back(plate);
+      TopoDS_Shape face = sectionFace({polyS({{-a, yB}, {-a, yF}, {a, yF}, {a, yB}, {ai, yB}, {ai, yF + 2}, {-ai, yF + 2}, {-ai, yB}})}, pl);
+      if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, run).Shape());
+    };
     // ---- stick brackets: two steel angles on the slab / beam face either side of a mullion (or post), clamping it
     // with a through bolt (slotted for in / out), each angle fixed to the face with anchors
     auto bracketsAt = [&](int k, double sc, double w) {
@@ -1960,7 +2055,16 @@ static Parts curtain(const Feature& f, const Model& m) {
         pl.x = xM;
         pl.o = at.Translated(gp_Vec(Z) * zLo);
         TopoDS_Shape face = sectionFace(secM, pl);
-        if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape());
+        if (!face.IsNull()) {
+          TopoDS_Shape bar = BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape();
+          frame.push_back(withNose(bar, pl, gp_Vec(Z) * (zHi - zLo)));
+        }
+        // stick cover: the pressure plate and the cap over it, along the glass
+        if (c.sty == 1) {
+          Plane3 pc = pl;
+          pc.o = at;
+          coverOn(pc, gp_Vec(Z) * H);
+        }
       } else {
         // each unit has its own half mullion: the left unit's is male (a fin into the joint), the right unit's
         // female (two lips the fin slides between); the halves meet with a gap
@@ -2043,6 +2147,25 @@ static Parts curtain(const Feature& f, const Model& m) {
         TopoDS_Shape face = sectionFace(sec, pl);
         if (face.IsNull()) return;
         TopoDS_Shape bar = BRepPrimAPI_MakePrism(face, run).Shape();
+        // its nose: notched to the mullions' noses (four-sided) or between their sides
+        if (c.nose > 0.5) {
+          const double n0 = c.noseFrom(S, k), n1 = c.noseTo(S, k);
+          const gp_Pnt q0 = A.Translated(gp_Vec(dd) * n0 + gp_Vec(Z) * (cut.zL + slope * (n0 - s0)));
+          const gp_Pnt q1 = A.Translated(gp_Vec(dd) * n1 + gp_Vec(Z) * (cut.zL + slope * (n1 - s0)));
+          Plane3 pn = pl;
+          pn.o = q0;
+          bar = withNose(bar, pn, gp_Vec(q0, q1));
+        }
+        // stick cover: plate and cap between the mullions' caps
+        if (c.sty == 1) {
+          const double e = c.ppW / 2 + 2;
+          const double n0 = k == 0 && S.c0 && c.corner != 1 ? m0 : std::max(m0, s0 + e), n1 = k == nb - 1 && S.c1 && c.corner != 1 ? m1 : std::min(m1, s1 - e);
+          const gp_Pnt q0 = A.Translated(gp_Vec(dd) * n0 + gp_Vec(Z) * (cut.zL + slope * (n0 - s0)));
+          const gp_Pnt q1 = A.Translated(gp_Vec(dd) * n1 + gp_Vec(Z) * (cut.zL + slope * (n1 - s0)));
+          Plane3 pc = pl;
+          pc.o = q0;
+          coverOn(pc, gp_Vec(q0, q1));
+        }
         // ending on a corner post: cut along its side (a bevel for a square corner)
         if (c.corner == 2) {
           const int pi = k == 0 && S.c0 ? i : k == nb - 1 && S.c1 ? i + 1 : -1;

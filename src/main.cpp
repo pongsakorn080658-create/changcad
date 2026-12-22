@@ -661,6 +661,33 @@ static int selftest(const QString& outDir) {
                   .arg(at).arg(moved).arg(other).arg(heads).arg(special).arg(!back.S.contains("to")));
       }
       {
+        // a transom taken out of one bay only (glass joins into one pane there), then out of the whole row; sill and head stay
+        Model xm;
+        Feature f = cwF(xm, 0, 0);
+        Build::CwLayout L0 = Build::curtainLayout(f, xm);
+        const int panes0 = L0.panes().size(), cuts0 = L0.cuts(0, 1).size();
+        Build::curtainSetTransom(f, 0, 1, 1200, 1200, "-");
+        Build::CwLayout L1 = Build::curtainLayout(f, xm);
+        const int panes1 = L1.panes().size(), cuts1 = L1.cuts(0, 1).size(), cutsN = L1.cuts(0, 0).size();
+        const double head = L1.cuts(0, 1).last().org;
+        Build::curtainSetTransom(f, 0, 1, 0, 0, "-");      // the sill: never taken out
+        Build::curtainSetTransom(f, 0, 1, head, head, "-");  // the head: never taken out
+        const int cutsS = Build::curtainLayout(f, xm).cuts(0, 1).size();
+        Feature row = cwF(xm, 0, 0);
+        Build::curtainSetTransom(row, -1, -1, 1200, 1200, "-");
+        Build::CwLayout L2 = Build::curtainLayout(row, xm);
+        int left = 0, bays = 0;
+        for (int i = 0; i < L2.sides.size(); ++i)
+          for (int k = 0; k + 1 < L2.sides[i].pos.size(); ++k) left += L2.cuts(i, k).size(), ++bays;
+        row.id = xm.newId();
+        xm.feats.push_back(row);
+        xm.rebuild();
+        check(cuts1 == cuts0 - 1 && cutsN == cuts0 && panes1 == panes0 - 1 && cutsS == cuts1 && left == 2 * bays &&
+                  L2.panes().size() == bays && xm.feats[0].err.isEmpty(),
+              QString("transom deleted: bay %1→%2 transoms, others %3, panes %4→%5, sill/head kept %6 · whole row: %7 transoms, %8 panes")
+                  .arg(cuts0).arg(cuts1).arg(cutsN).arg(panes0).arg(panes1).arg(cutsS).arg(left).arg(L2.panes().size()));
+      }
+      {
         // an awning in the bottom cell of bay 1 (its outer frame replacing both transoms), a casement above it shown open
         Model vm;
         Feature f = cwF(vm, 0, 0);
@@ -869,6 +896,93 @@ static int selftest(const QString& outDir) {
         const bool fit = Build::panelInFrame(corners, gp_Dir(0, 1, 0), gp_Dir(0, 1, 0), 2, 0, pp, W, H);
         check(fit && std::abs(W - 1196) < 0.01 && std::abs(H - 1996) < 0.01 && pp.n.Y() < -0.99 && pp.o.Distance(gp_Pnt(1002, 0, 502)) < 0.01,
               QString("sheet in frame: %1 x %2 at %3,%4,%5 facing %6").arg(W).arg(H).arg(pp.o.X()).arg(pp.o.Y()).arg(pp.o.Z()).arg(pp.n.Y()));
+      }
+      {
+        // bays: equal, or full bays of the spacing with the rest at both ends / the first / the last; a side of its own
+        auto same = [](const QVector<double>& a, const QVector<double>& b) {
+          if (a.size() != b.size()) return false;
+          for (int i = 0; i < a.size(); ++i)
+            if (std::abs(a[i] - b[i]) > 0.01) return false;
+          return true;
+        };
+        const bool both = same(Build::bayWidths(7400, 1500, 0, 1), {1450, 1500, 1500, 1500, 1450});
+        const bool left = same(Build::bayWidths(7400, 1500, 0, 2), {1400, 1500, 1500, 1500, 1500});
+        const bool right = same(Build::bayWidths(6100, 1500, 0, 3), {1500, 1500, 1500, 1600});  // a sliver goes with a full bay
+        const bool eq = same(Build::bayWidths(6000, 1400, 0, 0), {1200, 1200, 1200, 1200, 1200});
+        const bool set = same(Build::bayWidths(7400, 1500, 4, 2), {2900, 1500, 1500, 1500});
+        Model bm;
+        Feature f = cwF(bm, 2, 0);
+        f.P["lay"] = 3;
+        f.P["sp.1"] = 1100;
+        f.P["lay.1"] = 1;
+        const Build::CwLayout L = Build::curtainLayout(f, bm);
+        const bool sides = L.sides.size() == 2 && L.sides[0].pos.size() == 3 && L.sides[1].pos.size() == 4 &&
+                           std::abs(L.sides[1].pos[1] - 950) < 0.01 && std::abs(L.sides[1].pos[2] - 2050) < 0.01;
+        check(both && left && right && eq && set && sides,
+              QString("bays: both ends %1, first %2, last %3, equal %4, set number %5, a side of its own %6 (%7 bays)")
+                  .arg(both).arg(left).arg(right).arg(eq).arg(set).arg(sides).arg(L.sides.value(1).pos.size() - 1));
+      }
+      {
+        // four-sided: transoms cut to the nose and notched to meet the mullion's nose, bonded glass; stick cover: transoms
+        // between the mullion sides, pressure plates and caps in the cut list and in the model, clear of the glass
+        auto run = [&](int sty, double& notched, double& plain, int& plates, int& silicone, double& clash, int& solidsN) {
+          Model sm;
+          Feature f = cwF(sm, 0, 0);
+          f.pts = {{0, 0}, {6000, 0}};
+          f.P["sty"] = sty;
+          f.id = sm.newId();
+          sm.feats.push_back(f);
+          sm.rebuild();
+          notched = plain = 0, plates = silicone = 0;
+          for (const Alu::Piece& p : Alu::pieces(sm)) {
+            if (p.spec == "TR 65x100x2.2" && p.sec.contains("บากจมูก")) notched = std::max(notched, p.len);
+            if (p.spec == "TR 65x100x2.2" && !p.sec.contains("บากจมูก")) plain = std::max(plain, p.len);
+            if (p.sec.startsWith("เพรสเชอร์เพลท")) plates += p.qty;
+          }
+          for (const Alu::HwRow& r : Alu::hardware(sm))
+            if (r.item.startsWith("ซิลิโคนโครงสร้าง")) ++silicone;
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(BRepAlgoAPI_Common(sm.shape[f.body], sm.shape[f.body2]).Shape(), g);
+          clash = g.Mass();
+          if (qEnvironmentVariableIsSet("CW_DEBUG")) {
+            TopTools_IndexedMapOfShape fs, gs;
+            TopExp::MapShapes(sm.shape[f.body], TopAbs_SOLID, fs);
+            TopExp::MapShapes(sm.shape[f.body2], TopAbs_SOLID, gs);
+            for (int a = 1; a <= fs.Extent(); ++a)
+              for (int b = 1; b <= gs.Extent(); ++b) {
+                GProp_GProps q;
+                BRepGProp::VolumeProperties(BRepAlgoAPI_Common(fs(a), gs(b)).Shape(), q);
+                if (q.Mass() < 1) continue;
+                Bnd_Box bx, by;
+                BRepBndLib::Add(fs(a), bx);
+                BRepBndLib::Add(gs(b), by);
+                double x0, y0, z0, x1, y1, z1, u0, v0, w0, u1, v1, w1;
+                bx.Get(x0, y0, z0, x1, y1, z1);
+                by.Get(u0, v0, w0, u1, v1, w1);
+                qDebug() << "clash" << sty << a << b << q.Mass() << "frame" << x0 << y0 << z0 << x1 << y1 << z1 << "glass" << u0 << v0 << w0 << u1 << v1 << w1;
+              }
+          }
+          TopTools_IndexedMapOfShape so;
+          TopExp::MapShapes(sm.shape[f.body], TopAbs_SOLID, so);
+          solidsN = so.Extent();
+          return sm.feats[0].err.isEmpty();
+        };
+        double n4 = 0, p4 = 0, nc = 0, pc = 0, c4 = 0, cc = 0;
+        int pl4 = 0, plc = 0, si4 = 0, sic = 0, so4 = 0, soc = 0;
+        const bool ok4 = run(0, n4, p4, pl4, si4, c4, so4), okc = run(1, nc, pc, plc, sic, cc, soc);
+        check(ok4 && okc && std::abs(n4 - 1488) < 0.5 && si4 > 0 && pl4 == 0 && std::abs(pc - 1435) < 0.5 && nc == 0 && plc > 0 && sic == 0 &&
+                  c4 < 1 && cc < 1 && soc > so4,
+              QString("stick systems: four-sided transom %1 notched, silicone %2 · cover transom %3, plates %4, solids %5→%6, glass clash %7 / %8")
+                  .arg(n4).arg(si4).arg(pc).arg(plc).arg(so4).arg(soc).arg(c4, 0, 'f', 1).arg(cc, 0, 'f', 1));
+        // one mullion at an outside corner: the other side's glass starts behind it, not through it
+        Model om;
+        Feature o = cwF(om, 0, 0);
+        o.id = om.newId();
+        om.feats.push_back(o);
+        om.rebuild();
+        GProp_GProps og;
+        BRepGProp::VolumeProperties(BRepAlgoAPI_Common(om.shape[o.body], om.shape[o.body2]).Shape(), og);
+        check(og.Mass() < 1 && om.feats[0].err.isEmpty(), QString("one corner mullion: glass clear of it (%1)").arg(og.Mass(), 0, 'f', 1));
       }
       {
         // brackets at both ends of every mullion; not through the end transoms when the mullion stops there; the end

@@ -1605,7 +1605,7 @@ void Viewer::finishBuild(bool closed) {
         f.S["tr"] = ts.value("cw.tr", "1200");
         if (ts.contains(unit ? "cw.mu" : "cw.ms")) f.S["m"] = ts.value(unit ? "cw.mu" : "cw.ms");
         if (ts.contains("cw.t")) f.S["t"] = ts.value("cw.t");
-        for (const char* k : {"mrot", "mflip", "trot", "tflip", "nb", "last", "corner"})
+        for (const char* k : {"mrot", "mflip", "trot", "tflip", "nb", "last", "corner", "sty", "lay"})
           if (tp.value(QString("cw.") + k) != 0) f.P[k] = tp.value(QString("cw.") + k);
         ok = true;
       }

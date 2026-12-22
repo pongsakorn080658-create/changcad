@@ -552,7 +552,7 @@ void Viewer::showCwSel() {
     else clearPreview();
     return;
   }
-  if (!f || std::lround(tp.value("div.mode")) != 5) {
+  if (!f || (cur != Tool::Select && std::lround(tp.value("div.mode")) != 5)) {
     clearPreview();
     return;
   }

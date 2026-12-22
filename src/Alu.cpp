@@ -1184,6 +1184,22 @@ QVector<HwRow> hardware(const Model& m) {
         const bool sloped = std::abs(p.sz[0].y() - p.sz[1].y()) > 1 || std::abs(p.sz[2].y() - p.sz[3].y()) > 1;
         pane(s1 - s0, z1 - z0, gt, who, sloped ? " (ตัดเอียง)" : QString(), area, perim);
         add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", perim / 1000, who);
+        if (!unit && c.sty == 0) {
+          add(G4, "ซิลิโคนโครงสร้าง (structural silicone) ยึดกระจกกับจมูกกรอบ", "", "ม.", perim / 1000, who);
+          add(G4, "เทปรองกระจก (spacer tape)", "10×6", "ม.", perim / 1000, who);
+        } else if (!unit) {
+          add(G4, "ยางอัดกระจกด้านนอก (ใต้เพรสเชอร์เพลท)", "", "ม.", perim / 1000, who);
+          add(G4, "ยางรองกระจกด้านใน", "", "ม.", perim / 1000, who);
+        }
+      }
+      if (!unit && c.sty == 1) {
+        // the plate screwed into the nose every 250
+        double run = 0;
+        for (const Build::CwSide& S : c.sides)
+          for (int k = 0; k < S.pos.size(); ++k) run += S.mull[k] ? c.H : 0;
+        for (int i = 0; i < c.sides.size(); ++i)
+          for (int k = 0; k + 1 < c.sides[i].pos.size(); ++k) run += c.cuts(i, k, -1).size() * (c.sides[i].pos[k + 1] - c.sides[i].pos[k] - c.ppW);
+        add(G3, "สกรูยึดเพรสเชอร์เพลท (สแตนเลส) ทุก 250", "M6", "ตัว", int(std::ceil(run / 250)), who);
       }
       // windows in cells: their glass, stays or hinges, handles, the gasket round the sash
       if (!unit)
@@ -1448,6 +1464,10 @@ QVector<Piece> pieces(const Model& m) {
       const bool unit = f.p("sys") > 0.5, mf = f.p("mf", 1) > 0.5;
       const QString ms = f.s("m", unit ? "MUL 75x200x3" : "MUL 65x150x2.5"), ts = f.s("t", "TR 65x100x2.2");
       SecProps pm = secProps(ms, m), pt = secProps(ts, m);
+      const Build::CwLayout cl0 = Build::curtainLayout(f, m);
+      // stick cover: a flat pressure plate and a U cap over it on every mullion and transom
+      const QString ppSpec = QString("FLAT %1x%2").arg(n0(cl0.ppW), QString::number(cl0.ppT));
+      const QString capSpec = QString("U %1x%2x2x2").arg(n0(cl0.capD), n0(cl0.ppW + 4));
       const Build::CwLayout c = Build::curtainLayout(f, m);
       auto piece = [&](const QString& name, const QString& spec, double kgm, double len, int qty, double ang = 90) {
         if (len < 1 || qty <= 0) return;
@@ -1495,6 +1515,11 @@ QVector<Piece> pieces(const Model& m) {
               if (!c.sides[i].mull[q]) continue;
               piece("", ms, pm.kgm, z1 - z0, 1);
               raw.last().holes = boltHoles(i, q, z0, z1, 0, c.dM);
+              if (c.sty == 1) {
+                const double g0 = c.levels[k], g1 = k + 1 < nl ? c.levels[k + 1] : c.H;
+                piece("เพรสเชอร์เพลท (มัลเลียน)", ppSpec, secProps(ppSpec, m).kgm, g1 - g0, 1);
+                piece("ฝาครอบ cover cap (มัลเลียน)", capSpec, secProps(capSpec, m).kgm, g1 - g0, 1);
+              }
             }
         } else if (mf) {
           piece("มัลเลียนยูนิต ตัวผู้ · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male);
@@ -1546,8 +1571,22 @@ QVector<Piece> pieces(const Model& m) {
                 const double slope = (cut.zR - cut.zL) / run;
                 const double ang = 90 - std::atan(std::abs(slope)) * 180 / M_PI;
                 const QString spec = cut.prof.isEmpty() ? ts : cut.prof;
-                piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, span * std::sqrt(1 + slope * slope), 1,
+                // notched: cut to the nose's length, the body cut back at each end to the mullion's side
+                const double e0 = c.nose > 0.5 ? c.noseFrom(S, k) : c.transomFrom(S, k), e1 = c.nose > 0.5 ? c.noseTo(S, k) : c.transomTo(S, k);
+                const double nA = c.transomFrom(S, k) - e0, nB = e1 - c.transomTo(S, k);
+                piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (e1 - e0) * std::sqrt(1 + slope * slope), 1,
                       std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
+                if (nA > 0.5 || nB > 0.5)
+                  raw.last().sec = libLabel(spec) + QString(" (บากจมูกชนจมูกเสา: ตัดตัวทรานซัมออกปลายละ %1 เหลือจมูก)").arg(n0(std::max(nA, nB)));
+                if (c.sty == 1) {
+                  // its pressure plate and cap, between the mullions' caps
+                  const double e = c.ppW / 2 + 2;
+                  const double a0 = k == 0 && S.c0 && c.corner != 1 ? c.transomFrom(S, k) : std::max(c.transomFrom(S, k), S.pos[k] + e);
+                  const double a1 = k + 2 == S.pos.size() && S.c1 && c.corner != 1 ? c.transomTo(S, k) : std::min(c.transomTo(S, k), S.pos[k + 1] - e);
+                  const double cl = (a1 - a0) * std::sqrt(1 + slope * slope);
+                  piece("เพรสเชอร์เพลท (ทรานซัม)", ppSpec, secProps(ppSpec, m).kgm, cl, 1);
+                  piece("ฝาครอบ cover cap (ทรานซัม)", capSpec, secProps(capSpec, m).kgm, cl, 1);
+                }
                 // ending on a corner post: that end is cut along the post's side (in plan)
                 if (c.corner == 2) {
                   const double sl = k == 0 && S.c0 ? S.cpSlope0 : k + 2 == S.pos.size() && S.c1 ? -S.cpSlope1 : 0;

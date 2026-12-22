@@ -4,6 +4,7 @@
 #include "Materials.h"
 #include "ViewerPrs.h"
 #include "Plan.h"
+#include "Build.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -1147,6 +1148,19 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
           pendingPick = b;
           pendingMods = Qt::NoModifier;
         } else {
+          // a stick wall: the transom (or a window in a cell) under the click is picked too, for its own panel section
+          cwSelF = 0, cwBrkK = -1;
+          if (hasP)
+            for (const Feature& cf : model->feats)
+              if (cf.type == FT::Curtain && !cf.off && (cf.body == b || cf.body2 == b || cf.body3 == b)) {
+                double cs = 0, cz = 0;
+                int sd = -1, bay = -1;
+                Build::CwCut cut;
+                if (Build::curtainPoint(cf, hp, cs, cz) && Build::curtainTransomAt(cf, *model, cs, cz, sd, bay, cut))
+                  cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org;
+                break;
+              }
+          showCwSel();
           emit bodyPicked(b);
         }
         // ready to drag the part: grab it by the nearest corner / middle / centre, else where it was clicked
@@ -1585,7 +1599,13 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
   Aspect_VKeyFlags fl = qtMods(e->modifiers());
   if (leftOrbit && e->button() == Qt::LeftButton) {
     leftOrbit = false;
-    if ((pos - pressPos).manhattanLength() < 4) emit bodyPicked(0);
+    if ((pos - pressPos).manhattanLength() < 4) {
+      if (cur == Tool::Select && cwSelF) {
+        cwSelF = 0;
+        clearPreview();
+      }
+      emit bodyPicked(0);
+    }
     update();
     return;
   }

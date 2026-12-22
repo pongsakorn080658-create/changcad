@@ -73,6 +73,7 @@ struct CwCut {
   QString prof;           // its own profile (empty: the wall's transom)
   bool changed = false;
   bool byVent = false;    // a window's outer frame top / bottom stands in for it (not made, not listed)
+  bool gone = false;      // taken out of this bay by hand
 };
 struct CwSide {
   gp_Pnt A;
@@ -135,6 +136,16 @@ struct CwLayout {
   double cpw = 65, cpd = 150, cpt = 3;  // the corner mullion's width across, depth along the bisector, wall
   double me0 = 0, me1 = 0;         // the mullions run on past the bottom / top transom
   double gy = 15, gc = 6, gb = 12; // glass: back face in front of the mullion face; gap to the frame; the frame's middle web
+  // stick system: 0 four-sided (glass bonded on the frame's nose, transoms notched so their nose meets the mullion's),
+  // 1 stick cover (pressure plate + cover cap outside, gaskets; transoms butt the mullion sides unless notched)
+  int sty = 0;
+  bool notch = true;
+  double nose = 0;                 // how far the nose (gb wide) stands in front of the members' face
+  double ppW = 50, ppT = 3, capD = 15, gk = 3;  // stick cover: pressure plate width / thickness, cap depth, gasket
+  double capFront() const { return gy + gt + gk + ppT + capD; }  // the cap's face in front of the mullion line
+  // a transom's nose ends: notched to the mullion nose (four-sided) or at the mullion sides
+  double noseFrom(const CwSide& S, int k) const;
+  double noseTo(const CwSide& S, int k) const;
   double edge() const { return gb / 2 + gc; }  // the glass edge from a member's centre line
   // stick brackets (two steel angles on the slab / beam face clamping the mullion with a through bolt)
   double gs = 200;                 // the slab / beam face from the wall line
@@ -186,6 +197,9 @@ bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, doubl
 bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& bottom, CwCut& top);
 // put, change or take out (kind 0) the window of a cell
 void curtainSetVent(Feature& f, const CwLayout::Vent& v);
+// the widths of the bays along a run of length Le: lay 0 equal (want bays, or by the spacing; the last one `last` wide
+// when given), 1 full bays of the spacing with the rest shared by both ends, 2 the rest in the first bay, 3 in the last
+QVector<double> bayWidths(double Le, double sp, int want, int lay, double last = 0);
 // a bracket changed by hand (lv -1: every level of that mullion); all -1 / 0 takes the change away
 void curtainSetBracket(Feature& f, const CwLayout::BrkSet& b);
 // a box round one bracket's angle (sd -1 / 1: before / after the line), to show it picked
