@@ -398,6 +398,40 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       double cs = 0, cz = 0;
       if (const int cf = curtainHit(pos, cs, cz)) {
         const Feature* f = model->feat(cf);
+        if (std::lround(tp.value("div.mode")) == 2) {
+          // a cell of a stick wall becomes an awning or casement window (or fixed glass again)
+          int sd = -1, bay = -1;
+          Build::CwCut bot, top;
+          if (Build::curtainLayout(*f, *model).unit) {
+            setStatus("ใส่บานในช่องได้กับผนังกระจกแบบสติก");
+            return true;
+          }
+          if (!Build::curtainCellAt(*f, *model, cs, cz, sd, bay, bot, top)) {
+            setStatus("คลิกกลางช่องกระจกที่จะใส่บาน");
+            return true;
+          }
+          const int cell = int(std::lround(tp.value("div.cell")));
+          if (cell == 1 || cell == 4) {
+            setStatus("ผนังกระจกใส่ได้ บานกระทุ้ง บานเปิด หรือช่องแสงติดตาย");
+            return true;
+          }
+          const Build::CwLayout L = Build::curtainLayout(*f, *model);
+          Build::CwLayout::Vent v;
+          if (const Build::CwLayout::Vent* old = L.ventAt(sd, bay, bot.org)) v = *old;
+          else {
+            v.fs = v.ft = v.fb = ts.value("vent.f", "ALU 44.5x101.6x1.6");
+            v.ss = v.st = v.sb = ts.value("vent.s", "ALU 38.1x76.2x1.5");
+            v.rep = int(std::lround(tp.value("div.rep"))) ? 3 : 0;
+          }
+          v.side = sd, v.bay = bay, v.z = bot.org;
+          v.kind = cell == 3 ? 1 : cell == 2 ? (v.kind >= 2 ? v.kind : 2) : 0;
+          Feature g = *f;
+          Build::curtainSetVent(g, v);
+          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = bot.org;
+          emit editFeature(g, v.kind ? QString("ใส่%1ในช่องแล้ว · แก้โปรไฟล์ 6 ตัว ความสูง ระดับ ได้ที่แผงค่า").arg(v.kind == 1 ? "บานกระทุ้ง" : "บานเปิด")
+                                     : QString("ช่องนี้เป็นกระจกติดตายแล้ว"));
+          return true;
+        }
         if (std::lround(tp.value("div.mode")) == 5) {
           // pick a transom to change: its profile and its level show in the panel
           int sd = -1, bay = -1;
@@ -488,7 +522,7 @@ bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, dou
 // the picked transom shown on its wall
 void Viewer::showCwSel() {
   const Feature* f = cwSelF ? model->feat(cwSelF) : nullptr;
-  if (!f) {
+  if (!f || std::lround(tp.value("div.mode")) != 5) {
     clearPreview();
     return;
   }
@@ -511,6 +545,16 @@ void Viewer::showCwSel() {
 // the divide tool: what a click here would do, shown on the frame
 void Viewer::divideHover(const QPoint& pos) {
   double cs = 0, cz = 0;
+  if (std::lround(tp.value("div.mode")) == 2) {
+    if (const int cf = curtainHit(pos, cs, cz)) {
+      int sd = -1, bay = -1;
+      Build::CwCut bot, top;
+      if (Build::curtainCellAt(*model->feat(cf), *model, cs, cz, sd, bay, bot, top))
+        setStatus(QString("ช่อง %1 ด้าน %2 · +%3 ถึง +%4 · คลิกเพื่อใส่ %5").arg(bay + 1).arg(sd + 1)
+                      .arg(n0(std::round((bot.zL + bot.zR) / 2)), n0(std::round((top.zL + top.zR) / 2)), Alu::cellNames().value(int(tp.value("div.cell")))));
+      return;
+    }
+  }
   if (std::lround(tp.value("div.mode")) == 5) {
     const int cf = curtainHit(pos, cs, cz);
     int sd = -1, bay = -1;

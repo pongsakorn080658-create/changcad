@@ -658,6 +658,58 @@ static int selftest(const QString& outDir) {
                   .arg(at).arg(moved).arg(other).arg(heads).arg(special).arg(!back.S.contains("to")));
       }
       {
+        // an awning in the bottom cell of bay 1 (its outer frame replacing both transoms), a casement above it shown open
+        Model vm;
+        Feature f = cwF(vm, 0, 0);
+        int sd = -1, bay = -1;
+        Build::CwCut bot, top;
+        const bool cell = Build::curtainCellAt(f, vm, 700, 600, sd, bay, bot, top) && sd == 0 && bay == 0;
+        const int panes0 = Build::curtainLayout(f, vm).panes().size();
+        Build::CwLayout::Vent v;
+        v.side = sd, v.bay = bay, v.z = bot.org, v.kind = 1, v.rep = 3;
+        v.fs = v.ft = v.fb = "ALU 44.5x101.6x1.6";
+        v.ss = v.st = v.sb = "ALU 38.1x76.2x1.5";
+        Build::curtainSetVent(f, v);
+        Build::CwCut b2, t2;
+        Build::curtainCellAt(f, vm, 700, 2000, sd, bay, b2, t2);
+        Build::CwLayout::Vent w = v;
+        w.z = b2.org, w.kind = 2, w.rep = 0, w.open = 30;
+        Build::curtainSetVent(f, w);
+        const Build::CwLayout L = Build::curtainLayout(f, vm);
+        const QVector<Build::CwLayout::VentGeo> vg = L.ventGeos();
+        int byVent = 0;
+        for (const Build::CwCut& q : L.cuts(0, 0)) byVent += q.byVent;
+        const bool sizes = vg.size() == 2 && vg[0].why.isEmpty() && std::abs((vg[0].zt - vg[0].zb) - (top.zL - bot.zL + 44.5)) < 0.01 &&
+                           std::abs(vg[0].m1 - vg[0].m0 - (1500 - 65)) < 0.01;
+        f.id = vm.newId();
+        vm.feats.push_back(f);
+        vm.rebuild();
+        int vp = 0, sideLen = 0;
+        for (const Alu::Piece& p : Alu::pieces(vm))
+          if (p.sec.contains("บานกระทุ้ง") || p.sec.contains("บานเปิด")) {
+            vp += p.qty;
+            if (p.sec.contains("บานกระทุ้ง กรอบนอกข้าง") && std::abs(p.len - (vg.isEmpty() ? 0 : vg[0].zt - vg[0].zb)) < 0.6) sideLen = p.qty;
+          }
+        int stays = 0;
+        for (const Alu::HwRow& r : Alu::hardware(vm))
+          if (r.item.contains("แขนค้ำบานกระทุ้ง") || r.item.contains("บานพับบานเปิด")) stays += r.qty;
+        check(cell && sizes && L.panes().size() == panes0 - 2 && byVent == 2 && vp == 16 && sideLen == 2 && stays == 2 && vm.feats[0].err.isEmpty() &&
+                  count(vm, f.body2) == panes0,
+              QString("windows in cells: cell %1, sizes %2, panes %3→%4, transoms replaced %5, pieces %6, stays/hinges %7, glass solids %8")
+                  .arg(cell).arg(sizes).arg(panes0).arg(L.panes().size()).arg(byVent).arg(vp).arg(stays).arg(count(vm, f.body2)));
+        // the casement up to the head made 1000 high: a transom of its own above it in this bay, fixed glass over it
+        Feature h = f;
+        double line[4];
+        QString what;
+        const bool added = Build::curtainEdit(h, vm, 1, 750, 1200 + 32.5 + 1000 + 32.5, 0, true, 0, line, &what);
+        const Build::CwLayout L2 = Build::curtainLayout(h, vm);
+        double hgt = 0;
+        for (const Build::CwLayout::VentGeo& g : L2.ventGeos())
+          if (g.v->kind == 2) hgt = g.zt - g.zb;
+        check(added && std::abs(hgt - 1000) < 0.01 && L2.panes().size() == L.panes().size() + 1,
+              QString("window made lower under the head: added %1, height %2, panes %3").arg(added).arg(hgt).arg(L2.panes().size()));
+      }
+      {
         // reinforcement steel: in a curtain wall mullion, in a transom, in an aluminium profile; all inside the chamber
         Model rm;
         Feature cw = cwF(rm, 0, 0);

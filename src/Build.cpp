@@ -723,6 +723,26 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       c.profHalf[ch.prof] = section(ch.prof, m, &f, l, b) ? (qt ? b.height() : b.width()) / 2 : c.wT / 2;
     }
   }
+  for (const QString& part : f.s("vent").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() < 12) continue;
+    CwLayout::Vent v;
+    v.side = q[0].trimmed().toInt();
+    v.bay = q[1].trimmed().toInt();
+    v.z = q[2].trimmed().toDouble();
+    v.kind = std::clamp(q[3].trimmed().toInt(), 1, 3);
+    v.rep = std::clamp(q[4].trimmed().toInt(), 0, 3);
+    v.open = std::clamp(q[5].trimmed().toDouble(), 0.0, 80.0);
+    v.fs = q[6].trimmed(), v.ft = q[7].trimmed(), v.fb = q[8].trimmed();
+    v.ss = q[9].trimmed(), v.st = q[10].trimmed(), v.sb = q[11].trimmed();
+    c.vents.push_back(v);
+    for (const QString& sp : {v.fs, v.ft, v.fb, v.ss, v.st, v.sb}) {
+      if (c.secSize.contains(sp)) continue;
+      QVector<SkShape> l;
+      QRectF b;
+      c.secSize[sp] = section(sp, m, &f, l, b) ? b.size() : QSizeF(45, 100);
+    }
+  }
   c.corner = std::clamp(int(std::lround(f.p("corner", 0))), 0, 2);
   c.cs = std::max(40.0, f.p("cs", 100));
   c.post = f.s("cp", QString("ALU %1x%1x3").arg(QString::number(std::round(c.cs))));
@@ -916,7 +936,94 @@ QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
     c.changed = true;
   }
   std::sort(out.begin(), out.end(), [](const CwCut& a, const CwCut& b) { return a.zL + a.zR < b.zL + b.zR; });
+  for (int j = 0; j + 1 < out.size(); ++j)
+    if (const Vent* v = ventAt(side, bay, out[j].org); v && ventGeo(*v, out[j], out[j + 1]).why.isEmpty()) {
+      if ((v->rep & 1) && out[j].kind < 2) out[j].byVent = true;
+      if ((v->rep & 2) && out[j + 1].kind < 2) out[j + 1].byVent = true;
+    }
   return out;
+}
+
+const CwLayout::Vent* CwLayout::ventAt(int side, int bay, double z) const {
+  for (const Vent& v : vents)
+    if (v.side == side && v.bay == bay && std::abs(v.z - z) < 1) return &v;
+  return nullptr;
+}
+
+QVector<CwLayout::VentGeo> CwLayout::ventGeos() const {
+  QVector<VentGeo> out;
+  for (const Vent& v : vents) {
+    if (v.side < 0 || v.side >= sides.size()) continue;
+    const CwSide& S = sides[v.side];
+    if (v.bay < 0 || v.bay + 1 >= S.pos.size()) continue;
+    const QVector<CwCut> cc = cuts(v.side, v.bay, -1);
+    int j = -1;
+    for (int q = 0; q + 1 < cc.size(); ++q)
+      if (std::abs(cc[q].org - v.z) < 1) j = q;
+    if (j < 0) continue;
+    out.push_back(ventGeo(v, cc[j], cc[j + 1]));
+  }
+  return out;
+}
+
+CwLayout::VentGeo CwLayout::ventGeo(const Vent& v, const CwCut& B, const CwCut& T) const {
+  const CwSide& S = sides[v.side];
+  {
+    VentGeo g;
+    g.v = &v;
+    const double zB = (B.zL + B.zR) / 2, zT = (T.zL + T.zR) / 2;
+    g.fsw = secSize.value(v.fs).width(), g.ftw = secSize.value(v.ft).width(), g.fbw = secSize.value(v.fb).width();
+    g.ssw = secSize.value(v.ss).width(), g.stw = secSize.value(v.st).width(), g.sbw = secSize.value(v.sb).width();
+    g.m0 = transomFrom(S, v.bay), g.m1 = transomTo(S, v.bay);
+    g.zb = (v.rep & 1) ? zB - g.fbw / 2 : zB + B.half;
+    g.zt = (v.rep & 2) ? zT + g.ftw / 2 : zT - T.half;
+    const double gap = 3;  // between the frame and the sash
+    g.a0 = g.m0 + g.fsw + gap, g.a1 = g.m1 - g.fsw - gap;
+    g.c0 = g.zb + g.fbw + gap, g.c1 = g.zt - g.ftw - gap;
+    // the glass lines up with the fixed glass around it, in front of the sash (held on it, outside)
+    const double e = edge();
+    g.glass = QRectF(QPointF(S.pos[v.bay] + e, zB + e), QPointF(S.pos[v.bay + 1] - e, zT - e));
+    if (std::abs(B.zL - B.zR) > 1 || std::abs(T.zL - T.zR) > 1) g.why = "ช่องที่มีทรานซัมเอียงใส่บานไม่ได้";
+    else if (g.a1 - g.a0 < 2 * g.ssw + 60 || g.c1 - g.c0 < g.stw + g.sbw + 60) g.why = "ช่องเล็กเกินไปสำหรับกรอบบานนี้";
+    return g;
+  }
+}
+
+QStringList ventKinds() { return {"บานกระทุ้ง (แขวนบน เปิดออก)", "บานเปิด บานพับซ้าย", "บานเปิด บานพับขวา"}; }
+
+bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& bottom, CwCut& top) {
+  const CwLayout c = curtainLayout(f, m);
+  for (int i = 0; i < c.sides.size(); ++i) {
+    const CwSide& S = c.sides[i];
+    for (int k = 0; k + 1 < S.pos.size(); ++k) {
+      const double b0 = S.s + S.pos[k], b1 = S.s + S.pos[k + 1];
+      if (s < b0 || s > b1) continue;
+      const QVector<CwCut> cc = c.cuts(i, k, -1);
+      for (int j = 0; j + 1 < cc.size(); ++j) {
+        const double t = (s - b0) / (b1 - b0);
+        const double lo = cc[j].zL + (cc[j].zR - cc[j].zL) * t, hi = cc[j + 1].zL + (cc[j + 1].zR - cc[j + 1].zL) * t;
+        if (z >= lo && z <= hi) {
+          side = i, bay = k, bottom = cc[j], top = cc[j + 1];
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+void curtainSetVent(Feature& f, const CwLayout::Vent& v) {
+  QStringList keep;
+  for (const QString& part : f.s("vent").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() >= 3 && q[0].trimmed().toInt() == v.side && q[1].trimmed().toInt() == v.bay && std::abs(q[2].trimmed().toDouble() - v.z) < 1) continue;
+    keep << part.trimmed();
+  }
+  if (v.kind >= 1 && v.kind <= 3)
+    keep << QStringList{QString::number(v.side), QString::number(v.bay), QString::number(v.z, 'f', 1), QString::number(v.kind), QString::number(v.rep),
+                        QString::number(v.open), v.fs, v.ft, v.fb, v.ss, v.st, v.sb}.join('|');
+  if (keep.isEmpty()) f.S.remove("vent");
+  else f.S["vent"] = keep.join("; ");
 }
 
 bool curtainTransomAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& cut) {
@@ -1083,6 +1190,7 @@ QVector<CwLayout::Pane> CwLayout::panes() const {
       for (int bnd = 0; bnd < bands(); ++bnd) {
         const QVector<CwCut> cc = cuts(i, k, unit ? bnd : -1);
         for (int j = 0; j + 1 < cc.size(); ++j) {
+          if (const Vent* v = unit ? nullptr : ventAt(i, k, cc[j].org); v && ventGeo(*v, cc[j], cc[j + 1]).why.isEmpty()) continue;  // a window's own glass
           // the glass stops the set gap short of the members' middle web (held at the front)
           const double ee = unit ? 10 : e;
           const double bl = zAt(cc[j], g0) + ee, br = zAt(cc[j], g1) + ee;
@@ -1601,6 +1709,7 @@ static Parts curtain(const Feature& f, const Model& m) {
       if (m1 - m0 < 1) continue;
       // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
       auto member = [&](const CwCut& cut) {
+        if (cut.byVent) return;  // the window's outer frame is there
         const QVector<SkShape>& sec = cut.prof.isEmpty() ? secT : secOf(cut.prof);
         const double slope = (cut.zR - cut.zL) / (s1 - s0);
         const double za = cut.zL + slope * (m0 - s0), zb = cut.zL + slope * (m1 - s0);
@@ -1636,6 +1745,86 @@ static Parts curtain(const Feature& f, const Model& m) {
       const CwSide& S = c.sides[p.side];
       panes.push_back(quad(S.A, S.d, S.n, p.sz, -gOut, -c.gy));
     }
+  // windows in cells: outer frame and sash (butt jointed, front face on the line), glass in front held on the sash;
+  // shown open about the hinge line at the glass's outer face
+  if (!unit) {
+    QMap<QString, QVector<SkShape>> plain;
+    auto secPlain = [&](const QString& name) -> const QVector<SkShape>& {
+      auto it = plain.find(name);
+      if (it != plain.end()) return it.value();
+      QVector<SkShape> l, o;
+      QRectF b;
+      if (section(name, m, &f, l, b))
+        for (const SkShape& sh : l) o.push_back(moved(sh, -b.center().x(), -b.top()));
+      return plain.insert(name, o).value();
+    };
+    QStringList bad;
+    for (const CwLayout::VentGeo& g : c.ventGeos()) {
+      if (!g.why.isEmpty()) {
+        bad << g.why;
+        continue;
+      }
+      const CwSide& S = c.sides[g.v->side];
+      const gp_Pnt A = S.A;
+      const gp_Dir dd = S.d, nn = S.n;
+      const gp_Dir xM = side > 0 ? dd : gp_Dir(-gp_Vec(dd));
+      const gp_Dir xT = side > 0 ? gp_Dir(-gp_Vec(Z)) : Z;
+      QVector<TopoDS_Shape> parts;
+      // a member: up (s at its centre, z0..z1) or along (z at its centre, s0..s1)
+      auto up = [&](const QString& sp, double s, double z0, double z1) {
+        Plane3 pl;
+        pl.o = A.Translated(gp_Vec(dd) * s + gp_Vec(Z) * z0);
+        pl.n = Z;
+        pl.x = xM;
+        TopoDS_Shape face = sectionFace(secPlain(sp), pl);
+        if (!face.IsNull() && z1 - z0 > 1) parts.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (z1 - z0)).Shape());
+      };
+      auto along = [&](const QString& sp, double z, double s0, double s1) {
+        Plane3 pl;
+        pl.o = A.Translated(gp_Vec(dd) * s0 + gp_Vec(Z) * z);
+        pl.n = dd;
+        pl.x = xT;
+        TopoDS_Shape face = sectionFace(secPlain(sp), pl);
+        if (!face.IsNull() && s1 - s0 > 1) parts.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(dd) * (s1 - s0)).Shape());
+      };
+      const CwLayout::Vent& v = *g.v;
+      up(v.fs, g.m0 + g.fsw / 2, g.zb, g.zt);
+      up(v.fs, g.m1 - g.fsw / 2, g.zb, g.zt);
+      along(v.fb, g.zb + g.fbw / 2, g.m0 + g.fsw, g.m1 - g.fsw);
+      along(v.ft, g.zt - g.ftw / 2, g.m0 + g.fsw, g.m1 - g.fsw);
+      for (const TopoDS_Shape& p : parts) frame.push_back(p);
+      parts.clear();
+      // the sash and its glass (moved together when shown open)
+      up(v.ss, g.a0 + g.ssw / 2, g.c0, g.c1);
+      up(v.ss, g.a1 - g.ssw / 2, g.c0, g.c1);
+      along(v.sb, g.c0 + g.sbw / 2, g.a0 + g.ssw, g.a1 - g.ssw);
+      along(v.st, g.c1 - g.stw / 2, g.a0 + g.ssw, g.a1 - g.ssw);
+      // a handle on the inside face: at the bottom (awning) or the side away from the hinges (casement)
+      const double hd = c.secSize.value(v.sb).height();
+      const double hs = v.kind == 1 ? (g.a0 + g.a1) / 2 : v.kind == 2 ? g.a1 - g.ssw / 2 : g.a0 + g.ssw / 2;
+      const double hz = v.kind == 1 ? g.c0 + g.sbw / 2 : (g.c0 + g.c1) / 2;
+      parts.push_back(boxAt(A, dd, nn, hs - (v.kind == 1 ? 60 : 12), hs + (v.kind == 1 ? 60 : 12), hd, hd + 30, hz - (v.kind == 1 ? 12 : 60), hz + (v.kind == 1 ? 12 : 60)));
+      QVector<QPointF> sz{g.glass.topLeft(), g.glass.topRight(), g.glass.bottomRight(), g.glass.bottomLeft()};
+      TopoDS_Shape gl = glass ? quad(A, dd, nn, sz, -gOut, -c.gy) : TopoDS_Shape();
+      if (v.open > 0.5) {
+        // turn outwards about the hinge: the glass's top edge (awning) or its hinge side (casement), at its outer face
+        const gp_Pnt hp = A.Translated(gp_Vec(nn) * -gOut + gp_Vec(dd) * (v.kind == 3 ? g.glass.right() : g.glass.left()) +
+                                       gp_Vec(Z) * (v.kind == 1 ? g.glass.bottom() : g.glass.top()));
+        const gp_Dir axis = v.kind == 1 ? dd : Z;
+        // the sign that sends the free edge out of the building (against nn)
+        const gp_Pnt free = A.Translated(gp_Vec(dd) * g.glass.center().x() + gp_Vec(Z) * g.glass.center().y());
+        gp_Trsf t;
+        t.SetRotation(gp_Ax1(hp, axis), v.open * M_PI / 180);
+        const double sg = gp_Vec(A, free.Transformed(t)).Dot(gp_Vec(nn)) < gp_Vec(A, free).Dot(gp_Vec(nn)) ? 1 : -1;
+        t.SetRotation(gp_Ax1(hp, axis), sg * v.open * M_PI / 180);
+        for (TopoDS_Shape& p : parts) p = BRepBuilderAPI_Transform(p, t, true).Shape();
+        if (!gl.IsNull()) gl = BRepBuilderAPI_Transform(gl, t, true).Shape();
+      }
+      for (const TopoDS_Shape& p : parts) frame.push_back(p);
+      if (!gl.IsNull()) panes.push_back(gl);
+    }
+    Q_UNUSED(bad);  // the window panel says why a window does not fit
+  }
   out.a = compound(frame);
   out.b = compound(panes);
   out.c = compound(brk);

@@ -1171,6 +1171,25 @@ QVector<HwRow> hardware(const Model& m) {
         pane(s1 - s0, z1 - z0, gt, who, sloped ? " (ตัดเอียง)" : QString(), area, perim);
         add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", perim / 1000, who);
       }
+      // windows in cells: their glass, stays or hinges, handles, the gasket round the sash
+      if (!unit)
+        for (const Build::CwLayout::VentGeo& g : c.ventGeos()) {
+          if (!g.why.isEmpty()) continue;
+          const bool awning = g.v->kind == 1;
+          const double w = g.glass.width(), h = g.glass.height();
+          pane(w, h, gt, who, awning ? QString(" (บานกระทุ้ง)") : QString(" (บานเปิด)"));
+          add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", 2 * (w + h) / 1000, who);
+          const double sh = awning ? g.a1 - g.a0 : g.c1 - g.c0;  // the stays / hinges run along the hinged side
+          const QString len = QString("ยาว %1\"").arg(std::clamp(int(std::lround(sh * 0.4 / 25.4 / 2) * 2), 8, 24));
+          if (awning) {
+            add(G3, "แขนค้ำบานกระทุ้ง (friction stay)", len, "คู่", 1, who);
+            add(G3, "มือจับบานกระทุ้ง + ล็อค", "", "ชุด", 1, who);
+          } else {
+            add(G3, "บานพับบานเปิด (friction hinge)", len, "คู่", 1, who);
+            add(G3, "มือจับบานเปิด + ล็อค", "", "ชุด", 1, who);
+          }
+          add(G4, "ยาง EPDM รอบบาน", "", "ม.", 2 * ((g.a1 - g.a0) + (g.c1 - g.c0)) / 1000, who);
+        }
     }
   }
   // roofs and gutters
@@ -1480,6 +1499,7 @@ QVector<Piece> pieces(const Model& m) {
           if (span < 1) continue;
           for (int b = 0; b < c.bands(); ++b)
             for (const Build::CwCut& cut : c.cuts(i, k, unit ? b : -1)) {
+              if (cut.byVent) continue;  // a window's outer frame stands there
               if (cut.kind == 2) {
                 piece("ซิลยูนิต (คานล่าง)", sill, ps.kgm, span, 1);
               } else if (cut.kind == 3) {
@@ -1494,6 +1514,22 @@ QVector<Piece> pieces(const Model& m) {
             }
         }
       }
+      // windows in cells: outer frame sides full height, top and bottom between them; the sash the same way
+      if (!unit)
+        for (const Build::CwLayout::VentGeo& g : c.ventGeos()) {
+          if (!g.why.isEmpty()) continue;
+          const Build::CwLayout::Vent& v = *g.v;
+          const QString kn = v.kind == 1 ? "บานกระทุ้ง" : "บานเปิด";
+          auto put = [&](const QString& what, const QString& spec, double len, int qty) {
+            piece(QString("%1 %2 · %3").arg(kn, what, libLabel(spec)), spec, secProps(spec, m).kgm, len, qty);
+          };
+          put("กรอบนอกข้าง", v.fs, g.zt - g.zb, 2);
+          put("กรอบนอกบน", v.ft, g.m1 - g.m0 - 2 * g.fsw, 1);
+          put("กรอบนอกล่าง", v.fb, g.m1 - g.m0 - 2 * g.fsw, 1);
+          put("กรอบบานข้าง", v.ss, g.c1 - g.c0, 2);
+          put("กรอบบานบน", v.st, g.a1 - g.a0 - 2 * g.ssw, 1);
+          put("กรอบบานล่าง", v.sb, g.a1 - g.a0 - 2 * g.ssw, 1);
+        }
     }
   }
   // roofs: every truss member (all trusses alike), purlins in lengths that fit the stock between trusses; gutter frames

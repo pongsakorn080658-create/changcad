@@ -72,6 +72,7 @@ struct CwCut {
   double org = 0;         // its centre before a change made to this one (moved / other profile)
   QString prof;           // its own profile (empty: the wall's transom)
   bool changed = false;
+  bool byVent = false;    // a window's outer frame top / bottom stands in for it (not made, not listed)
 };
 struct CwSide {
   gp_Pnt A;
@@ -96,6 +97,29 @@ struct CwLayout {
   };
   QVector<TrChange> changes;
   QMap<QString, double> profHalf;  // half the height of each profile given to a transom
+  // an opening window in a cell of a bay (between two transoms): awning or casement, its six members' profiles
+  struct Vent {
+    int side = 0, bay = 0;
+    double z = 0;        // the cell's bottom transom (its centre before any change)
+    int kind = 1;        // 1 awning (hung at the top), 2 casement hinged left, 3 casement hinged right
+    int rep = 0;         // the outer frame stands in for the transom: 1 the bottom one, 2 the top one, 3 both
+    double open = 0;     // shown open by this many degrees
+    QString fs, ft, fb;  // outer frame side / top / bottom
+    QString ss, st, sb;  // sash side / top / bottom
+  };
+  QVector<Vent> vents;
+  QMap<QString, QSizeF> secSize;   // width (in the wall's face) and depth of each window profile
+  const Vent* ventAt(int side, int bay, double z) const;
+  // a window as built: outer frame (s m0..m1, z zb..zt), sash (a0..a1, c0..c1), the members' face widths, the glass
+  struct VentGeo {
+    const Vent* v = nullptr;
+    double m0 = 0, m1 = 0, zb = 0, zt = 0, fsw = 0, ftw = 0, fbw = 0;
+    double a0 = 0, a1 = 0, c0 = 0, c1 = 0, ssw = 0, stw = 0, sbw = 0;
+    QRectF glass;        // s, z
+    QString why;         // empty when it fits
+  };
+  QVector<VentGeo> ventGeos() const;
+  VentGeo ventGeo(const Vent& v, const CwCut& bottom, const CwCut& top) const;  // why stays empty when it fits
   int corner = 0;                  // 0 one mullion, 1 two mullions, 2 corner post
   double cs = 100;
   QString post;                    // the corner post's section (a library profile, or ALU cs x cs x 3)
@@ -133,6 +157,11 @@ bool removeTransomNear(Feature& f, const Model& m, double s, double z, double to
 // the divide tool on a curtain wall. mode 1: a transom through (s, z), across the whole wall or this bay only, level or at
 // an angle (degrees, rising to the right); mode 3: the nearest transom goes. The line added / taken away comes back in line.
 bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, double ang, bool bayOnly, double snap, double line[4], QString* what);
+// the cell of a bay at a point of the wall (s along the whole wall, z up): its bottom and top transoms
+bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& bottom, CwCut& top);
+// put, change or take out (kind 0) the window of a cell
+void curtainSetVent(Feature& f, const CwLayout::Vent& v);
+QStringList ventKinds();  // names for kind 1, 2, 3
 // a steel angle: its outer corner at heel, leg 1 (a long) along u1, leg 2 (b long) along u2, t thick, h long along w.
 // Holes through the legs: x from the outer corner along the leg, z along w; slot = extra length (0 round), along the
 // leg or along w (vertical)
