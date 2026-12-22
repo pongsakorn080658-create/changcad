@@ -44,6 +44,15 @@ struct Flat {
   int skipped = 0;                   // cuts on a flange or only part way through: not in the flat sheet
 };
 Flat flatPattern(const Feature& f, const Model* m = nullptr);  // m: also the openings cut into the panel later
+// a panel drawn by its section (S sec: x,y; x,y ... on its plane; closed; t; tside ±1; len pushed along the normal, dir ±1)
+QVector<QPointF> panelSection(const Feature& f);
+QString panelSectionText(const QVector<QPointF>& pts);
+// the section as runs and turns (degrees, + to the left) and back: from a start point and the first run's direction
+void sectionRuns(const QVector<QPointF>& pts, bool closed, QVector<double>& lens, QVector<double>& turns);
+QVector<QPointF> sectionFromRuns(const QPointF& start, double dirDeg, const QVector<double>& lens, const QVector<double>& turns);
+// a sheet filling a frame from its corners clicked (4, or 2 opposite): the plane facing the viewer (eye: the view
+// direction), the rectangle inside the corners less gap all round, pushed back by inset. pl.o is its lower left corner.
+bool panelInFrame(const QVector<gp_Pnt>& pts, const gp_Dir& fallback, const gp_Dir& eye, double gap, double inset, Plane3& pl, double& W, double& H);
 
 // ---- openings (ตัดเจาะ)
 // the cutting solid of a Cut step: its drawing pushed from `front` mm in front of the face to `back` mm behind it

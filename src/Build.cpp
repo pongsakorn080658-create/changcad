@@ -1417,8 +1417,38 @@ PanelGeo panelGeo(const Feature& f) {
 
 static void addCuts(Flat& out, const Feature& pf, const Model& m);
 Flat flatPattern(const Feature& f, const Model* m) {
-  PanelGeo g = panelGeo(f);
   Flat out;
+  if (f.S.contains("sec")) {
+    // unrolled: the drawn face's runs side by side (sheet: less the bend deduction at each fold), grooves / bends between
+    const QVector<QPointF> pts = panelSection(f);
+    const bool closed = f.p("closed") > 0.5 && pts.size() >= 3;
+    QVector<double> lens, turns;
+    sectionRuns(pts, closed, lens, turns);
+    const bool sheet = f.s("kind") == "sheet";
+    const double t = std::max(0.1, f.p("t", sheet ? 1.5 : 4)), r = std::max(0.0, f.p("r", sheet ? t : 0.5));
+    const double K = std::clamp(f.p("k", sheet ? 0.33 : 0.5), 0.0, 1.0), len = std::max(1.0, f.p("len", 3000));
+    auto deduct = [&](double deg) {
+      if (!sheet) return 0.0;
+      const double th = std::abs(deg) * M_PI / 180;
+      if (f.p("bd", -1) >= 0) return f.p("bd", -1) * (th / (M_PI / 2));
+      return 2 * (r + t) * std::tan(th / 2) - th * (r + K * t);
+    };
+    double x = 0;
+    for (int i = 0; i < lens.size(); ++i) {
+      x += lens[i];
+      if (i < turns.size() && (closed ? i + 1 < lens.size() : true) && std::abs(turns[i]) > 0.5) {
+        const double dd = deduct(turns[i]);
+        x -= dd / 2;
+        out.bends.push_back(QLineF(x, 0, x, len));
+        x -= dd / 2;
+      }
+    }
+    out.outline = {{0, 0}, {x, 0}, {x, len}, {0, len}};
+    out.box = QRectF(0, 0, x, len);
+    out.bendDeduction = deduct(90);
+    return out;
+  }
+  PanelGeo g = panelGeo(f);
   double x0 = g.sb[3], x1 = g.W - g.sb[1], y0 = g.sb[0], y1 = g.H - g.sb[2];
   double B = g.flat[0], R = g.flat[1], T = g.flat[2], L = g.flat[3];
   QVector<QPointF> p{{x0, y0 - B}, {x1, y0 - B}, {x1, y0}, {x1 + R, y0}, {x1 + R, y1}, {x1, y1},
@@ -1529,7 +1559,173 @@ static TopoDS_Shape flange(const PanelGeo& g, const QVector<Fold>& fl, const gp_
   return BRepPrimAPI_MakePrism(mf.Face(), gp_Vec(E) * span).Shape();
 }
 
+// ---- a panel drawn by its section: the drawn line is the face, the sheet t thick on one side, pushed along the normal
+QVector<QPointF> panelSection(const Feature& f) {
+  QVector<QPointF> out;
+  const QVector<double> v = nums(f.s("sec"));
+  for (int i = 0; i + 1 < v.size(); i += 2) {
+    const QPointF q(v[i], v[i + 1]);
+    if (out.isEmpty() || QLineF(out.last(), q).length() > 1e-6) out.push_back(q);
+  }
+  if (f.p("closed") > 0.5 && out.size() > 2 && QLineF(out.first(), out.last()).length() < 1e-6) out.pop_back();
+  return out;
+}
+
+QString panelSectionText(const QVector<QPointF>& pts) {
+  QStringList parts;
+  for (const QPointF& q : pts) parts << QString("%1,%2").arg(QString::number(q.x(), 'f', 1), QString::number(q.y(), 'f', 1));
+  return parts.join("; ");
+}
+
+void sectionRuns(const QVector<QPointF>& pts, bool closed, QVector<double>& lens, QVector<double>& turns) {
+  lens.clear();
+  turns.clear();
+  const int n = pts.size();
+  const int segs = closed ? n : n - 1;
+  for (int i = 0; i < segs; ++i) lens.push_back(QLineF(pts[i], pts[(i + 1) % n]).length());
+  // the turn at each point between two runs (closed: the last one is at the first point, the seam)
+  const int nt = closed ? n : n - 2;
+  for (int i = 0; i < nt; ++i) {
+    const QPointF a = pts[i % n], b = pts[(i + 1) % n], c = pts[(i + 2) % n];
+    const double a1 = std::atan2(b.y() - a.y(), b.x() - a.x()), a2 = std::atan2(c.y() - b.y(), c.x() - b.x());
+    double d = (a2 - a1) * 180 / M_PI;
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    turns.push_back(d);
+  }
+}
+
+QVector<QPointF> sectionFromRuns(const QPointF& start, double dirDeg, const QVector<double>& lens, const QVector<double>& turns) {
+  QVector<QPointF> out{start};
+  double a = dirDeg * M_PI / 180;
+  QPointF p = start;
+  for (int i = 0; i < lens.size(); ++i) {
+    if (i > 0) a += (i - 1 < turns.size() ? turns[i - 1] : 0) * M_PI / 180;
+    p += QPointF(std::cos(a), std::sin(a)) * lens[i];
+    out.push_back(p);
+  }
+  return out;
+}
+
+// the drawn line moved d to its left (mitred corners)
+static QVector<QPointF> offsetLine(const QVector<QPointF>& p, double d, bool closed) {
+  const int n = p.size();
+  QVector<QPointF> out;
+  if (n < 2) return out;
+  auto nrm = [&](int i) {
+    const QPointF a = p[i % n], b = p[(i + 1) % n];
+    const double l = QLineF(a, b).length();
+    return l > 1e-9 ? QPointF(-(b.y() - a.y()) / l, (b.x() - a.x()) / l) : QPointF(0, 0);
+  };
+  for (int j = 0; j < n; ++j) {
+    const bool end0 = !closed && j == 0, end1 = !closed && j == n - 1;
+    if (end0) {
+      out.push_back(p[0] + nrm(0) * d);
+      continue;
+    }
+    if (end1) {
+      out.push_back(p[n - 1] + nrm(n - 2) * d);
+      continue;
+    }
+    const QPointF n0 = nrm(j - 1 + (j == 0 ? n : 0)), n1 = nrm(j);
+    const QPointF m = n0 + n1;
+    const double c = (n0.x() * n1.x() + n0.y() * n1.y());
+    if (c < -0.95 || (m.x() * m.x() + m.y() * m.y()) < 1e-9) {
+      out.push_back(p[j] + n1 * d);
+      continue;
+    }
+    // mitre: along the bisector, d / cos(half the turn)
+    const double k = d * 2 / (1 + c);
+    out.push_back(p[j] + m * (k / 2));
+  }
+  return out;
+}
+
+static double polyArea(const QVector<QPointF>& p) {
+  double a = 0;
+  for (int i = 0; i < p.size(); ++i) a += p[i].x() * p[(i + 1) % p.size()].y() - p[(i + 1) % p.size()].x() * p[i].y();
+  return a / 2;
+}
+
+bool panelInFrame(const QVector<gp_Pnt>& pts, const gp_Dir& fallback, const gp_Dir& eye, double gap, double inset, Plane3& pl, double& W, double& H) {
+  if (pts.size() < 2) return false;
+  // the plane of the corners, facing the viewer
+  gp_Vec nv;
+  if (pts.size() >= 4) nv = gp_Vec(pts[0], pts[2]).Crossed(gp_Vec(pts[1], pts[3]));
+  else if (pts.size() == 3) nv = gp_Vec(pts[0], pts[1]).Crossed(gp_Vec(pts[0], pts[2]));
+  if (nv.Magnitude() < 1e-3) nv = gp_Vec(fallback);
+  gp_Dir n(nv);
+  if (n.Dot(eye) > 0) n.Reverse();
+  gp_Dir x, y;
+  if (std::abs(n.Z()) < 0.9) {
+    y = gp_Dir(gp_Vec(0, 0, 1) - gp_Vec(n) * n.Z());
+    x = y.Crossed(n);
+  } else {
+    gp_Vec e(pts[0], pts[1]);
+    e -= gp_Vec(n) * e.Dot(gp_Vec(n));
+    if (e.Magnitude() < 1e-6) e = gp_Vec(1, 0, 0) - gp_Vec(n) * n.X();
+    x = gp_Dir(e);
+    y = n.Crossed(x);
+  }
+  gp_XYZ cs(0, 0, 0);
+  for (const gp_Pnt& p : pts) cs += p.XYZ();
+  const gp_Pnt c(cs / pts.size());
+  QVector<double> us, vs;
+  double depth = 0;
+  for (const gp_Pnt& p : pts) {
+    const gp_Vec d(c, p);
+    us.push_back(d.Dot(gp_Vec(x)));
+    vs.push_back(d.Dot(gp_Vec(y)));
+    depth += d.Dot(gp_Vec(n)) / pts.size();
+  }
+  std::sort(us.begin(), us.end());
+  std::sort(vs.begin(), vs.end());
+  // four corners: the rectangle inside them all (two smallest / largest of each); fewer: their box
+  const int k = us.size();
+  const double l = k >= 4 ? us[1] : us[0], r = k >= 4 ? us[k - 2] : us[k - 1];
+  const double b = k >= 4 ? vs[1] : vs[0], t = k >= 4 ? vs[k - 2] : vs[k - 1];
+  W = r - l - 2 * gap;
+  H = t - b - 2 * gap;
+  if (W < 5 || H < 5) return false;
+  pl.o = c.Translated(gp_Vec(x) * (l + gap) + gp_Vec(y) * (b + gap) + gp_Vec(n) * (depth - inset));
+  pl.n = n;
+  pl.x = x;
+  return true;
+}
+
+static Parts sectionPanel(const Feature& f) {
+  Parts out;
+  const QVector<QPointF> pts = panelSection(f);
+  const bool closed = f.p("closed") > 0.5 && pts.size() >= 3;
+  if (pts.size() < 2) {
+    out.err = "หน้าตัดต้องมีอย่างน้อย 2 จุด";
+    return out;
+  }
+  const double t = std::max(0.1, f.p("t", f.s("kind") == "sheet" ? 1.5 : 4));
+  const double side = f.p("tside", 1) >= 0 ? 1 : -1;
+  const double len = std::max(1.0, f.p("len", 3000));
+  const gp_Vec push = gp_Vec(f.pl.n) * (len * (f.p("dir", 1) >= 0 ? 1 : -1));
+  const QVector<QPointF> off = offsetLine(pts, t * side, closed);
+  if (!closed) {
+    QVector<QPointF> poly = pts;
+    for (int i = off.size() - 1; i >= 0; --i) poly.push_back(off[i]);
+    TopoDS_Face face = polyFace(f.pl, poly);
+    if (!face.IsNull()) out.a = BRepPrimAPI_MakePrism(face, push).Shape();
+  } else {
+    const bool offOut = std::abs(polyArea(off)) > std::abs(polyArea(pts));
+    TopoDS_Face fo = polyFace(f.pl, offOut ? off : pts), fi = polyFace(f.pl, offOut ? pts : off);
+    if (!fo.IsNull() && !fi.IsNull()) {
+      TopoDS_Shape so = BRepPrimAPI_MakePrism(fo, push).Shape(), si = BRepPrimAPI_MakePrism(fi, push).Shape();
+      BRepAlgoAPI_Cut op(so, si);
+      out.a = op.HasErrors() ? so : op.Shape();
+    }
+  }
+  if (out.a.IsNull()) out.err = "สร้างแผ่นจากหน้าตัดไม่สำเร็จ (เส้นตัดกันเอง?)";
+  return out;
+}
+
 static Parts panel(const Feature& f) {
+  if (f.S.contains("sec")) return sectionPanel(f);
   Parts out;
   PanelGeo g = panelGeo(f);
   double x0 = g.sb[3], x1 = g.W - g.sb[1], y0 = g.sb[0], y1 = g.H - g.sb[2];

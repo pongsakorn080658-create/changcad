@@ -111,8 +111,8 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Divide, "แบ่งช่องกรอบ: คลิกบนกรอบประตูหน้าต่างเพื่อเพิ่มเสากลาง คานกลาง แล้วเลือกแต่ละช่องเป็น ช่องแสง บานเลื่อน บานเปิด บานกระทุ้ง หรือประตู"},
       {Tool::ProfLib, "คลังหน้าตัด: กล่อง มัลเลียน ทรานซัม ซีรีส์บานเลื่อน บานเปิด ประตู ฉาก ราง ท่อ พร้อมน้ำหนัก กก./ม. และค่า Ix Iy · กดใช้กับชิ้นที่เลือก"},
       {Tool::Wind, "ตรวจแรงลม: คำนวณการแอ่นตัวและหน่วยแรงของมัลเลียน คานกลาง เสาอลูมิเนียม ตามแรงลมที่ตั้ง บอกผ่าน/ไม่ผ่าน และแนะนำหน้าตัดที่ผ่าน"},
-      {Tool::Panel, "แผ่นคอมโพสิต (ACP): คลิกบนผนังหรือพื้น พับปีกแต่ละด้านได้ตามต้องการ ดูแผ่นคลี่ แล้วส่งออก DXF ไปตัด CNC"},
-      {Tool::Sheet, "แผ่นชีทอลูมิเนียมพับ: พับได้หลายทบ คิดค่าเผื่อพับ (K-factor) ให้ ดูแผ่นคลี่และส่งออก DXF ได้"},
+      {Tool::Panel, "แผ่นคอมโพสิต (ACP): คลิกบนผนังหรือพื้น · คลิกมุมในกรอบ 4 จุดได้แผ่นเต็มกรอบ · วาดหน้าตัดตามเส้นแคดได้ 3D ทันที แก้หน้าตัดทีหลังได้ · ดูแผ่นคลี่ ส่งออก DXF ไปตัด CNC"},
+      {Tool::Sheet, "แผ่นชีทอลูมิเนียมพับ: พับได้หลายทบ คิดค่าเผื่อพับ (K-factor) ให้ · คลิกมุมในกรอบ 4 จุดได้แผ่นเต็มกรอบ เว้นรอบตัวตามที่ตั้ง · วาดหน้าตัดได้ · ดูแผ่นคลี่และส่งออก DXF ได้"},
   };
   QString desc = QString::fromUtf8(D.value(t, ""));
   // "พื้น: คลิก..." under the title "พื้น" says the name twice
@@ -1570,9 +1570,29 @@ void MainWindow::fillToolSettings() {
     case Tool::Panel:
     case Tool::Sheet: {
       QString pre = t == Tool::Panel ? "acp." : "sheet.";
-      tnum("กว้าง (ด้านหน้า)", pre + "w", 10, 1e5, 1, mm);
-      tnum("สูง (ด้านหน้า)", pre + "h", 10, 1e5, 1, mm);
+      tchoice("วิธีวาง", pre + "mode", {"คลิกวางตามขนาด", "คลิกมุมในกรอบ 4 จุด (เต็มกรอบ)", "วาดหน้าตัดตามเส้นแคด → 3D"}, {0, 1, 2}, true);
+      const int mode = int(std::lround(view->tp.value(pre + "mode")));
       tnum("ความหนา", pre + "t", 0.3, 50, 2, mm);
+      if (mode == 1) {
+        tnum("ระยะห่างจากกรอบ (รอบตัว)", pre + "gap", 0, 500, 1, mm);
+        tnum("ถอยลึกจากหน้ากรอบ", pre + "in", -500, 500, 1, mm);
+        tcheck("พับปีก (ตามค่าปีกด้านล่าง)", pre + "fold4");
+      } else if (mode == 2) {
+        tnum("ความยาว (ดันออกจากหน้าตัด)", pre + "len", 1, 1e6, 0, mm);
+        tchoice("เนื้อแผ่นอยู่ทาง", pre + "tside", {"ซ้ายของเส้นที่วาด", "ขวาของเส้นที่วาด"}, {1, -1});
+        QLabel* i = new QLabel("คลิกตามเส้น DXF ที่นำเข้า (สแนปปลายเส้น จุดตัด กึ่งกลาง) หรือพิมพ์ความยาวแล้ว Enter · กลับมาคลิกจุดแรก = รูปปิด · "
+                               "Enter จบ ได้แผ่น 3D เลย · คลิกแผ่นทีหลังเพื่อแก้ความยาวแต่ละช่วงและมุมพับ ดูแผ่นคลี่ ส่งออก DXF");
+        i->setObjectName("muted");
+        i->setWordWrap(true);
+        propsLay->addLayout(form);
+        form = nullptr;
+        propsLay->addWidget(i);
+        break;
+      }
+      if (mode == 0) {
+        tnum("กว้าง (ด้านหน้า)", pre + "w", 10, 1e5, 1, mm);
+        tnum("สูง (ด้านหน้า)", pre + "h", 10, 1e5, 1, mm);
+      }
       tnum("มุมพับ", pre + "fa", 1, 179, 1, "°");
       ttext("ปีกพับทุกด้าน", pre + "e",
             "ความยาวปีกนอก เช่น 25 · พับหลายทบ: 25, 15 · กำหนดมุม: 25@90, 15@-90 · ไม่พับ: 0 · แก้แต่ละด้านได้หลังวาง");
@@ -2051,6 +2071,67 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
     }
     case FT::Panel: {
       bool sheet = f.s("kind") == "sheet";
+      if (f.S.contains("sec")) {
+        // drawn by its section: each run's length and the fold between runs can be changed, or the points themselves
+        const QVector<QPointF> pts = Build::panelSection(f);
+        const bool closed = f.p("closed") > 0.5 && pts.size() >= 3;
+        QVector<double> lens, turns;
+        Build::sectionRuns(pts, closed, lens, turns);
+        pnum("ความยาว (ตามแนวดัน)", "len", 3000, 1, 1e6, 0, mm);
+        pnum("ความหนา", "t", sheet ? 1.5 : 4, 0.3, 50, 2, mm);
+        choice("เนื้อแผ่นอยู่ทาง", {"ซ้ายของเส้นที่วาด", "ขวาของเส้นที่วาด"}, f.p("tside", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["tside"] = v == 0 ? 1 : -1; });
+        choice("ดันไปทาง", {"ด้านหน้าระนาบ", "ด้านหลังระนาบ"}, f.p("dir", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["dir"] = v == 0 ? 1 : -1; });
+        choice("รูปหน้าตัด", {"เปิด", "ปิดรอบ"}, closed ? 1 : 0, [](Feature& g, int v) { g.P["closed"] = v; });
+        QStringList ls, as;
+        for (int i = 0; i < lens.size() - (closed ? 1 : 0); ++i) ls << num(std::round(lens[i] * 10) / 10);
+        for (int i = 0; i < turns.size() - (closed ? 2 : 0); ++i) as << num(std::round(turns[i] * 10) / 10);
+        const QPointF p0 = pts.isEmpty() ? QPointF() : pts[0];
+        const double a0 = pts.size() >= 2 ? std::atan2(pts[1].y() - p0.y(), pts[1].x() - p0.x()) * 180 / M_PI : 0;
+        auto rebuildRuns = [p0, a0](Feature& g, const QVector<double>& L, const QVector<double>& A) {
+          if (L.isEmpty()) return;
+          g.S["sec"] = Build::panelSectionText(Build::sectionFromRuns(p0, a0, L, A));
+        };
+        auto numsOf = [](const QString& v) {
+          QVector<double> out;
+          for (const QString& part : v.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts)) {
+            bool ok;
+            const double d = part.toDouble(&ok);
+            if (ok) out.push_back(d);
+          }
+          return out;
+        };
+        const QVector<double> T0 = turns.mid(0, std::max<int>(0, turns.size() - (closed ? 2 : 0)));
+        const QVector<double> L0 = lens.mid(0, lens.size() - (closed ? 1 : 0));
+        text("ความยาวแต่ละช่วง", ls.join(", "), "ความยาวช่วงของหน้าตัดตามลำดับที่วาด แก้ตัวเลขแล้ว Enter ช่วงถัดไปเลื่อนตามให้ มุมคงเดิม",
+             [rebuildRuns, numsOf, T0](Feature& g, const QString& v) { rebuildRuns(g, numsOf(v), T0); });
+        text("มุมพับแต่ละจุด", as.join(", "), "มุมเลี้ยวที่แต่ละจุดต่อ (+ เลี้ยวซ้าย, − เลี้ยวขวา) เช่น 90, -90",
+             [rebuildRuns, numsOf, L0](Feature& g, const QString& v) { rebuildRuns(g, L0, numsOf(v)); });
+        text("จุดหน้าตัด (x,y)", f.s("sec"), "พิกัดบนระนาบที่วาด x,y; x,y; ...", [](Feature& g, const QString& v) { g.S["sec"] = v; });
+        if (sheet) {
+          pnum("รัศมีพับใน", "r", f.p("t", 1.5), 0, 100, 2, mm);
+          pnum("K-factor", "k", 0.33, 0, 1, 2, QString());
+        }
+        propsLay->addLayout(form);
+        form = nullptr;
+        FlatView* fv = new FlatView;
+        fv->fl = Build::flatPattern(f, &model);
+        fv->acp = !sheet;
+        propsLay->addWidget(fv);
+        QLabel* fi = new QLabel(QString("แผ่นคลี่ %1 × %2 มม. · %3 %4").arg(num(std::round(fv->fl.box.width() * 10) / 10), num(fv->fl.box.height()))
+                                    .arg(fv->fl.bends.size())
+                                    .arg(sheet ? "เส้นพับ" : "ร่องเซาะ (V-groove) ด้านหลัง"));
+        fi->setObjectName("muted");
+        fi->setWordWrap(true);
+        propsLay->addWidget(fi);
+        QHBoxLayout* row = new QHBoxLayout;
+        QPushButton* one = new QPushButton("ส่งออกแผ่นคลี่ DXF…");
+        one->setObjectName("primary");
+        connect(one, &QPushButton::clicked, this, [this, id] { exportFlat(id); });
+        row->addWidget(one);
+        propsLay->addLayout(row);
+        form = new QFormLayout;  // the caller adds `form` again
+        return;
+      }
       pnum("กว้าง (ด้านหน้า)", "w", 600, 10, 1e5, 1, mm);
       pnum("สูง (ด้านหน้า)", "h", 1200, 10, 1e5, 1, mm);
       pnum("ความหนา", "t", sheet ? 1.5 : 4, 0.3, 50, 2, mm);

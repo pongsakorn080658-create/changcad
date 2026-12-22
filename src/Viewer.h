@@ -232,6 +232,8 @@ private:
   void buildMove(const QPoint& pos, Qt::KeyboardModifiers mods);
   void finishBuild(bool closed);
   bool pathTool() const;
+  int panelMode() const;  // ACP / sheet: 0 click to place, 1 four corners in a frame, 2 drawn by its section
+  bool panelFinish(Feature& f);
   bool path3d() const;
   void commitMove(int body, const gp_Trsf& t, bool copy);
   void previewMove(int body, const gp_Trsf& t, bool copy);

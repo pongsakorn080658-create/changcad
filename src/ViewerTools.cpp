@@ -1044,8 +1044,50 @@ bool Viewer::pathTool() const {
     case Tool::Slab:
     case Tool::Drop: return true;
     case Tool::AluProfile: return tp.value("alu.dir") < 0.5;
+    case Tool::Panel:
+    case Tool::Sheet: return panelMode() > 0;
     default: return false;
   }
+}
+
+int Viewer::panelMode() const {
+  if (cur != Tool::Panel && cur != Tool::Sheet) return 0;
+  return std::clamp(int(std::lround(tp.value(cur == Tool::Panel ? "acp.mode" : "sheet.mode", 0))), 0, 2);
+}
+
+// the panel made from the points clicked: a sheet filling the frame (mode 1) or drawn by its section (mode 2)
+bool Viewer::panelFinish(Feature& f) {
+  const bool acp = cur == Tool::Panel;
+  const QString pre = acp ? "acp." : "sheet.";
+  const int mode = panelMode();
+  f.type = FT::Panel;
+  f.S["kind"] = acp ? "acp" : "sheet";
+  f.P["t"] = tp.value(pre + "t", acp ? 4 : 1.5);
+  if (mode == 2) {
+    if (bpath.size() < 2) return false;
+    QVector<QPointF> uv;
+    for (const gp_Pnt& p : bpath) uv.push_back(bplane.uv(p));
+    f.pl = bplane;
+    f.S["sec"] = Build::panelSectionText(uv);
+    f.P["len"] = tp.value(pre + "len", 3000);
+    f.P["tside"] = tp.value(pre + "tside", 1) >= 0 ? 1 : -1;
+    f.P["dir"] = 1;
+    return true;
+  }
+  if (mode != 1 || bpath.size() < 2) return false;
+  gp_Pnt o;
+  gp_Dir eye(0, 0, -1);
+  ray(rect().center(), o, eye);
+  double W = 0, H = 0;
+  if (!Build::panelInFrame(bpath, bplane.n, eye, std::max(0.0, tp.value(pre + "gap", 2)), tp.value(pre + "in", 0), f.pl, W, H)) {
+    setStatus("กรอบเล็กเกินไป · คลิกมุมในของกรอบ 4 จุด (หรือ 2 มุมตรงข้ามแล้ว Enter)");
+    return false;
+  }
+  f.P["w"] = W;
+  f.P["h"] = H;
+  QString e = tp.value(pre + "fold4", 0) > 0.5 ? ts.value(pre + "e", acp ? "25" : "20, 10") : QString("0");
+  for (int i = 0; i < 4; ++i) f.S[QString("e%1").arg(i)] = e;
+  return true;
 }
 
 // the working plane of a tool: the plan level plus the tool's height setting
@@ -1140,11 +1182,21 @@ QString Viewer::toolHintBuild() const {
     case Tool::Glass:
       return QString("คลิกตามแนวกระจก แล้ว Enter · กระจกหนา %1 สูง %2 มม.").arg(T("glass.t", 10), T("glass.h", 2400));
     case Tool::Panel:
-      return QString("คลิกบนผนัง/หน้าชิ้นงาน หรือบนพื้น ได้แผ่นคอมโพสิต %1×%2 พับปีก %3 · ปรับปีกแต่ละด้านและดูแผ่นคลี่ในแผงค่า")
-          .arg(T("acp.w", 600), T("acp.h", 1200), S("acp.e", "25"));
-    case Tool::Sheet:
+    case Tool::Sheet: {
+      const bool acp = cur == Tool::Panel;
+      const char* nm = acp ? "แผ่นคอมโพสิต" : "แผ่นชีท";
+      if (panelMode() == 1)
+        return QString("คลิกมุมด้านในของกรอบ 4 จุด ได้%1เต็มกรอบเลย เว้นรอบตัว %2 มม. · หรือคลิก 2 มุมตรงข้ามแล้ว Enter")
+            .arg(nm, T(acp ? "acp.gap" : "sheet.gap", 2));
+      if (panelMode() == 2)
+        return QString("วาดหน้าตัด%1ตามเส้นแคด: คลิกทีละจุด (สแนปเส้น DXF/ชิ้นงาน) · กลับมาคลิกจุดแรก = ปิดรูป · Enter จบ · ได้ 3D ยาว %2 มม. แก้หน้าตัดทีหลังได้ในแผงค่า")
+            .arg(nm, T(acp ? "acp.len" : "sheet.len", 3000));
+      if (acp)
+        return QString("คลิกบนผนัง/หน้าชิ้นงาน หรือบนพื้น ได้แผ่นคอมโพสิต %1×%2 พับปีก %3 · ปรับปีกแต่ละด้านและดูแผ่นคลี่ในแผงค่า")
+            .arg(T("acp.w", 600), T("acp.h", 1200), S("acp.e", "25"));
       return QString("คลิกบนหน้าชิ้นงาน หรือบนพื้น ได้แผ่นชีทอลูมิเนียม %1×%2×%3 พับ %4 · ดูแผ่นคลี่ในแผงค่า")
           .arg(T("sheet.w", 300), T("sheet.h", 1000), T("sheet.t", 1.5), S("sheet.e", "20, 10"));
+    }
     default: return kitHint();
   }
 }
@@ -1408,6 +1460,54 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
     }
     case Tool::Panel:
     case Tool::Sheet: {
+      if (const int mode = panelMode()) {
+        if (bpath.isEmpty()) {
+          // the drawing plane: a CAD drawing the first point snaps to, the face clicked, or the floor
+          SnapPt s0 = snapAt(pos, nullptr, nullptr);
+          bplane = levelPlane(0);
+          Plane3 fp;
+          bool set = false;
+          if (s0.plan)
+            for (const PlanRef& r : model->plans) {
+              const Plane3 pp = model->planPlane(r);
+              if (std::abs(gp_Vec(pp.o, s0.p).Dot(gp_Vec(pp.n))) < 1) {
+                bplane = pp;
+                set = true;
+                break;
+              }
+            }
+          if (!set && h.k == Hit::Face && Model::facePlane(h.face, fp)) {
+            bplane = fp;
+            set = true;
+          }
+          if (!set && mode == 1 && s0.k != SnapPt::None) {
+            // corners on lines in the air: a plane through the point square to the view
+            gp_Pnt o;
+            gp_Dir eye;
+            if (ray(pos, o, eye)) {
+              const double ax = std::abs(eye.X()), ay = std::abs(eye.Y()), az = std::abs(eye.Z());
+              bplane.o = s0.p;
+              bplane.n = az >= ax && az >= ay ? gp_Dir(0, 0, 1) : ax >= ay ? gp_Dir(1, 0, 0) : gp_Dir(0, 1, 0);
+              bplane.x = az >= ax && az >= ay ? gp_Dir(1, 0, 0) : ax >= ay ? gp_Dir(0, 1, 0) : gp_Dir(1, 0, 0);
+            }
+          }
+        }
+        SnapPt s;
+        gp_Pnt p = toolPoint(pos, bplane, &s);
+        if (mode == 1 && s.k != SnapPt::None && s.k != SnapPt::Grid && s.k != SnapPt::Free) p = s.p;  // a corner as it is
+        if (mode == 2 && bpath.size() >= 3) {
+          Standard_Integer sx, sy;
+          view->Convert(bpath[0].X(), bpath[0].Y(), bpath[0].Z(), sx, sy);
+          if (QLineF(QPointF(sx, sy), QPointF(dev(pos))).length() < 12 * devicePixelRatioF()) {
+            finishBuild(true);
+            return true;
+          }
+        }
+        buildClick(p);
+        if (mode == 1 && bpath.size() >= 4) finishBuild(false);
+        else if (mode == 1) setStatus(QString("มุมที่ %1 แล้ว · คลิกมุมถัดไป (ครบ 4 มุมได้แผ่นเลย) · 2 มุมตรงข้ามแล้ว Enter ก็ได้").arg(bpath.size()));
+        return true;
+      }
       bool acp = cur == Tool::Panel;
       QString pre = acp ? "acp." : "sheet.";
       double W = tp.value(pre + "w", acp ? 600 : 300), Hh = tp.value(pre + "h", acp ? 1200 : 1000);
@@ -1545,6 +1645,11 @@ void Viewer::finishBuild(bool closed) {
         ok = true;
       }
       break;
+    case Tool::Panel:
+    case Tool::Sheet:
+      ok = panelFinish(f);
+      if (ok && closed && f.S.contains("sec")) f.P["closed"] = 1;
+      break;
     default: break;
   }
   bpath.clear();
@@ -1605,9 +1710,11 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
       clearSnap();
       hitTest(pos);
       return;
-    case Tool::Plate:
     case Tool::Panel:
-    case Tool::Sheet: {
+    case Tool::Sheet:
+      if (panelMode() > 0 && !bpath.isEmpty()) break;
+      [[fallthrough]];
+    case Tool::Plate: {
       Hit h = hitTest(pos);
       Plane3 pl;
       if (!(h.k == Hit::Face && Model::facePlane(h.face, pl))) pl = levelPlane(0);
@@ -1632,7 +1739,7 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
   shown.p = p;
   showSnap(shown, bpath.isEmpty() ? nullptr : &bpath.last());
   if (pathTool() && !bpath.isEmpty()) {
-    bool closed = cur == Tool::Slab || cur == Tool::Drop;
+    bool closed = cur == Tool::Slab || cur == Tool::Drop || panelMode() == 1;
     showPath3(bpath, &p, closed && bpath.size() >= 2);
     setStatus(QString("ยาว %1 มม. · พิมพ์ความยาวแล้ว Enter · Enter จบ · ลูกศรล็อคแกน · Esc ยกเลิก").arg(fmt(bpath.last().Distance(p))));
   }
@@ -1797,7 +1904,8 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 0}, {"cw.cs", 100}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
-        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5},
+        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 0}, {"sheet.mode", 0}, {"acp.gap", 2}, {"sheet.gap", 2},
+        {"acp.in", 0}, {"sheet.in", 0}, {"acp.fold4", 0}, {"sheet.fold4", 0}, {"acp.len", 3000}, {"sheet.len", 3000}, {"acp.tside", 1}, {"sheet.tside", 1},
         {"cut.depth", 0}, {"cut.stack", 0}, {"cut.gap", 200}, {"cut.kind", 0}, {"cut.ang", 0}, {"cut.bevel", 0}, {"acp.fa", 90}, {"sheet.fa", 90},
         // kits
         {"st.kind", 2}, {"st.w", 1100}, {"st.H", 3000}, {"st.rh", 175}, {"st.g", 250}, {"st.t", 150}, {"st.turn", 1}, {"st.gap", 200},

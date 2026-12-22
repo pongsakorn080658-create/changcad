@@ -623,6 +623,63 @@ static int selftest(const QString& outDir) {
         check(ok1 && ok2 && ok3 && ok4 && ok5 && panes == 4 * 4 + 1, QString("curtain divide: %1 %2 %3 %4 %5 panes %6 · %7").arg(ok1).arg(ok2).arg(ok3).arg(ok4).arg(ok5).arg(panes).arg(f.s("tr")));
       }
       {
+        // ACP drawn by its section (a U, then a closed box), unrolled with its grooves; the runs edited later
+        Model sm;
+        Feature u;
+        u.type = FT::Panel;
+        u.S["kind"] = "acp";
+        u.S["sec"] = "0,0; 0,100; 600,100; 600,0";
+        u.P["t"] = 4;
+        u.P["len"] = 2000;
+        u.P["tside"] = -1;
+        u.body = sm.addBody("acp u", "acp_silver");
+        u.id = sm.newId();
+        sm.feats.push_back(u);
+        Feature bx = u;
+        bx.S["sec"] = "0,0; 400,0; 400,400; 0,400";
+        bx.P["closed"] = 1;
+        bx.pl.o = gp_Pnt(2000, 0, 0);
+        bx.body = sm.addBody("acp box", "acp_silver");
+        bx.id = sm.newId();
+        sm.feats.push_back(bx);
+        Feature sh = u;
+        sh.S["kind"] = "sheet";
+        sh.P["t"] = 1.5;
+        sh.pl.o = gp_Pnt(4000, 0, 0);
+        sh.body = sm.addBody("sheet u", "alu_raw");
+        sh.id = sm.newId();
+        sm.feats.push_back(sh);
+        sm.rebuild();
+        auto vol = [&](int id) {
+          GProp_GProps g;
+          if (sm.shape.contains(id)) BRepGProp::VolumeProperties(sm.shape[id], g);
+          return g.Mass();
+        };
+        const Build::Flat fu = Build::flatPattern(sm.feats[0]), fb = Build::flatPattern(sm.feats[1]), fs = Build::flatPattern(sm.feats[2]);
+        QVector<double> L, T;
+        Build::sectionRuns(Build::panelSection(sm.feats[0]), false, L, T);
+        Feature ed = sm.feats[0];
+        ed.S["sec"] = Build::panelSectionText(Build::sectionFromRuns(QPointF(0, 0), 90, {150, 600, 150}, T));
+        const QVector<QPointF> np = Build::panelSection(ed);
+        const bool edited = np.size() == 4 && std::abs(np[2].x() - 600) < 0.1 && std::abs(np[2].y() - 150) < 0.1 && std::abs(np[3].y()) < 0.1;
+        bool errs = false;
+        for (const Feature& f : sm.feats) errs |= !f.err.isEmpty();
+        const double vu = vol(u.body), vb = vol(bx.body);
+        check(!errs && std::abs(vu - 800 * 4 * 2000) < 800 * 4 * 2000 * 0.02 && vb > 1600 * 4 * 2000 * 0.97 && vb < 1600 * 4 * 2000 * 1.03 &&
+                  std::abs(fu.box.width() - 800) < 0.5 && fu.bends.size() == 2 && std::abs(fb.box.width() - 1600) < 0.5 && fb.bends.size() == 3 &&
+                  fs.box.width() < 800 - 2 && fs.bends.size() == 2 && L.size() == 3 && T.size() == 2 && std::abs(T[0] + 90) < 0.01 && edited,
+              QString("ACP by section: U %1 mm³ flat %2 (%3 grooves), box %4 mm³ flat %5 (%6), sheet flat %7, turns %8 %9, edited %10")
+                  .arg(vu, 0, 'f', 0).arg(fu.box.width()).arg(fu.bends.size()).arg(vb, 0, 'f', 0).arg(fb.box.width()).arg(fb.bends.size())
+                  .arg(fs.box.width()).arg(T.value(0)).arg(T.value(1)).arg(edited));
+        // a sheet in a frame from four corners clicked (in any order), 2 mm all round, facing the viewer
+        Plane3 pp;
+        double W = 0, H = 0;
+        const QVector<gp_Pnt> corners{gp_Pnt(1000, 0, 500), gp_Pnt(1000, 0, 2500), gp_Pnt(2200, 0, 2500), gp_Pnt(2200, 0, 500)};
+        const bool fit = Build::panelInFrame(corners, gp_Dir(0, 1, 0), gp_Dir(0, 1, 0), 2, 0, pp, W, H);
+        check(fit && std::abs(W - 1196) < 0.01 && std::abs(H - 1996) < 0.01 && pp.n.Y() < -0.99 && pp.o.Distance(gp_Pnt(1002, 0, 502)) < 0.01,
+              QString("sheet in frame: %1 x %2 at %3,%4,%5 facing %6").arg(W).arg(H).arg(pp.o.X()).arg(pp.o.Y()).arg(pp.o.Z()).arg(pp.n.Y()));
+      }
+      {
         // glass inside the frame (6 mm from a 12 mm web), mullions past the end transoms, a corner post from a profile,
         // two clamping angles at the beam face, their bolt holes drilled in the mullion pieces
         Model bm;

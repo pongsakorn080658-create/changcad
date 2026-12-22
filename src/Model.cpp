@@ -449,7 +449,9 @@ QString Model::featureTitle(const Feature& f) {
     case FT::Curtain: return f.p("sys") > 0.5 ? "ผนังกระจกยูนิไทซ์" : "ผนังกระจก (สติ๊ก)";
     case FT::Roof: return QString("หลังคา%1 ลาด %2°").arg(f.p("kind") > 0.5 ? "เพิงหมาแหงน" : "จั่ว", num(f.p("sl", 15)));
     case FT::Gutter: return QString("รางน้ำเหล็ก %1×%2").arg(num(f.p("gw", 150)), num(f.p("gd", 150)));
-    case FT::Panel: return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
+    case FT::Panel:
+      if (f.S.contains("sec")) return QString("%1ตามหน้าตัด ยาว %2").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("len", 3000)));
+      return QString("%1 %2×%3").arg(f.s("kind") == "sheet" ? "แผ่นชีท" : "แผ่นคอมโพสิต", num(f.p("w", 600)), num(f.p("h", 1200)));
     case FT::Cut: {
       if (f.s("kind") == "line" && f.p3.size() >= 2) {
         QPointF a = f.pl.uv(f.p3[0]), b = f.pl.uv(f.p3[1]);
