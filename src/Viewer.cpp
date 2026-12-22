@@ -500,13 +500,13 @@ void Viewer::applyModes() {
     case Tool::Panel:
     case Tool::Sheet: faces = true; break;
   }
-  // cutting tools: the picked parts give their faces, the others are clicked whole (to pick them)
+  // cutting tools: every part gives its faces, the one clicked is the one cut (no light while passing over)
   const bool cutPick = pickFirst();
   for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
     const Handle(BodyPrs)& a = it.value();
     ctx->Deactivate(a);
     if (cutPick) {
-      ctx->Activate(a, selMany.contains(it.key()) ? AIS_Shape::SelectionMode(TopAbs_FACE) : 0);
+      ctx->Activate(a, AIS_Shape::SelectionMode(TopAbs_FACE));
       continue;
     }
     if (whole) ctx->Activate(a, 0);
@@ -942,9 +942,8 @@ void Viewer::setTool(Tool t) {
 }
 
 QString Viewer::toolHint() const {
-  if (pickFirst() && stage == 0 && selMany.isEmpty())
-    return "คลิกเลือกชิ้นที่จะ" + QString(cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด") +
-           "ก่อน (ชิ้นที่เลือกเป็นสีน้ำเงิน) แล้วค่อยคลิกหน้าของชิ้นนั้น · จะตัดเฉพาะชิ้นที่เลือก · หลายชิ้นพร้อมกัน: Ctrl+คลิก";
+  if (pickFirst() && stage == 0 && selMany.size() > 1 && cur == Tool::Cut)
+    return QString("เลือกไว้ %1 ชิ้น: คลิกหน้าของชิ้นใดชิ้นหนึ่งในนั้นเพื่อตัดทะลุทุกชิ้นที่เลือก · คลิกชิ้นอื่น = ตัดเฉพาะชิ้นนั้น").arg(selMany.size());
   switch (cur) {
     case Tool::Select:
       if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง · กดล้อลาก = เลื่อน · หมุนล้อ = ซูม";
@@ -961,13 +960,13 @@ QString Viewer::toolHint() const {
     case Tool::Shell: return QString("คลิกหน้าที่จะเปิดออก แล้วพิมพ์ความหนาผนัง กด Enter (ตอนนี้ %1 มม.)").arg(fmt(vShell));
     case Tool::Cut:
       if (cutLine())
-        return stage == 0 ? "ตัดแนวเส้น: คลิกจุดแรกบนหน้าของชิ้นที่เลือก (จับจุดได้) · คลิกชิ้นอื่น = เปลี่ยนชิ้น"
+        return stage == 0 ? "ตัดแนวเส้น: คลิกจุดแรกบนหน้าของชิ้นที่จะตัด (จับจุดได้) · ตัดเฉพาะชิ้นที่คลิก"
                : stage == 1 ? "คลิกจุดที่สองของเส้นตัด หรือพิมพ์มุม เช่น 30 แล้ว Enter (ได้ทุกองศา) · Esc ยกเลิก"
                             : "คลิกด้านที่จะตัดทิ้ง (ส่วนสีแดง) · Esc ยกเลิก";
       return stage == 1 ? (cutRound() ? "คลิกขอบรู หรือพิมพ์เส้นผ่านศูนย์กลาง Enter · Esc ยกเลิก"
                                       : "คลิกมุมตรงข้าม หรือพิมพ์ กว้าง,สูง เช่น 1200,1500 Enter · Esc ยกเลิก")
-                        : (cutRound() ? "คลิกหน้าของชิ้นที่เลือก ตรงจุดศูนย์กลางรู (จับจุดได้) · คลิกชิ้นอื่น = เปลี่ยนชิ้น · Ctrl+คลิก = เพิ่มชิ้น"
-                                      : "คลิกหน้าของชิ้นที่เลือก ที่มุมแรกของช่อง (จับจุดได้) · คลิกชิ้นอื่น = เปลี่ยนชิ้น · Ctrl+คลิก = เพิ่มชิ้น");
+                        : (cutRound() ? "คลิกหน้าของชิ้นที่จะเจาะ ตรงจุดศูนย์กลางรู (จับจุดได้) · เจาะเฉพาะชิ้นที่คลิก · Ctrl+คลิก = เลือกหลายชิ้นเจาะทะลุพร้อมกัน"
+                                      : "คลิกหน้าของชิ้นที่จะตัด ที่มุมแรกของช่อง (จับจุดได้) · ตัดเฉพาะชิ้นที่คลิก · Ctrl+คลิก = เลือกหลายชิ้นตัดทะลุพร้อมกัน");
     case Tool::Hole: return QString("คลิกบนหน้าชิ้นงานตรงจุดที่จะเจาะ ได้รูทะลุ Ø%1 · พิมพ์ขนาดใหม่ก่อนคลิกได้").arg(fmt(vHole));
     case Tool::Gear: return "คลิกบนพื้นหรือหน้าชิ้นงานเพื่อวางเฟือง แล้วแก้จำนวนฟัน โมดูล ความหนาในแผงค่า";
     case Tool::Brick: return "คลิกเพื่อวางตัวต่อ 2×4 แล้วปรับจำนวนปุ่มได้ในแผงค่า";
@@ -1088,15 +1087,21 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     redraw(false);
     return;
   }
-  // cutting tools: click the part first (it shows as picked), then work on its faces; another part = pick that one instead
+  // cutting tools: the part clicked is the part cut, at once (it shows as picked); Ctrl / Shift + click only gathers
+  // parts to cut through together
   if (pickFirst() && stage == 0) {
     if (h.body && !selMany.contains(h.body)) {
-      emit pickMany({h.body}, (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) ? 1 : 0);
-      redraw(false);
-      return;
+      const bool gather = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
+      emit pickMany({h.body}, gather ? 1 : 0);
+      if (gather) {
+        redraw(false);
+        return;
+      }
+    } else if (h.body && selMany.size() > 1 && !(e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) && cur != Tool::Cut) {
+      emit pickMany({h.body}, 0);  // notch / drill: the one clicked
     }
-    if (!h.body && selMany.isEmpty()) {
-      setStatus("คลิกเลือกชิ้นที่จะ" + QString(cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด") + "ก่อน");
+    if (!h.body) {
+      setStatus("คลิกบนหน้าของชิ้นที่จะ" + QString(cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด") + " · ตัดเฉพาะชิ้นที่คลิก");
       return;
     }
   }
