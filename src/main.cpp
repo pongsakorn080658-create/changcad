@@ -623,6 +623,39 @@ static int selftest(const QString& outDir) {
         check(ok1 && ok2 && ok3 && ok4 && ok5 && panes == 4 * 4 + 1, QString("curtain divide: %1 %2 %3 %4 %5 panes %6 · %7").arg(ok1).arg(ok2).arg(ok3).arg(ok4).arg(ok5).arg(panes).arg(f.s("tr")));
       }
       {
+        // glass inside the frame (6 mm from a 12 mm web), mullions past the end transoms, a corner post from a profile,
+        // two clamping angles at the beam face, their bolt holes drilled in the mullion pieces
+        Model bm;
+        Feature f = cwF(bm, 2, 0);
+        f.P["br"] = 1;
+        f.P["me0"] = 300;
+        f.P["me1"] = 500;
+        f.S["cp"] = "BOX 120x120x4";
+        Build::CwLayout L = Build::curtainLayout(f, bm);
+        const QVector<Build::CwLayout::Pane> ps = L.panes();
+        const bool inFrame = !ps.isEmpty() && std::abs(ps[0].sz[0].y() - (L.wT / 2 + 12)) < 0.01 && std::abs(L.csx - 120) < 0.01 && L.brkZ.size() == 1 &&
+                             std::abs(L.brkZ[0] + 175) < 0.01;
+        f.id = bm.newId();
+        bm.feats.push_back(f);
+        bm.rebuild();
+        int mull = 0, holes = 0, posts = 0, angles = 0;
+        double hAt = 0, hOff = 0;
+        for (const Alu::Piece& p : Alu::pieces(bm)) {
+          if (p.sec.startsWith("เสามุม") && std::abs(p.len - 4300) < 0.5) posts += p.qty;
+          if (p.spec == "MUL 65x150x2.5" && std::abs(p.len - 4300) < 0.5) {
+            mull += p.qty;
+            holes += p.holes.size();
+            if (!p.holes.isEmpty()) hAt = p.holes[0].at, hOff = p.holes[0].off;
+          }
+        }
+        for (const Alu::HwRow& r : Alu::hardware(bm))
+          if (r.item.startsWith("เหล็กฉากยึดมัลเลียน")) angles += r.qty;
+        check(inFrame && bm.feats[0].err.isEmpty() && count(bm, f.body3) > 20 && mull == 4 && posts == 1 && holes == 1 && std::abs(hAt - 200) < 0.5 &&
+                  std::abs(hOff - 40) < 0.5 && angles == 10,
+              QString("curtain frame details: in frame %1, err '%2', bracket parts %3, mullions %4 (holes %5 at %6 off %7), posts %8, angles %9")
+                  .arg(inFrame).arg(bm.feats[0].err).arg(count(bm, f.body3)).arg(mull).arg(holes).arg(hAt).arg(hOff).arg(posts).arg(angles));
+      }
+      {
         // a gable roof 8 x 12 m: prefab trusses, purlins, sheet with ribs, gutters on both eaves
         Model rm;
         Feature rf;

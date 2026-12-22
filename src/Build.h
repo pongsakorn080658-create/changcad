@@ -79,6 +79,17 @@ struct CwLayout {
   QVector<QVector<double>> lines;  // drawn transoms: s0, z0, s1, z1 along the whole wall
   int corner = 0;                  // 0 one mullion, 1 two mullions, 2 corner post
   double cs = 100;
+  QString post;                    // the corner post's section (a library profile, or ALU cs x cs x 3)
+  double csx = 100, csy = 100;     // its size along the side after the corner / across it (into the building)
+  double me0 = 0, me1 = 0;         // the mullions run on past the bottom / top transom
+  double gy = 15, gc = 6, gb = 12; // glass: back face in front of the mullion face; gap to the frame; the frame's middle web
+  double edge() const { return gb / 2 + gc; }  // the glass edge from a member's centre line
+  // stick brackets (two steel angles on the slab / beam face clamping the mullion with a through bolt)
+  double gs = 200;                 // the slab / beam face from the wall line
+  double ba = 100, bb = 120, bt = 8, bh = 150, bo = 85, bd = 12, bp = 2, bae = 60, bad = 10, bsl = 30, bsa = 0, bz = -25;
+  int bn = 1;
+  QVector<double> brkZ;            // each floor's bracket bottom (kept on the mullion)
+  double boltY() const { return gs - bo; }
   int mullions() const;            // mullion lines (unitized: each is two halves)
   int posts() const;
   // the horizontal members of one bay (and one unit band for unitized walls), bottom to top
@@ -99,6 +110,15 @@ bool removeTransomNear(Feature& f, const Model& m, double s, double z, double to
 // the divide tool on a curtain wall. mode 1: a transom through (s, z), across the whole wall or this bay only, level or at
 // an angle (degrees, rising to the right); mode 3: the nearest transom goes. The line added / taken away comes back in line.
 bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, double ang, bool bayOnly, double snap, double line[4], QString* what);
+// a steel angle: its outer corner at heel, leg 1 (a long) along u1, leg 2 (b long) along u2, t thick, h long along w.
+// Holes through the legs: x from the outer corner along the leg, z along w; slot = extra length (0 round), along the
+// leg or along w (vertical)
+struct AngleHole {
+  double x = 0, z = 0, d = 12, slot = 0;
+  bool vertical = false;
+};
+TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t, double h,
+                          const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
 // a strip along the wall from (s0, z0) to (s1, z1), for showing a transom before it is made
 TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0, double s1, double z1);
 // where a point of the wall lies: side, s along the whole wall, height
