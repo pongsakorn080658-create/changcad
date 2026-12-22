@@ -188,6 +188,17 @@ void MatLib::init() {
   add("acrylic", "อะคริลิกใส", PLASTIC, 0xe8f4ff, 0, 0.05, 0.35);
   add("rubber", "ยางดำ", PLASTIC, 0x1e1f22, 0, 0.92);
   add("silicone", "ซิลิโคนฟ้า", PLASTIC, 0x8ecae6, 0, 0.6);
+  add("abs_grey", "พลาสติกเทา", PLASTIC, 0x8a9099, 0, 0.45);
+  add("tpu_black", "ยาง TPU ดำ (พิมพ์ได้)", PLASTIC, 0x232427, 0, 0.85);
+  add("smoke_clear", "พลาสติกใสสีชา (PETG/ฟิล์ม)", PLASTIC, 0x55606b, 0, 0.05, 0.45);
+  const char* ELEC = "อิเล็กทรอนิกส์";
+  add("pcb_green", "แผงวงจรเขียว", ELEC, 0x1f7a3a, 0.1, 0.5);
+  add("pcb_blue", "แผงวงจรน้ำเงิน", ELEC, 0x1d4fa0, 0.1, 0.5);
+  add("pcb_black", "แผงวงจรดำ", ELEC, 0x1b1c1f, 0.1, 0.5);
+  add("pcb_red", "แผงวงจรแดง", ELEC, 0xb5222a, 0.1, 0.5);
+  add("tt_yellow", "มอเตอร์เกียร์เหลือง", ELEC, 0xf2c230, 0, 0.45);
+  add("servo_blue", "เซอร์โวสีฟ้า", ELEC, 0x3a7bd5, 0, 0.35, 0.85);
+  add("cell_blue", "ถ่าน 18650", ELEC, 0x2f6fb5, 0.2, 0.35);
   const char* WOOD = "ไม้";
   add("teak", "ไม้สัก", WOOD, 0xffffff, 0, 0.55, 1, genTexture("teak"), 600);
   add("oak", "ไม้โอ๊ค", WOOD, 0xffffff, 0, 0.55, 1, genTexture("oak"), 600);

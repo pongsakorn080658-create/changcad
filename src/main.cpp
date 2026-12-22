@@ -35,6 +35,13 @@
 #include "IconArt.h"
 #include "Kits.h"
 #include "Alu.h"
+#include "ToyKit.h"
+#include <BRepCheck_Analyzer.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
+#include <StlAPI_Writer.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <QSet>
 #include <QSvgRenderer>
 #include <QPainter>
 #include <QImage>
@@ -149,6 +156,126 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 )";
 
 // Headless checks of the modelling kernel and file formats (used in CI on Windows too).
+static void kitTest(const QString& outDir, const std::function<void(bool, const QString&)>& check, QTextStream& out, bool full) {
+  // toy RC kits: every vehicle with every control builds, parts are valid solids, joints point at real parts
+  QElapsedTimer kt;
+  kt.start();
+  for (const QString& veh : Kit::vehicleIds())
+    for (int ctl : {0, 1, 2, 3}) {
+      // radio shares its parts with Wi-Fi; the quick run (selftest) takes no electronics and the most boards (Nano)
+      if (full ? (ctl == 1 && veh != "car" && veh != "digger") : (ctl == 1 || (ctl == 2 && veh != "car" && veh != "digger"))) continue;
+      Feature kit = Kit::defaults(veh);
+      kit.P["ctl"] = ctl;
+      const QVector<Kit::Item> its = Kit::items(kit);
+      QVector<Feature> steps;
+      for (const Kit::Item& it : its) {
+        Feature f = kit;
+        f.S["role"] = it.role;
+        f.P["i"] = it.i;
+        steps << f;
+      }
+      Kit::warm(steps);
+      int bad = 0, prints = 0, bought = 0;
+      QStringList badNames;
+      TopoDS_Compound all;
+      BRep_Builder bb;
+      bb.MakeCompound(all);
+      for (const Kit::Item& it : its) {
+        Feature f = kit;
+        f.S["role"] = it.role;
+        f.P["i"] = it.i;
+        QString err;
+        QElapsedTimer pt;
+        pt.start();
+        TopoDS_Shape sh = Kit::shape(f, &err);
+        if (pt.elapsed() > 700) out << "  slow " << veh << " " << it.role << "." << it.i << " " << pt.elapsed() << " ms\n";
+        GProp_GProps g;
+        if (!sh.IsNull()) BRepGProp::VolumeProperties(sh, g);
+        const bool ok = !sh.IsNull() && err.isEmpty() && std::abs(g.Mass()) > 1 && BRepCheck_Analyzer(sh).IsValid();
+        if (!ok) {
+          ++bad;
+          badNames << QString("%1.%2 %3").arg(it.role).arg(it.i).arg(err);
+        } else
+          bb.Add(all, sh);
+        (it.printed ? prints : bought)++;
+      }
+      check(bad == 0 && prints > 5, QString("kit %1 ctl %2: %3 printed + %4 bought parts, bad: %5").arg(veh).arg(ctl).arg(prints).arg(bought).arg(badNames.join(", ")));
+      bool jok = true;
+      QSet<QString> have;
+      for (const Kit::Item& it : its) have.insert(it.role + "#" + QString::number(it.i));
+      for (const Kit::JointSpec& j : Kit::joints(kit)) {
+        jok = jok && have.contains(j.role + "#" + QString::number(j.i));
+        if (!j.baseRole.isEmpty()) jok = jok && have.contains(j.baseRole + "#" + QString::number(j.baseI));
+        if (!j.followRole.isEmpty()) jok = jok && have.contains(j.followRole + "#" + QString::number(j.followI));
+      }
+      QHash<QString, int> perPart;
+      for (const Kit::JointSpec& j : Kit::joints(kit)) jok = jok && ++perPart[j.role + "#" + QString::number(j.i)] == 1;
+      check(jok, QString("kit %1 ctl %2: joints point at real parts, one per part").arg(veh).arg(ctl));
+      const QStringList pr = Kit::problems(kit);
+      check(pr.isEmpty(), QString("kit %1 ctl %2 fits a 220 bed: %3").arg(veh).arg(ctl).arg(pr.join(" | ")));
+      if (ctl >= 2) check(Kit::sketch(kit).contains("setup()"), QString("kit %1 ctl %2 has Arduino code").arg(veh).arg(ctl));
+      check(Kit::report(kit).contains("<h"), QString("kit %1 ctl %2 report").arg(veh).arg(ctl));
+    }
+  {
+    // a kit in a model: every part step builds; joints with a swing range survive save and load; a part prints to STL
+    Model km;
+    Feature base = Kit::defaults("truck");
+    base.P["ctl"] = 0;
+    base.P["kit"] = 1;
+    for (const Kit::Item& it : Kit::items(base)) {
+      Feature f = base;
+      f.id = km.newId();
+      f.S["role"] = it.role;
+      f.P["i"] = it.i;
+      f.S["title"] = it.title;
+      f.body = km.addBody(it.title, it.mat);
+      km.feats.push_back(f);
+    }
+    km.rebuild();
+    int errs = 0, shapes = 0;
+    for (const Feature& f : km.feats) {
+      errs += !f.err.isEmpty();
+      shapes += km.shape.contains(f.body) && !km.shape[f.body].IsNull();
+    }
+    check(errs == 0 && shapes == km.feats.size(), QString("kit truck in a model: %1 of %2 parts, %3 errors").arg(shapes).arg(km.feats.size()).arg(errs));
+    QHash<QString, int> seen;
+    bool one = true;
+    for (const Kit::JointSpec& j : Kit::joints(base)) one = one && ++seen[j.role + "#" + QString::number(j.i)] == 1;
+    check(one, "kit truck: one joint per part");
+    Joint jt;
+    jt.id = km.newId();
+    jt.body = km.feats[0].body;
+    jt.swingLo = -10;
+    jt.swingHi = 25;
+    jt.speed = 15;
+    km.joints.push_back(jt);
+    Model back;
+    QString e;
+    back.fromJson(km.toJson(), &e);
+    const Joint* bj = back.jointOf(jt.body);
+    check(bj && bj->swingLo == -10 && bj->swingHi == 25, "joint swing range saved and loaded");
+    double lo = 1e9, hi = -1e9;
+    for (int k = 0; k < 400; ++k) {
+      const double v = km.jointValue(jt, k * 0.01) * 180 / M_PI;
+      lo = std::min(lo, v), hi = std::max(hi, v);
+    }
+    check(std::abs(lo + 10) < 0.5 && std::abs(hi - 25) < 0.5, QString("joint swings between -10 and 25: %1 .. %2").arg(lo).arg(hi));
+    Feature g = base;
+    g.S["role"] = "chassis";
+    g.P["i"] = 0;
+    TopoDS_Shape ps = Kit::printShape(g);
+    Bnd_Box pb;
+    if (!ps.IsNull()) BRepBndLib::Add(ps, pb);
+    double x0 = 0, y0 = 0, z0 = 1, x1 = 0, y1 = 0, z1 = 0;
+    if (!pb.IsVoid()) pb.Get(x0, y0, z0, x1, y1, z1);
+    check(!ps.IsNull() && std::abs(z0) < 0.01, QString("kit part lies on the bed to print: z from %1").arg(z0));
+    const QString stl = QDir(outDir).filePath("kit_chassis.stl");
+    BRepMesh_IncrementalMesh(ps, 0.05, Standard_False, 0.25, Standard_True);
+    check(StlAPI_Writer().Write(ps, stl.toLocal8Bit().constData()) && QFileInfo(stl).size() > 10000, "kit part exported to STL");
+  }
+  out << "kits " << kt.elapsed() << " ms\n";
+}
+
 static int selftest(const QString& outDir) {
   QDir().mkpath(outDir);
   // a Windows GUI program has no console, so the result also goes to selftest.log
@@ -2305,6 +2432,7 @@ static int selftest(const QString& outDir) {
       check(std::abs(ztop - 2000) < 1e-6, QString("OBJ in metres with Y up stands up: top %1").arg(ztop));
     }
   }
+  kitTest(outDir, check, out, false);
   out << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   log << (fails ? "SELFTEST FAILED " : "SELFTEST PASSED ") << fails << "\n";
   return fails ? 1 : 0;
@@ -2407,6 +2535,7 @@ int main(int argc, char** argv) {
   QStringList args;
   for (int i = 1; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
   bool test = args.contains("--selftest");
+  if (args.contains("--kittest")) qputenv("QT_QPA_PLATFORM", "offscreen");
   if (args.contains("--bench-dxf") || args.contains("--icons")) qputenv("QT_QPA_PLATFORM", "offscreen");
   if (test) qputenv("QT_QPA_PLATFORM", "offscreen");
   QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
@@ -2422,6 +2551,14 @@ int main(int argc, char** argv) {
   for (const char* f : {":/fonts/IBMPlexSansThai-Regular.ttf", ":/fonts/IBMPlexSansThai-Medium.ttf", ":/fonts/IBMPlexSansThai-SemiBold.ttf"}) QFontDatabase::addApplicationFont(f);
   if (int bi = args.indexOf("--bench-dxf"); bi >= 0 && bi + 1 < args.size()) return benchDxf(args[bi + 1]);
   if (int ii = args.indexOf("--icons"); ii >= 0 && ii + 1 < args.size()) return iconSheet(args[ii + 1]);
+  if (int ki = args.indexOf("--kittest"); ki >= 0 && ki + 1 < args.size()) {
+    MatLib::get().init();
+    QTextStream out(stdout);
+    int fails = 0;
+    kitTest(args[ki + 1], [&](bool ok, const QString& what) { out << (ok ? "ok   " : "FAIL ") << what << "\n"; out.flush(); fails += !ok; }, out, true);
+    out << (fails ? "KITS FAILED " : "KITS PASSED ") << fails << "\n";
+    return fails ? 1 : 0;
+  }
   if (test) {
     int i = args.indexOf("--selftest");
     QString dir = i + 1 < args.size() && !args[i + 1].startsWith("--") ? args[i + 1] : QDir::tempPath() + "/changcad-selftest";

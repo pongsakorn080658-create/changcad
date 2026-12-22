@@ -237,6 +237,12 @@ bool MainWindow::assignParts(Feature& f) {
     case FT::Pattern: return true;
     case FT::Part: {
       if (f.body) return true;
+      if (f.s("kind") == "rc") {  // a toy vehicle kit part: its own name and colour; printed or bought
+        const QString paint = f.s("paint");
+        f.body = model.addBody(f.s("title", "ชิ้นรถ"), paint.isEmpty() ? f.s("mat", "abs_white") : paint);
+        model.body(f.body)->layer = f.p("printed", 1) > 0.5 ? "ชิ้นพิมพ์ 3D" : "อิเล็กทรอนิกส์ / ของซื้อ";
+        return true;
+      }
       if (f.s("kind") == "angle") f.body = mk("เหล็กฉาก", "steel_galv", "เหล็กฉากยึด");
       else f.body = mk(Model::featureTitle(f), defaultMat(), "ชิ้นส่วน");
       return true;
@@ -3434,6 +3440,10 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
     }
     case FT::Part: {
       QString k = f.s("kind", "shaft");
+      if (k == "rc") {
+        fillKitProps(f, form);
+        break;
+      }
       if (k == "shaft") {
         pnum("Ø ช่วง 1", "d1", 20, 2, 1000, 1, mm); pnum("ยาว ช่วง 1", "l1", 40, 2, 5000, 1, mm);
         pnum("Ø ช่วง 2 (กลาง)", "d2", 30, 2, 1000, 1, mm); pnum("ยาว ช่วง 2", "l2", 60, 2, 5000, 1, mm);

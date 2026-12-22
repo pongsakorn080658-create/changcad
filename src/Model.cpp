@@ -1,5 +1,6 @@
 // ChangCAD - parametric model implementation (OpenCascade).
 #include "Model.h"
+#include "ToyKit.h"
 
 #include <QElapsedTimer>
 #include "Kits.h"
@@ -494,6 +495,7 @@ QString Model::featureTitle(const Feature& f) {
           {"handle", "หูจับ"}, {"lid", "ฝา"}, {"text", "ป้ายอักษร"}, {"loft", "ผิวโค้ง (Loft)"},
           {"divider", "กล่องแบ่งช่อง"}, {"wheel", "ล้อ+เพลา"}, {"joint", "ข้อต่อบานพับ"},
           {"snap", "สแนปล็อก"}, {"pip", "ข้อต่อขยับในชิ้นเดียว"}, {"angle", "เหล็กฉากยึด"}};
+      if (f.s("kind") == "rc") return f.s("title", "ชิ้นรถของเล่น");
       return QString::fromUtf8(pn.value(f.s("kind"), "ชิ้นส่วนสำเร็จรูป"));
     }
   }
@@ -655,7 +657,13 @@ double Model::jointValue(const Joint& j, double t, int depth) const {
       if (f.id == j.follow && f.id != j.id) return j.ratio * jointValue(f, t, depth + 1);
   }
   if (!j.drive) return 0;
-  if (j.type == Joint::Revolute) return j.speed * 2 * M_PI / 60.0 * t;
+  if (j.type == Joint::Revolute) {
+    const double phi = j.speed * 2 * M_PI / 60.0 * t;
+    if (j.swingLo == 0 && j.swingHi == 0) return phi;
+    // back and forth between the two angles (steering, an excavator boom): speed = swings a minute
+    const double sn = std::sin(phi);
+    return (sn >= 0 ? j.swingHi * sn : -j.swingLo * sn) * M_PI / 180.0;
+  }
   // sliding: smooth back and forth over the stroke at the given average speed
   double s = std::max(1e-6, std::abs(j.stroke));
   double period = 2 * s / std::max(1e-6, std::abs(j.speed));
@@ -741,6 +749,7 @@ void Model::rebuild() {
   envelope.clear();
   if (genCache.size() > 4000) genCache.clear();
   int n = stopAt < 0 ? feats.size() : std::min<int>(stopAt, feats.size());
+  Kit::warm(feats.mid(0, n));  // toy kit parts: made on all cores first, then picked up below
   for (int i = 0; i < feats.size(); ++i) feats[i].err.clear();
   static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
   QElapsedTimer pt;
@@ -1315,6 +1324,7 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
     j["drive"] = jt.drive;
     j["speed"] = jt.speed;
     j["stroke"] = jt.stroke;
+    if (jt.swingLo != 0 || jt.swingHi != 0) j["swing"] = arr({jt.swingLo, jt.swingHi});
     if (jt.follow) {
       j["follow"] = jt.follow;
       j["ratio"] = jt.ratio;
@@ -1566,6 +1576,8 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     jt.stroke = j["stroke"].toDouble(50);
     jt.follow = j["follow"].toInt(0);
     jt.ratio = j["ratio"].toDouble(-1);
+    const QJsonArray sw = j["swing"].toArray();
+    if (sw.size() == 2) jt.swingLo = sw[0].toDouble(), jt.swingHi = sw[1].toDouble();
     if (jt.id && jt.body) joints.push_back(jt);
   }
   for (const QJsonValue& v : o["features"].toArray()) {

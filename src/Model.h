@@ -144,6 +144,7 @@ struct Joint {
   double stroke = 50;               // sliding travel, back and forth (mm)
   int follow = 0;                   // joint it is geared to (gears in mesh, rack and pinion)
   double ratio = -1;                // value = ratio x the followed joint's value
+  double swingLo = 0, swingHi = 0;  // turning: swings between these angles (degrees); both 0 = turns round
 };
 
 // A section drawn by the user (from a sketch or a DXF), for members and aluminium profiles.

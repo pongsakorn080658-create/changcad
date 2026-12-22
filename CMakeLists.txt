@@ -23,6 +23,7 @@ add_executable(changcad WIN32 MACOSX_BUNDLE
   src/Build.h src/Build.cpp
   src/MainWindow.h src/MainWindow.cpp src/MainWindowBuild.cpp
   src/IconArt.h src/IconArt.cpp src/Kits.h src/Kits.cpp src/ViewerKits.cpp
+  src/ToyKit.h src/ToyKitIn.h src/ToyKit.cpp src/ToyKitCar.cpp src/ToyKitMore.cpp src/MainWindowKit.cpp
   src/Alu.h src/Alu.cpp src/AluUi.cpp
   src/MeshImport.h src/MeshImport.cpp
   resources/resources.qrc

@@ -172,6 +172,12 @@ bool Model::movePlacement(const QVector<int>& bodies, const gp_Trsf& t, QString*
     if (sketches.contains(g.id)) moveData(g, t);
     else if (g.type == FT::Copy && X.contains(g.src) && !X.contains(g.body)) g.trsf = g.trsf * ti;  // stays put
   }
+  // the joints of the moved parts go along (their axes are in assembly coordinates)
+  for (Joint& j : joints)
+    if (X.contains(j.body)) {
+      j.o.Transform(t);
+      j.d.Transform(t);
+    }
   return true;
 }
 

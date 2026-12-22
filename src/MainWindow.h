@@ -143,6 +143,19 @@ private:
   void addProfileFrom(bool fromDxf);              // a custom aluminium section
   void quickPart(const QString& kind);            // 1-click parametric parts from yellow toolbar
   void checkToySafety();                          // toy safety check (choking hazard / thin walls)
+  // toy vehicle kits (MainWindowKit.cpp): every part is a step (FT::Part, kind "rc") carrying the kit's settings
+  static int kitOf(const Feature& f);             // the kit number of a kit part step, else 0
+  QVector<int> kitSteps(int kitNo) const;         // indexes into model.feats
+  void kitMenu(QWidget* under);                   // pick a vehicle
+  void addVehicleKit(const QString& veh);
+  void makeKitJoints(int kitNo);
+  void editKit(int kitNo, const std::function<void(Feature&)>& edit, const QString& what);
+  void deleteKit(int kitNo);
+  void fillKitProps(const Feature& f, QFormLayout*& form);
+  void showKitReport(int featureId);
+  bool writeKitSketch(const Feature& f, const QString& path);
+  void exportKitSketch(int featureId);
+  void exportKit(int featureId);
 
   Model model;
   Viewer* view = nullptr;

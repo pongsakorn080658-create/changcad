@@ -1,5 +1,6 @@
 // ChangCAD - building, aluminium and sheet parts.
 #include "Build.h"
+#include "ToyKit.h"
 
 #include <QElapsedTimer>
 #include <QLocale>
@@ -4647,7 +4648,14 @@ Parts make(const Feature& f, const Model& m) {
     case FT::Roof: return roof(f, m);
     case FT::Gutter: return gutter(f, m);
     case FT::Opening: return opening(f);
-    case FT::Part: return quickPart(f);
+    case FT::Part: {
+      if (f.s("kind") == "rc") {  // a part of a toy vehicle kit
+        Parts p;
+        p.a = Kit::shape(f, &p.err);
+        return p;
+      }
+      return quickPart(f);
+    }
     default: return Parts();
   }
 }

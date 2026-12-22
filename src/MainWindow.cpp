@@ -1,5 +1,6 @@
 // ChangCAD - main window.
 #include "MainWindow.h"
+#include "ToyKit.h"
 #include "Build.h"
 #include "Alu.h"
 
@@ -309,7 +310,8 @@ const QVector<Ws>& workspaces() {
         {"loft", "ผิวโค้ง", Tool::Select, false, "ต่อผิวโค้งระหว่าง 2 รูป · มาในช่วงที่ 4"},
         {"divider", "แบ่งช่อง", Tool::Select, false, "แบ่งช่องในกล่อง · มาในรอบถัดไป"}}},
       {"toy", "ของเล่น", "ws_toy", "abs_red", 10, 200, 1,
-       {{"brick", "ตัวต่อ", Tool::Brick, true, "คลิกเพื่อวางตัวต่อ ปรับจำนวนปุ่มในแผงค่า"},
+       {{"rccar", "รถบังคับ", Tool::Select, false, "รถบังคับประกอบเอง: รถยนต์ สิบล้อ มอเตอร์ไซค์ แมคโคร · เลือกแผงวงจร (รีโมท / Wi-Fi / บลูทูธ) ได้ชิ้นพิมพ์ 3 มิติ รายการของซื้อ ผังต่อสาย วิธีประกอบ และโค้ด Arduino"},
+        {"brick", "ตัวต่อ", Tool::Brick, true, "คลิกเพื่อวางตัวต่อ ปรับจำนวนปุ่มในแผงค่า"},
         {"wheel", "ล้อ+เพลา", Tool::Select, false, "ล้อพร้อมเพลาและระยะเผื่อ · มาในรอบถัดไป"},
         {"joint", "ข้อต่อ", Tool::Select, false, "บานพับ ลูกหมาก · มาพร้อมหน้าประกอบ"},
         {"snap", "สแนปล็อก", Tool::Select, false, "เขี้ยวล็อกกดติด · มาในรอบถัดไป"},
@@ -1126,8 +1128,11 @@ void MainWindow::rebuildWorkspaceGroup() {
                         .arg(QString::fromUtf8(t.label), tip));
       b->setCheckable(false);
       b->disconnect(SIGNAL(clicked()));
-      connect(b, &QToolButton::clicked, this, [this, kind] {
+      if (kind == "rccar")
+        b->setToolTip(QString("<table width=300><tr><td><b>%1</b><br>%2</td></tr></table>").arg(QString::fromUtf8(t.label), tip));
+      connect(b, &QToolButton::clicked, this, [this, kind, b] {
         if (kind == "safe") checkToySafety();
+        else if (kind == "rccar") kitMenu(b);
         else quickPart(kind);
       });
     } else {
@@ -2413,8 +2418,48 @@ void MainWindow::fillTimeline() {
                                         {FT::Stair, "stair"},     {FT::Opening, "doorset"}, {FT::Clad, "clad"}, {FT::Cut, "cutout"},
                                         {FT::Roof, "roof"},       {FT::Gutter, "roof"}};
   int i = 0;
-  for (const Feature& f : model.feats) {
+  for (int fi = 0; fi < model.feats.size(); ++fi) {
+    const Feature& f = model.feats[fi];
     ++i;
+    // a toy vehicle kit is one chip, not forty
+    const int kit = kitOf(f);
+    if (kit && fi > 0 && kitOf(model.feats[fi - 1]) == kit) continue;
+    if (kit) {
+      int last = fi, errs = 0;
+      while (last + 1 < model.feats.size() && kitOf(model.feats[last + 1]) == kit) ++last;
+      for (int k = fi; k <= last; ++k) errs += !model.feats[k].err.isEmpty();
+      QToolButton* b = new QToolButton;
+      b->setObjectName("chip");
+      b->setText(QString("%1–%2  ชุด%3").arg(i).arg(i + last - fi).arg(Kit::vehicleName(f.s("veh"))));
+      b->setIcon(icon("rc_" + f.s("veh"), 16));
+      b->setIconSize(QSize(16, 16));
+      b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+      b->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+      b->setCheckable(true);
+      bool on = false;
+      for (int k = fi; k <= last; ++k) on |= model.feats[k].id == selFeature;
+      b->setChecked(on);
+      b->setProperty("err", errs > 0);
+      b->setCursor(Qt::PointingHandCursor);
+      b->setToolTip(errs ? QString("มี %1 ชิ้นที่สร้างไม่สำเร็จ").arg(errs) : QString("%1 ชิ้น · คลิกเพื่อตั้งค่าชุดรถ").arg(last - fi + 1));
+      b->setContextMenuPolicy(Qt::CustomContextMenu);
+      const int id = f.id;
+      connect(b, &QToolButton::clicked, this, [this, id] {
+        const Feature* g = model.feat(id);
+        if (g && g->body) selectBody(g->body);
+        else selectFeature(id);
+      });
+      connect(b, &QToolButton::customContextMenuRequested, this, [this, kit, id, b](const QPoint& p) {
+        QMenu m;
+        m.addAction("ตั้งค่าชุดรถ", [this, id] { selectFeature(id); });
+        m.addAction("รายการชิ้น · วิธีประกอบ", [this, id] { showKitReport(id); });
+        m.addAction("ลบทั้งชุด", [this, kit] { deleteKit(kit); });
+        m.exec(b->mapToGlobal(p));
+      });
+      chipsLay->addWidget(b);
+      i += last - fi;
+      continue;
+    }
     QToolButton* b = new QToolButton;
     b->setObjectName("chip");
     b->setText(QString("%1  %2").arg(i).arg(f.name.isEmpty() || f.type != FT::Import ? Model::featureTitle(f) : f.name));
@@ -2950,6 +2995,18 @@ void MainWindow::fillMaterials() {
 static EdgeRef findEdge(const TopoDS_Shape& s, std::function<bool(const EdgeRef&, const TopoDS_Edge&)> pred);
 
 void MainWindow::loadDemo(const QString& which) {
+  if (which.startsWith("rc:")) {  // a toy vehicle kit, e.g. rc:truck or rc:digger:3 (control board 3)
+    const QStringList a = which.split(':');
+    model.clear();
+    model.ws = "toy";
+    setWorkspace("toy", true);
+    addVehicleKit(a.value(1));
+    if (a.size() > 2) editKit(1, [a](Feature& g) { g.P["ctl"] = a[2].toInt(); }, "demo");
+    if (a.size() > 3) editKit(1, [](Feature& g) { g.P["exp"] = 1; }, "demo");
+    dirty = false;
+    setTitle();
+    return;
+  }
   model.clear();
   auto add = [&](Feature f) {
     f.id = model.newId();
@@ -3808,10 +3865,30 @@ void MainWindow::fillAsmProps() {
         });
       });
       form->addRow(QString(), motor);
-      if (rev) spin("ความเร็ว", j->speed, -3000, 3000, 1, " รอบ/นาที", [](Joint& jj, double v) { jj.speed = v; });
+      const bool swing = j->swingLo != 0 || j->swingHi != 0;
+      if (rev) spin(swing ? "จังหวะแกว่ง" : "ความเร็ว", j->speed, -3000, 3000, 1, swing ? " ครั้ง/นาที" : " รอบ/นาที", [](Joint& jj, double v) { jj.speed = v; });
       else spin("ความเร็วเฉลี่ย", j->speed, 0.1, 5000, 1, " มม./วิ", [](Joint& jj, double v) { jj.speed = v; });
     }
     if (!rev) spin("ระยะเลื่อน", j->stroke, -100000, 100000, 1, " มม.", [](Joint& jj, double v) { jj.stroke = v; });
+    if (rev && !j->follow) {
+      // swing back and forth (steering, a boom) instead of turning round
+      QCheckBox* sw = new QCheckBox("แกว่งไปมา (ไม่หมุนรอบ)");
+      sw->setChecked(j->swingLo != 0 || j->swingHi != 0);
+      connect(sw, &QCheckBox::toggled, this, [this, bid, later](bool on) {
+        later("แกว่งไปมา", [this, bid, on] {
+          if (Joint* jj = model.jointOf(bid)) {
+            jj->swingLo = on ? -30 : 0;
+            jj->swingHi = on ? 30 : 0;
+            if (on) jj->speed = std::min(std::abs(jj->speed), 20.0);
+          }
+        });
+      });
+      form->addRow(QString(), sw);
+      if (sw->isChecked()) {
+        spin("มุมต่ำสุด", j->swingLo, -360, 360, 0, "°", [](Joint& jj, double v) { jj.swingLo = v; });
+        spin("มุมสูงสุด", j->swingHi, -360, 360, 0, "°", [](Joint& jj, double v) { jj.swingHi = v; });
+      }
+    }
     auto axisName = [](const gp_Dir& d) {
       if (std::abs(d.X()) > 0.9999) return QString(d.X() > 0 ? "+X" : "−X");
       if (std::abs(d.Y()) > 0.9999) return QString(d.Y() > 0 ? "+Y" : "−Y");
