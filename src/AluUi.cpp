@@ -1254,6 +1254,8 @@ void MainWindow::showWindCheck() {
   sum->setWordWrap(true);
   v->addWidget(sum);
   QLabel* note = new QLabel("คิดแบบคานช่วงเดียวรับแรงแผ่สม่ำเสมอ: แอ่น = 5wL⁴/384EI (E = 70,000 MPa) · หน่วยแรง = M·c/I เทียบ Fy/1.65 · "
+                            "ชิ้นที่ใส่เหล็กเสริม (คำสั่ง Reinforce) คิดรวมกัน: EI = E อลู·I อลู + E เหล็ก·I เหล็ก (200,000 MPa) แบ่งโมเมนต์ตามความแข็ง "
+                            "เหล็กเทียบ 0.6×245 MPa · เหล็กที่สั้นกว่า 90% ของช่วงไม่นับ · "
                             "แรงลม 1 กก./ตร.ม. = 9.81 Pa · เป็นการตรวจเบื้องต้นสำหรับเลือกหน้าตัด งานจริงควรให้วิศวกรรับรอง");
   note->setWordWrap(true);
   note->setObjectName("muted");
@@ -1282,13 +1284,14 @@ void MainWindow::showWindCheck() {
       cell(1, r.sec, false);
       cell(2, n0(r.L));
       cell(3, n0(r.trib));
-      cell(4, nf(r.I / 1e4, 1));
+      // with steel inside: the whole member's I as if all aluminium (E steel / E aluminium ≈ 2.86)
+      cell(4, nf((r.EI > 0 ? r.EI / 70000 : r.I) / 1e4, 1));
       cell(5, nf(r.w * 1000 / 9.80665, 1));
       cell(6, nf(r.delta, 1), true, r.okD ? QColor() : BAD);
       cell(7, nf(r.lim, 1));
       cell(8, r.okD ? "✓ ผ่าน" : "✗ ไม่ผ่าน", false, r.okD ? GOOD : BAD);
-      cell(9, nf(r.sigma, 1), true, r.okS ? QColor() : BAD);
-      cell(10, nf(r.allow, 1));
+      cell(9, r.steel.isEmpty() ? nf(r.sigma, 1) : nf(r.sigma, 1) + " / เหล็ก " + nf(r.sigmaS, 1), true, r.okS ? QColor() : BAD);
+      cell(10, r.steel.isEmpty() ? nf(r.allow, 1) : nf(r.allow, 1) + " / " + nf(r.allowS, 0));
       cell(11, r.okS ? "✓ ผ่าน" : "✗ ไม่ผ่าน", false, r.okS ? GOOD : BAD);
       const QString react = QString("แรงที่จุดยึด %1 กก.").arg(nf(r.reaction / 9.80665, 0));
       cell(12, (r.okD && r.okS) ? react : (r.better.isEmpty() ? QString("ลดช่วง/เพิ่มจุดยึด · ") + react

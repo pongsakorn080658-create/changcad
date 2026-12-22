@@ -1319,6 +1319,8 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
       out.S["kind"] = "reinf";
       out.S["sec"] = spec;
       out.S["in"] = QString("เสามุม ระหว่างด้านที่ %1 กับ %2").arg(i).arg(i + 1);
+      out.P["host"] = f.id;
+      out.S["at"] = QString("p:%1").arg(i);
       out.S["ax"] = QString("%1,%2,%3,%4,%5,%6").arg(A.X(), 0, 'f', 3).arg(A.Y(), 0, 'f', 3).arg(A.Z(), 0, 'f', 3).arg(B.X(), 0, 'f', 3).arg(B.Y(), 0, 'f', 3).arg(B.Z(), 0, 'f', 3);
       out.S["fit"] = QString("%1,%2,%3,%4").arg(hole.left()).arg(hole.top()).arg(hole.right()).arg(hole.bottom());
       out.P["roll"] = rollFor(Z, S.px);
@@ -1348,6 +1350,8 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
       out.S["kind"] = "reinf";
       out.S["sec"] = spec;
       out.S["in"] = QString("มัลเลียน ด้านที่ %1 เส้นที่ %2").arg(i + 1).arg(k + 1);
+      out.P["host"] = f.id;
+      out.S["at"] = QString("m:%1:%2").arg(i).arg(k);
       out.S["ax"] = QString("%1,%2,%3,%4,%5,%6").arg(A.X(), 0, 'f', 3).arg(A.Y(), 0, 'f', 3).arg(A.Z(), 0, 'f', 3).arg(B.X(), 0, 'f', 3).arg(B.Y(), 0, 'f', 3).arg(B.Z(), 0, 'f', 3);
       out.S["fit"] = QString("%1,%2,%3,%4").arg(hole.left()).arg(hole.top()).arg(hole.right()).arg(hole.bottom());
       out.P["roll"] = rollFor(Z, xM);
@@ -1384,6 +1388,8 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
     out.S["kind"] = "reinf";
     out.S["sec"] = spec;
     out.S["in"] = QString("ทรานซัม ด้านที่ %1 ช่องที่ %2 ที่ +%3").arg(i + 1).arg(bay + 1).arg(std::round((cut.zL + cut.zR) / 2));
+    out.P["host"] = f.id;
+    out.S["at"] = QString("t:%1:%2:%3").arg(i).arg(bay).arg(cut.org, 0, 'f', 1);
     out.S["ax"] = QString("%1,%2,%3,%4,%5,%6").arg(A.X(), 0, 'f', 3).arg(A.Y(), 0, 'f', 3).arg(A.Z(), 0, 'f', 3).arg(B.X(), 0, 'f', 3).arg(B.Y(), 0, 'f', 3).arg(B.Z(), 0, 'f', 3);
     out.S["fit"] = QString("%1,%2,%3,%4").arg(hole.left()).arg(hole.top()).arg(hole.right()).arg(hole.bottom());
     out.P["roll"] = rollFor(ax, gp_Dir(xv));

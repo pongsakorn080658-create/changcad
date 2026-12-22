@@ -15,6 +15,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Mat.hxx>
 
 #include <QHash>
@@ -1788,15 +1789,23 @@ QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double 
     c = turned ? std::max(p.box.right() - p.cx, p.cx - p.box.left()) : std::max(p.box.bottom() - p.cy, p.cy - p.box.top());
     return I > 0;
   };
+  const double Es = 200000, allowS = 0.6 * 245;  // steel inside (SS400 / STKR400)
   auto check = [&](WindRow r, const QString& cat) {
     r.w = qq * r.trib;
-    r.delta = 5 * r.w * std::pow(r.L, 4) / (384 * E * r.I);
+    // aluminium and the steel inside bend together: the stiffness adds, the moment is shared by stiffness
+    r.EI = E * r.I + (r.steel.isEmpty() ? 0 : Es * r.Is);
+    r.delta = 5 * r.w * std::pow(r.L, 4) / (384 * r.EI);
     r.lim = limitOf(r.L);
-    r.sigma = r.w * r.L * r.L / 8 * r.c / r.I;
+    const double M = r.w * r.L * r.L / 8;
+    r.sigma = M * (E * r.I / r.EI) * r.c / r.I;
     r.allow = allow;
+    if (!r.steel.isEmpty() && r.Is > 0) {
+      r.sigmaS = M * (Es * r.Is / r.EI) * r.cs / r.Is;
+      r.allowS = allowS;
+    }
     r.reaction = r.w * r.L / 2;
     r.okD = r.delta <= r.lim;
-    r.okS = r.sigma <= r.allow;
+    r.okS = r.sigma <= r.allow && (r.steel.isEmpty() || r.sigmaS <= r.allowS);
     if (!r.okD || !r.okS) {
       // the lightest library section of the same kind that passes
       const double needI = 5 * r.w * std::pow(r.L, 4) / (384 * E * r.lim);
@@ -1809,9 +1818,44 @@ QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double 
         const double kg = secProps(it.spec, m).kgm;
         if (I >= needI && sig <= allow && kg < bestKg) bestKg = kg, r.better = it.label;
       }
-      if (r.better.isEmpty()) r.better = QString("ต้องการ I ≥ %1 ซม⁴ (เพิ่มเหล็กเสริมในมัลเลียน หรือลดระยะช่วง)").arg(n0(std::round(needI / 1e4)));
+      if (!r.steel.isEmpty())
+        r.better = QString("ต้องการ I รวม (เทียบอลูมิเนียม) ≥ %1 ซม⁴ ตอนนี้ %2 · ขยายเหล็กเสริม หรือลดระยะช่วง")
+                       .arg(n0(std::round(needI / 1e4)), n0(std::round(r.EI / E / 1e4)));
+      else if (r.better.isEmpty())
+        r.better = QString("ต้องการ I ≥ %1 ซม⁴ (เพิ่มเหล็กเสริมในมัลเลียน หรือลดระยะช่วง)").arg(n0(std::round(needI / 1e4)));
     }
     out.push_back(r);
+  };
+  // the steel put inside members (reinforce tool): by the curtain wall and place it was put in, or by its axis
+  struct Steel {
+    int host = 0;
+    QString at, spec;
+    gp_Pnt a, b;
+    double len = 0;
+  };
+  QVector<Steel> steels;
+  for (const Feature& f : m.feats) {
+    if (f.off || f.type != FT::Member || f.s("kind") != "reinf" || f.p3.size() != 2) continue;
+    Steel st;
+    st.host = int(std::lround(f.p("host"))), st.at = f.s("at"), st.spec = f.s("sec");
+    st.a = f.p3[0], st.b = f.p3[1], st.len = st.a.Distance(st.b);
+    steels.push_back(st);
+  }
+  // the steel's I the same way as the aluminium's (its spec is drawn in the profile's own placed axes)
+  auto steelIn = [&](WindRow& r, const Steel* st, bool weak) {
+    if (!st) return;
+    SecProps p = secProps(st->spec, m);
+    if (!p.ok) return;
+    const bool useY = weak ? p.iyy < p.ixx : false;
+    r.steel = st->spec;
+    r.Is = useY ? p.iyy : p.ixx;
+    r.cs = useY ? std::max(p.box.right() - p.cx, p.cx - p.box.left()) : std::max(p.box.bottom() - p.cy, p.cy - p.box.top());
+  };
+  // steel too short for the span does not count
+  auto steelAt = [&](int host, const QString& at, double L) -> const Steel* {
+    for (const Steel& st : steels)
+      if (st.host == host && st.at == at && st.len >= 0.9 * L) return &st;
+    return nullptr;
   };
   for (const Feature& f : m.feats) {
     if (f.off) continue;
@@ -1846,30 +1890,90 @@ QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double 
       }
       double floor = 0;
       for (int k = 0; k < c.levels.size(); ++k) floor = std::max(floor, (k + 1 < c.levels.size() ? c.levels[k + 1] : c.H) - c.levels[k]);
-      WindRow r;
-      r.what = QString("มัลเลียน ผนังกระจก%1 · ช่วงชั้น").arg(unit ? "ยูนิไทซ์" : "");
-      r.sec = libLabel(ms);
-      r.L = unit ? floor - c.ug : floor;
-      r.trib = bay;
-      // unitized: the two halves together work about like the whole box
-      if (bendProps(ms, int(std::lround(f.p("mrot") / 90)), r.I, r.c)) check(r, "มัลเลียน / ทรานซัม");
-      if (c.posts() > 0) {
-        WindRow p;
-        p.what = "เสามุม ผนังกระจก · ช่วงชั้น";
-        QString post = c.post;
-        for (const Build::CwSide& S : c.sides)
-          if (S.c0 && !S.cpSpec.isEmpty()) post = S.cpSpec;
-        p.sec = "เสามุม · " + libLabel(post);
-        p.L = r.L;
-        p.trib = bay;  // half a bay on each side, at an angle: about one bay
-        if (bendProps(post, 0, p.I, p.c)) check(p, "มัลเลียน / ทรานซัม");
+      const double Lm = unit ? floor - c.ug : floor;
+      // each mullion carries half the bay either side of it; the ones with steel inside apart, by their steel
+      QMap<QString, double> tribBy;  // steel spec ("" = none) -> the widest glass any such mullion carries
+      for (int i = 0; i < c.sides.size(); ++i) {
+        const Build::CwSide& S = c.sides[i];
+        for (int k = 0; k < S.pos.size(); ++k) {
+          if (!S.mull[k]) continue;
+          double tr = 0;
+          if (k > 0) tr += (S.pos[k] - S.pos[k - 1]) / 2;
+          else if (S.c0 && i > 0) tr += (c.sides[i - 1].pos.last() - c.sides[i - 1].pos.value(c.sides[i - 1].pos.size() - 2)) / 2;
+          if (k + 1 < S.pos.size()) tr += (S.pos[k + 1] - S.pos[k]) / 2;
+          else if (S.c1 && i + 1 < c.sides.size() && c.sides[i + 1].pos.size() > 1) tr += c.sides[i + 1].pos[1] / 2;
+          const Steel* st = unit ? nullptr : steelAt(f.id, QString("m:%1:%2").arg(i).arg(k), Lm);
+          const QString key = st ? st->spec : QString();
+          tribBy[key] = std::max(tribBy.value(key), tr);
+        }
       }
-      if (band > 0) {
+      if (tribBy.isEmpty()) tribBy[QString()] = bay;
+      for (auto it = tribBy.begin(); it != tribBy.end(); ++it) {
+        WindRow r;
+        r.what = QString("มัลเลียน ผนังกระจก%1 · ช่วงชั้น%2").arg(unit ? "ยูนิไทซ์" : "", it.key().isEmpty() ? QString() : QString(" · มีเหล็กเสริม"));
+        r.sec = libLabel(ms) + (it.key().isEmpty() ? QString() : " + เหล็กเสริม " + it.key());
+        r.L = Lm;
+        r.trib = it.value();
+        Steel tmp;
+        tmp.spec = it.key();
+        if (!it.key().isEmpty()) steelIn(r, &tmp, false);
+        // unitized: the two halves together work about like the whole box
+        if (bendProps(ms, int(std::lround(f.p("mrot") / 90)), r.I, r.c)) check(r, "มัลเลียน / ทรานซัม");
+      }
+      if (c.posts() > 0) {
+        for (int i = 0; i < c.sides.size(); ++i) {
+          const Build::CwSide& S = c.sides[i];
+          if (!S.c0 || S.cpSpec.isEmpty()) continue;
+          WindRow p;
+          p.what = QString("เสามุม ผนังกระจก · ช่วงชั้น (ด้าน %1/%2)").arg(i).arg(i + 1);
+          p.sec = "เสามุม · " + libLabel(S.cpSpec);
+          p.L = Lm;
+          // half a bay on each side, at an angle: about one bay
+          p.trib = (S.pos.size() > 1 ? S.pos[1] / 2 : bay / 2) + (i > 0 && c.sides[i - 1].pos.size() > 1 ? (c.sides[i - 1].L - c.sides[i - 1].pos.value(c.sides[i - 1].pos.size() - 2)) / 2 : bay / 2);
+          if (const Steel* st = steelAt(f.id, QString("p:%1").arg(i), Lm)) {
+            steelIn(p, st, false);
+            p.sec += " + เหล็กเสริม " + st->spec;
+          }
+          if (bendProps(S.cpSpec, 0, p.I, p.c)) check(p, "มัลเลียน / ทรานซัม");
+        }
+      }
+      // transoms: the one that bends most (glass band × span⁴), and apart any with steel inside
+      struct TrG {
+        double band = 0, span = 0;
+      };
+      QMap<QString, TrG> trBy;
+      for (int i = 0; i < c.sides.size(); ++i) {
+        const Build::CwSide& S = c.sides[i];
+        for (int k = 0; k + 1 < S.pos.size(); ++k) {
+          const double run = S.pos[k + 1] - S.pos[k];
+          if (run - c.wM < 1) continue;
+          for (int b = 0; b < c.bands(); ++b) {
+            const QVector<Build::CwCut> cuts = c.cuts(i, k, unit ? b : -1);
+            for (int j = 0; j < cuts.size(); ++j) {
+              if (cuts[j].kind >= 2) continue;
+              auto mid = [&](int q) { return (cuts[q].zL + cuts[q].zR) / 2; };
+              const double below = j > 0 ? mid(j) - mid(j - 1) : 0, above = j + 1 < cuts.size() ? mid(j + 1) - mid(j) : 0;
+              const double slope = (cuts[j].zR - cuts[j].zL) / run;
+              const double bd = (below + above) / 2, sp = (run - c.wM) * std::sqrt(1 + slope * slope);
+              const Steel* st = unit ? nullptr : steelAt(f.id, QString("t:%1:%2:%3").arg(i).arg(k).arg(cuts[j].org, 0, 'f', 1), sp);
+              TrG& g = trBy[st ? st->spec : QString()];
+              if (bd * std::pow(sp, 4) > g.band * std::pow(g.span, 4)) g.band = bd, g.span = sp;
+            }
+          }
+        }
+      }
+      (void)band;
+      (void)span;
+      for (auto it = trBy.begin(); it != trBy.end(); ++it) {
+        if (it.value().band <= 0) continue;
         WindRow t;
-        t.what = "ทรานซัม ผนังกระจก · ช่องกว้างสุด";
-        t.sec = libLabel(ts);
-        t.L = span;
-        t.trib = band;
+        t.what = QString("ทรานซัม ผนังกระจก · ช่องที่แอ่นมากสุด%1").arg(it.key().isEmpty() ? QString() : QString(" · มีเหล็กเสริม"));
+        t.sec = libLabel(ts) + (it.key().isEmpty() ? QString() : " + เหล็กเสริม " + it.key());
+        t.L = it.value().span;
+        t.trib = it.value().band;
+        Steel tmp;
+        tmp.spec = it.key();
+        if (!it.key().isEmpty()) steelIn(t, &tmp, false);
         if (bendProps(ts, int(std::lround(f.p("trot") / 90)), t.I, t.c)) check(t, "มัลเลียน / ทรานซัม");
       }
     } else if (f.type == FT::Opening && hasGrid(f)) {
@@ -1913,6 +2017,19 @@ QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double 
       // which way the wind takes it is not known: the weaker way
       r.I = std::min(p.ixx, p.iyy);
       r.c = p.ixx <= p.iyy ? std::max(p.box.bottom() - p.cy, p.cy - p.box.top()) : std::max(p.box.right() - p.cx, p.cx - p.box.left());
+      // steel inside it: on its axis, most of its length
+      for (const Steel& st : steels) {
+        const gp_Lin ln(f.p3[0], gp_Dir(d));
+        if (st.len < 0.9 * r.L || ln.Distance(st.a) > 5 || ln.Distance(st.b) > 5) continue;
+        SecProps q = secProps(st.spec, m);
+        if (!q.ok) continue;
+        const bool useY = !(p.ixx <= p.iyy);
+        r.steel = st.spec;
+        r.Is = useY ? q.iyy : q.ixx;
+        r.cs = useY ? std::max(q.box.right() - q.cx, q.cx - q.box.left()) : std::max(q.box.bottom() - q.cy, q.cy - q.box.top());
+        r.sec += " + เหล็กเสริม " + st.spec;
+        break;
+      }
       check(r, "กล่อง (ท่อเหลี่ยม)");
     }
   }

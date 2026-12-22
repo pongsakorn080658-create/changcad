@@ -205,6 +205,11 @@ struct WindRow {
   double reaction = 0;         // at each support (N)
   bool okD = true, okS = true;
   QString better;              // a library section that passes, if this one does not
+  // steel inside, bending with the aluminium (same deflection, each takes its share by stiffness EI)
+  QString steel;               // its section, empty = none
+  double Is = 0, cs = 0;       // its I (mm⁴) and outer fibre (mm)
+  double sigmaS = 0, allowS = 0;
+  double EI = 0;               // the whole member's stiffness (N·mm²)
 };
 // q: wind pressure kPa · lim: 0 = L/175 (≤ 19 mm), 1 = L/240, 2 = L/360 · fy: alloy yield (MPa) · tribMember: width for loose members
 QVector<WindRow> windCheck(const Model& m, double q, int lim, double fy, double tribMember);

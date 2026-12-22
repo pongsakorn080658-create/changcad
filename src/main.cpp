@@ -760,6 +760,24 @@ static int selftest(const QString& outDir) {
           if (p.spec == rM.s("sec") || p.spec == rT.s("sec") || p.spec == rA.s("sec")) steel += p.qty;
         bool errs = false;
         for (const Feature& f : rm.feats) errs |= !f.err.isEmpty();
+        // the wind check counts the steel: a reinforced mullion row bends less than the plain one (EI adds)
+        {
+          Model wm2 = rm;
+          for (Feature& g : wm2.feats)
+            if (g.s("kind") == "reinf" && g.s("at").startsWith("m:")) g.P["len"] = 3500, g.P["a0"] = 0, Build::reinfPlace(g);
+          double dPlain = 0, dSteel = 0, eiSteel = 0, iAl = 0;
+          for (const Alu::WindRow& w : Alu::windCheck(wm2, 1.0, 0, 110, 1200)) {
+            if (!w.what.startsWith("มัลเลียน")) continue;
+            if (w.steel.isEmpty()) dPlain = w.delta / w.trib;
+            else dSteel = w.delta / w.trib, eiSteel = w.EI, iAl = w.I;
+            if (!w.steel.isEmpty()) {
+              Alu::SecProps sp = Alu::secProps(w.steel, wm2);
+              const double want = 70000 * iAl + 200000 * sp.ixx;
+              check(std::abs(eiSteel - want) < want * 1e-6 && w.sigmaS > 0, QString("wind: mullion + steel EI %1 (hand %2), steel stress %3").arg(eiSteel).arg(want).arg(w.sigmaS));
+            }
+          }
+          check(dPlain > 0 && dSteel > 0 && dSteel < dPlain * 0.8, QString("wind: reinforced mullion bends less %1 < %2 per mm of glass").arg(dSteel).arg(dPlain));
+        }
         check(okM && okT && okA && fitM && fitT && std::abs(lenM - 1200) < 0.01 && cM >= 0 && cM < 1 && cT >= 0 && cT < 1 && cA >= 0 && cA < 1 && steel == 3 && !errs,
               QString("reinforcement inside: mullion %1 (%2), transom %3 (%4), profile %5 (%6), clash %7 / %8 / %9, listed %10 %11")
                   .arg(okM).arg(rM.s("sec")).arg(okT).arg(rT.s("sec")).arg(okA).arg(rA.s("sec"))
