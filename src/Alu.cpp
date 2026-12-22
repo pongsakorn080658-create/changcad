@@ -1121,19 +1121,30 @@ QVector<HwRow> hardware(const Model& m) {
       const bool unit = f.p("sys") > 0.5, brackets = f.p("br", 1) > 0.5;
       const Build::CwLayout c = Build::curtainLayout(f, m);
       const double gt = c.gt;
-      const int lines = c.mullions() + c.posts(), floors = c.levels.size(), ml = c.mullions(), pl = c.posts();
+      const int lines = c.mullions() + c.posts(), floors = c.levels.size();
       int male = 0, female = 0;
       unitHalves(c, male, female);
       if (brackets) {
         if (!unit) {
+          // every bracket as placed: angles on the mullions, bent plates on the corner posts (some left out by hand)
+          int angles = 0, plates = 0, bolts = 0;
+          for (int i = 0; i < c.sides.size(); ++i)
+            for (int k = 0; k < c.sides[i].pos.size(); ++k) {
+              const bool post = c.corner == 2 && k == 0 && c.sides[i].c0;
+              for (const Build::CwLayout::Brk& b : c.bracketsAt(i, k)) {
+                const int n = (b.left ? 1 : 0) + (b.right ? 1 : 0);
+                (post ? plates : angles) += n;
+                bolts += n > 0 ? 1 : 0;
+              }
+            }
           const QString ang = QString("L %1×%2×%3 ยาว %4%5").arg(n0(c.ba), n0(c.bb), n0(c.bt), n0(c.bh), c.bsl > 0 ? QString(" รูสลอต") : QString());
-          add(G2, "เหล็กฉากยึดมัลเลียน ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", ang, "ตัว", 2 * ml * floors, who);
-          if (pl > 0)
+          add(G2, "เหล็กฉากยึดมัลเลียน ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", ang, "ตัว", angles, who);
+          if (plates > 0)
             add(G2, "เพลทเหล็กพับยึดเสามุม ยึดหน้าคานด้านละแผ่น (ชุบกัลวาไนซ์)",
-                QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(c.bt), n0(c.ba), n0(c.bb), n0(c.bh)), "แผ่น", 2 * pl * floors, who);
-          add(G2, "สลักเกลียวทะลุเสา + แหวน + น็อต", QString("M%1 × %2").arg(n0(c.bd)).arg(n0(std::ceil((c.wM + 2 * (c.bp + c.bt) + 30) / 10) * 10)), "ชุด", lines * floors, who);
-          add(G2, "พุกเหล็ก / พุกเคมี ยึดหน้าคาน", QString("M%1").arg(n0(c.bad)), "ตัว", 2 * c.bn * lines * floors, who);
-          add(G2, "แผ่นรองกันกัดกร่อน (EPDM / PVC) ระหว่างเหล็กกับอลูมิเนียม", "", "แผ่น", 2 * lines * floors, who);
+                QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(c.bt), n0(c.ba), n0(c.bb), n0(c.bh)), "แผ่น", plates, who);
+          add(G2, "สลักเกลียวทะลุเสา + แหวน + น็อต", QString("M%1 × %2").arg(n0(c.bd)).arg(n0(std::ceil((c.wM + 2 * (c.bp + c.bt) + 30) / 10) * 10)), "ชุด", bolts, who);
+          add(G2, "พุกเหล็ก / พุกเคมี ยึดหน้าคาน", QString("M%1").arg(n0(c.bad)), "ตัว", c.bn * (angles + plates), who);
+          add(G2, "แผ่นรองกันกัดกร่อน (EPDM / PVC) ระหว่างเหล็กกับอลูมิเนียม", "", "แผ่น", angles + plates, who);
         } else {
           add(G2, "ชุดขาแขวนยูนิต (anchor) บนขอบพื้น", "", "ชุด", lines * floors, who);
           add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * lines * floors, who);
@@ -1452,13 +1463,14 @@ QVector<Piece> pieces(const Model& m) {
       int male = 0, female = 0;
       unitHalves(c, male, female);
       const bool brk = f.p("br", 1) > 0.5 && !unit;
-      // holes for the bracket bolts through the mullion (and post) where the brackets are put
-      auto boltHoles = [&](double z0, double z1, double y0, double y1) {
+      // holes for the bracket bolts through one mullion where its brackets are put
+      auto boltHoles = [&](int side, int line, double z0, double z1, double y0, double y1) {
         QVector<Hole> hs;
         const double mid = (y0 + y1) / 2;
         if (!brk || c.boltY() < y0 + 3 || c.boltY() > y1 - 3) return hs;
-        for (double zb : c.brkZ) {
-          const double zc = zb + c.bh / 2;
+        for (const Build::CwLayout::Brk& b : c.bracketsAt(side, line)) {
+          if (!b.left && !b.right) continue;
+          const double zc = b.z0 + c.bh / 2;
           if (zc < z0 || zc >= z1) continue;
           Hole h;
           h.at = zc - z0;
@@ -1476,8 +1488,13 @@ QVector<Piece> pieces(const Model& m) {
           // the bottom / top piece runs on past the end transoms when set
           if (k == 0) z0 -= c.me0;
           if (k + 1 == nl) z1 += c.me1;
-          piece("", ms, pm.kgm, z1 - z0, c.mullions());
-          if (c.mullions() > 0) raw.last().holes = boltHoles(z0, z1, 0, c.dM);
+          // each mullion on its own (its bracket holes may differ); the same ones come together in the list
+          for (int i = 0; i < c.sides.size(); ++i)
+            for (int q = 0; q < c.sides[i].pos.size(); ++q) {
+              if (!c.sides[i].mull[q]) continue;
+              piece("", ms, pm.kgm, z1 - z0, 1);
+              raw.last().holes = boltHoles(i, q, z0, z1, 0, c.dM);
+            }
         } else if (mf) {
           piece("มัลเลียนยูนิต ตัวผู้ · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male);
           piece("มัลเลียนยูนิต ตัวเมีย · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, female);
@@ -1486,7 +1503,8 @@ QVector<Piece> pieces(const Model& m) {
         }
         // corner posts (one section per corner, its turn in the name): a hole across for the bracket bolt
         if (c.corner == 2)
-          for (const Build::CwSide& S : c.sides) {
+          for (int si = 0; si < c.sides.size(); ++si) {
+            const Build::CwSide& S = c.sides[si];
             if (!S.c0 || S.cpSpec.isEmpty()) continue;
             const double zz0 = z0, zz1 = z1;
             const int before = raw.size();
@@ -1494,8 +1512,9 @@ QVector<Piece> pieces(const Model& m) {
                                                       : libLabel(S.cpSpec)),
                   S.cpSpec, secProps(S.cpSpec, m).kgm, unit ? zz1 - zz0 - c.ug : zz1 - zz0, 1);
             if (raw.size() == before || !brk) continue;
-            for (double zb : c.brkZ) {
-              const double zc = zb + c.bh / 2;
+            for (const Build::CwLayout::Brk& b : c.bracketsAt(si, 0)) {
+              if (!b.left && !b.right) continue;
+              const double zc = b.z0 + c.bh / 2;
               if (zc < zz0 || zc >= zz1) continue;
               Hole h;
               h.at = zc - zz0;

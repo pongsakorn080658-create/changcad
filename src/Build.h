@@ -140,7 +140,23 @@ struct CwLayout {
   double gs = 200;                 // the slab / beam face from the wall line
   double ba = 100, bb = 120, bt = 8, bh = 150, bo = 85, bd = 12, bp = 2, bae = 60, bad = 10, bsl = 30, bsa = 0, bz = -25;
   int bn = 1;
-  QVector<double> brkZ;            // each floor's bracket bottom (kept on the mullion)
+  QVector<double> brkZ;            // each bracket level's bottom as wanted: every floor, then the top (kept on the mullions)
+  // one mullion's bracket at one level (or all its levels: lv -1) changed by hand: an angle left out / put back
+  // (-1 = as by default), moved up / down
+  struct BrkSet {
+    int side = 0, k = 0, lv = -1, left = -1, right = -1;
+    double dz = 0;
+  };
+  QVector<BrkSet> brkSets;
+  struct Brk {
+    int lv = 0;
+    double z0 = 0;                 // its bottom
+    bool left = true, right = true;  // the angle before / after the line (along the side); a corner post: its two plates
+    bool moved = false;            // moved off where it was wanted, clear of a transom
+  };
+  // the brackets on mullion line k of a side (k = 0 at a corner post: the post), every level: clear of the transoms
+  // there (unless the mullion runs on past them), only the inside angle on an end mullion; changes by hand applied
+  QVector<Brk> bracketsAt(int side, int k) const;
   double boltY() const { return gs - bo; }
   int mullions() const;
   // where a bay's transoms start and end along its side: at the mullion faces, a corner post's face, or past the
@@ -170,6 +186,12 @@ bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, doubl
 bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& bottom, CwCut& top);
 // put, change or take out (kind 0) the window of a cell
 void curtainSetVent(Feature& f, const CwLayout::Vent& v);
+// a bracket changed by hand (lv -1: every level of that mullion); all -1 / 0 takes the change away
+void curtainSetBracket(Feature& f, const CwLayout::BrkSet& b);
+// a box round one bracket's angle (sd -1 / 1: before / after the line), to show it picked
+TopoDS_Shape curtainBracketBox(const Feature& f, const Model& m, int side, int k, int lv, int sd);
+// the bracket nearest a point of the wall (s along the whole wall, z up): its mullion line and level, which angle
+bool curtainBracketAt(const Feature& f, const Model& m, double s, double z, int& side, int& k, int& lv, bool& leftOne);
 QStringList ventKinds();  // names for kind 1, 2, 3
 // a steel angle: its outer corner at heel, leg 1 (a long) along u1, leg 2 (b long) along u2, t thick, h long along w.
 // Holes through the legs: x from the outer corner along the leg, z along w; slot = extra length (0 round), along the

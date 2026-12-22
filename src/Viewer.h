@@ -279,6 +279,7 @@ public:
   // the divide tool's picked transom (mode 5): its wall, side, bay and centre before any change
   int cwSelF = 0, cwSelSide = -1, cwSelBay = -1;
   double cwSelOrg = 0;
+  int cwBrkK = -1, cwBrkLv = -1, cwBrkSd = 0;  // the bracket picked (divide tool, brackets): its line, level, angle
   void showCwSel();
 private:
   double cwS = 0, cwZ = 0;

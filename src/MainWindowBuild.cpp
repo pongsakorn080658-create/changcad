@@ -1566,9 +1566,88 @@ void MainWindow::fillToolSettings() {
       sub->setText("แบ่งกรอบประตูหน้าต่าง / ผนังกระจก เป็นช่อง");
       tchoice("คลิกแล้ว", "div.mode",
               {"เพิ่มเสากลาง (แบ่งแนวตั้ง)", "เพิ่มคานกลาง / ทรานซัม", "เปลี่ยนชนิดช่อง", "ลบเส้นแบ่ง / ทรานซัม", "ลากทรานซัม 2 จุด (ผนังกระจก)",
-               "เลือกทรานซัม เปลี่ยนโปรไฟล์ / ระดับ (ผนังกระจก)"},
-              {0, 1, 2, 3, 4, 5}, true);
+               "เลือกทรานซัม เปลี่ยนโปรไฟล์ / ระดับ (ผนังกระจก)", "เหล็กยึด: คลิกเอาออก / ใส่คืน / เลื่อน (ผนังกระจก)"},
+              {0, 1, 2, 3, 4, 5, 6}, true);
       const int dm = int(std::lround(view->tp.value("div.mode")));
+      const Feature* bwf = dm == 6 && view->cwSelF ? model.feat(view->cwSelF) : nullptr;
+      if (bwf && view->cwBrkK >= 0) {
+        // the picked bracket: its two angles, moved up / down, this level or every level of the line
+        const Build::CwLayout c = Build::curtainLayout(*bwf, model);
+        const QVector<Build::CwLayout::Brk> bs = c.bracketsAt(view->cwSelSide, view->cwBrkK);
+        if (view->cwBrkLv >= 0 && view->cwBrkLv < bs.size()) {
+          const Build::CwLayout::Brk b = bs[view->cwBrkLv];
+          const int fid = bwf->id, sd = view->cwSelSide, k = view->cwBrkK, lv = view->cwBrkLv;
+          Build::CwLayout::BrkSet cur;
+          cur.side = sd, cur.k = k, cur.lv = lv;
+          for (const Build::CwLayout::BrkSet& o : c.brkSets)
+            if (o.side == sd && o.k == k && o.lv == lv) cur = o;
+          const bool post = c.corner == 2 && k == 0 && c.sides[sd].c0;
+          QLabel* hd = new QLabel(QString("<b>เหล็กยึดที่เลือก</b> ด้าน %1 %2 ระดับที่ %3 · ล่างเหล็กที่ +%4%5")
+                                      .arg(sd + 1).arg(post ? QString("เสามุม") : QString("เสาเส้นที่ %1").arg(k + 1)).arg(lv + 1)
+                                      .arg(num(std::round(b.z0))).arg(b.moved ? QString(" (หลบทรานซัม)") : QString()));
+          hd->setWordWrap(true);
+          form->addRow(hd);
+          QCheckBox* lc = new QCheckBox(post ? "เพลทฝั่งด้านก่อนมุม" : "ฉากฝั่งซ้าย (ก่อนเสา)");
+          QCheckBox* rc = new QCheckBox(post ? "เพลทฝั่งด้านหลังมุม" : "ฉากฝั่งขวา (หลังเสา)");
+          lc->setChecked(b.left);
+          rc->setChecked(b.right);
+          form->addRow(lc);
+          form->addRow(rc);
+          QDoubleSpinBox* dz = new QDoubleSpinBox;
+          dz->setRange(-5000, 5000);
+          dz->setDecimals(0);
+          dz->setSuffix(mm);
+          dz->setValue(cur.dz);
+          dz->setToolTip("เลื่อนเหล็กยึดขึ้น (+) / ลง (−) จากที่โปรแกรมวางให้");
+          form->addRow("เลื่อนขึ้น / ลง", dz);
+          QComboBox* sc = new QComboBox;
+          sc->addItems({"เฉพาะระดับนี้", "ทุกระดับของเสาเส้นนี้"});
+          form->addRow("ใช้กับ", sc);
+          QWidget* bw = new QWidget;
+          QHBoxLayout* bl = new QHBoxLayout(bw);
+          bl->setContentsMargins(0, 0, 0, 0);
+          QPushButton* ap = new QPushButton("ใช้");
+          ap->setObjectName("primary");
+          QPushButton* rs = new QPushButton("คืนค่าเดิม");
+          bl->addWidget(ap);
+          bl->addWidget(rs);
+          form->addRow(bw);
+          auto apply = [this, fid, sd, k, lv, lc, rc, dz, sc](bool reset) {
+            Feature* g0 = model.feat(fid);
+            if (!g0) return;
+            Feature g = *g0;
+            const bool all = sc->currentIndex() == 1;
+            Build::CwLayout::BrkSet b;
+            b.side = sd, b.k = k, b.lv = all ? -1 : lv;
+            if (all) {
+              // the levels' own changes give way to the one for the whole line
+              Build::CwLayout::BrkSet one = b;
+              const Build::CwLayout c = Build::curtainLayout(g, model);
+              for (int q = 0; q < c.brkZ.size(); ++q) {
+                one.lv = q;
+                Build::curtainSetBracket(g, one);
+              }
+            }
+            if (!reset) b.left = lc->isChecked() ? 1 : 0, b.right = rc->isChecked() ? 1 : 0, b.dz = dz->value();
+            Build::curtainSetBracket(g, b);
+            emit view->editFeature(g, reset ? QString("คืนเหล็กยึดเป็นค่าเดิม") : QString("แก้เหล็กยึด%1").arg(all ? " ทุกระดับของเสานี้" : ""));
+          };
+          connect(ap, &QPushButton::clicked, this, [apply] { apply(false); });
+          connect(rs, &QPushButton::clicked, this, [apply] { apply(true); });
+        }
+      }
+      if (dm == 6 && view->cwSelF && model.feat(view->cwSelF) && !model.feat(view->cwSelF)->s("brk").isEmpty()) {
+        const int fid = view->cwSelF;
+        QPushButton* all = new QPushButton("คืนเหล็กยึดทั้งผนังเป็นค่าเดิม");
+        connect(all, &QPushButton::clicked, this, [this, fid] {
+          Feature* g0 = model.feat(fid);
+          if (!g0) return;
+          Feature g = *g0;
+          g.S.remove("brk");
+          emit view->editFeature(g, "คืนเหล็กยึดทั้งผนังเป็นค่าเดิม");
+        });
+        form->addRow(all);
+      }
       const Feature* cwf = dm == 5 && view->cwSelF ? model.feat(view->cwSelF) : nullptr;
       if (cwf) {
         // the picked transom: its profile and level, for this bay or this level in every bay
@@ -1819,7 +1898,8 @@ void MainWindow::fillToolSettings() {
                              "แต่ละช่องเป็น ช่องแสงติดตาย บานเลื่อน บานเปิด บานกระทุ้ง หรือบานประตู (แถวล่าง)<br><br>"
                              "<b>ผนังกระจก</b> เพิ่มคานกลาง = คลิกที่ความสูงที่ต้องการ (ทั้งแนว หรือเฉพาะช่อง ใส่มุมเอียงได้) · "
                              "ลากทรานซัม 2 จุด = คลิกต้นและปลาย ได้ทรานซัมเอียงตามเส้น · ลบ = ชี้ที่ทรานซัมแล้วคลิก · "
-                             "เลือกทรานซัม = คลิกทรานซัมช่องไหนก็ได้ (คานบน/ล่างด้วย) แล้วเปลี่ยนโปรไฟล์ (เช่น กรอบบานกระทุ้งแทนทรานซัม) และระดับ · Ctrl+Z ย้อนได้");
+                             "เลือกทรานซัม = คลิกทรานซัมช่องไหนก็ได้ (คานบน/ล่างด้วย) แล้วเปลี่ยนโปรไฟล์ (เช่น กรอบบานกระทุ้งแทนทรานซัม) และระดับ · "
+                             "เหล็กยึด = คลิกที่เหล็กฉากเพื่อเอาออก คลิกอีกทีใส่คืน เลื่อนระดับได้ · Ctrl+Z ย้อนได้");
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);

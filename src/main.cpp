@@ -548,7 +548,8 @@ static int selftest(const QString& outDir) {
     check(std::abs(vol(sl2.body) - beamV) < beamV * 1e-4, QString("slab with edge beam %1 ~ %2").arg(vol(sl2.body)).arg(beamV));
     check(solids(cw.body) == 3 + 6, QString("stick curtain wall: 3 mullions + 6 transoms (%1)").arg(solids(cw.body)));
     check(solids(cw.body2) == 4, QString("stick curtain wall: 4 glass panes (%1)").arg(solids(cw.body2)));
-    check(solids(cw.body3) == 15 + 12, QString("stick curtain wall: 2 angles + bolt + 2 slab anchors with nuts per mullion (%1)").arg(solids(cw.body3)));
+    // top and bottom of each mullion: angle + anchor with nut each side (inside only at the ends) and a bolt with two nuts
+    check(solids(cw.body3) == 2 * (6 + 9 + 6), QString("stick curtain wall: brackets top and bottom, end mullions from the inside only (%1)").arg(solids(cw.body3)));
     check(solids(cu.body2) == 6, QString("unitized: 6 glass panes (%1)").arg(solids(cu.body2)));
     check(solids(cu.body3) == 3 * 2 * 2 + 3 * 2 * 2 * 2, QString("unitized: anchors with 2 bolts + nuts at 2 levels (%1)").arg(solids(cu.body3)));
     check(solids(cu.body) > 20, QString("unitized: split mullions, transoms and hooks (%1)").arg(solids(cu.body)));
@@ -852,6 +853,44 @@ static int selftest(const QString& outDir) {
               QString("sheet in frame: %1 x %2 at %3,%4,%5 facing %6").arg(W).arg(H).arg(pp.o.X()).arg(pp.o.Y()).arg(pp.o.Z()).arg(pp.n.Y()));
       }
       {
+        // brackets at both ends of every mullion; not through the end transoms when the mullion stops there; the end
+        // mullions clamped from the inside only; one angle taken out by hand, one bracket moved
+        Model bm;
+        Feature f = cwF(bm, 0, 0);
+        f.P["br"] = 1;
+        Build::CwLayout L = Build::curtainLayout(f, bm);
+        const QVector<Build::CwLayout::Brk> mid = L.bracketsAt(0, 1), end = L.bracketsAt(0, 0), last = L.bracketsAt(1, 2);
+        double sillTop = 0, headBot = 1e9;
+        const QVector<Build::CwCut> cc = L.cuts(0, 0, -1);
+        if (!cc.isEmpty()) sillTop = cc.first().zL + cc.first().half, headBot = cc.last().zL - cc.last().half;
+        const bool ends = mid.size() == 2 && mid[0].z0 >= sillTop && mid[1].z0 + L.bh <= headBot && mid[0].moved && mid[1].moved &&
+                          mid[0].left && mid[0].right && end.size() == 2 && !end[0].left && end[0].right && last.size() == 2 && last[1].left && !last[1].right;
+        auto angles = [&] {
+          int n = 0;
+          for (const Alu::HwRow& r : Alu::hardware(bm))
+            if (r.item.startsWith("เหล็กฉากยึดมัลเลียน")) n += r.qty;
+          return n;
+        };
+        f.id = bm.newId();
+        bm.feats.push_back(f);
+        bm.rebuild();
+        const int angles0 = angles();
+        Build::CwLayout::BrkSet b;
+        b.side = 0, b.k = 1, b.lv = 0, b.right = 0, b.dz = 100;
+        Build::curtainSetBracket(f, b);
+        bm.feats[0] = f;
+        bm.rebuild();
+        L = Build::curtainLayout(f, bm);
+        const QVector<Build::CwLayout::Brk> ed = L.bracketsAt(0, 1);
+        const int angles1 = angles();
+        int sd = -1, k = -1, lv = -1;
+        bool leftOne = false;
+        const bool at = Build::curtainBracketAt(f, bm, 1500 + 80, 3400, sd, k, lv, leftOne) && sd == 0 && k == 1 && lv == 1 && !leftOne;
+        check(ends && ed.size() == 2 && ed[0].left && !ed[0].right && std::abs(ed[0].z0 - mid[0].z0 - 100) < 0.01 && angles1 == angles0 - 1 && at && bm.feats[0].err.isEmpty(),
+              QString("stick brackets: inside the end transoms %1 (%2 / %3 of %4 / %5), edited %6, angles %7, picked %8 %9 %10 %11")
+                  .arg(ends).arg(mid.value(0).z0).arg(mid.value(1).z0).arg(sillTop).arg(headBot).arg(ed.value(0).z0).arg(QString("%1→%2").arg(angles0).arg(angles1)).arg(sd).arg(k).arg(lv).arg(leftOne));
+      }
+      {
         // glass inside the frame (6 mm from a 12 mm web), mullions past the end transoms, a corner post from a profile,
         // two clamping angles at the beam face, their bolt holes drilled in the mullion pieces
         Model bm;
@@ -862,8 +901,8 @@ static int selftest(const QString& outDir) {
         Build::CwLayout L = Build::curtainLayout(f, bm);
         const QVector<Build::CwLayout::Pane> ps = L.panes();
         const bool inFrame = !ps.isEmpty() && std::abs(ps[0].sz[0].y() - (L.wT / 2 + 12)) < 0.01 && L.sides.size() == 2 &&
-                             L.sides[1].cpSpec == "CPOST 65x150x3x90" && std::abs(L.sides[1].cp0 - 32.5 * std::sqrt(2.0)) < 0.01 && L.brkZ.size() == 1 &&
-                             std::abs(L.brkZ[0] + 175) < 0.01;
+                             L.sides[1].cpSpec == "CPOST 65x150x3x90" && std::abs(L.sides[1].cp0 - 32.5 * std::sqrt(2.0)) < 0.01 && L.brkZ.size() == 2 &&
+                             std::abs(L.brkZ[0] + 175) < 0.01 && std::abs(L.brkZ[1] - 3525) < 0.01;
         f.id = bm.newId();
         bm.feats.push_back(f);
         bm.rebuild();
@@ -880,8 +919,8 @@ static int selftest(const QString& outDir) {
         for (const Alu::HwRow& r : Alu::hardware(bm))
           if (r.item.startsWith("เหล็กฉากยึดมัลเลียน")) angles += r.qty;
           else if (r.item.startsWith("เพลทเหล็กพับยึดเสามุม")) plates += r.qty;
-        check(inFrame && bm.feats[0].err.isEmpty() && count(bm, f.body3) > 20 && mull == 4 && posts == 1 && holes == 1 && std::abs(hAt - 200) < 0.5 &&
-                  std::abs(hOff - 40) < 0.5 && angles == 8 && plates == 2 && postHoles == 1,
+        check(inFrame && bm.feats[0].err.isEmpty() && count(bm, f.body3) > 20 && mull == 4 && posts == 1 && holes == 2 && std::abs(hAt - 200) < 0.5 &&
+                  std::abs(hOff - 40) < 0.5 && angles == 12 && plates == 4 && postHoles == 2,
               QString("curtain frame details: in frame %1, err '%2', bracket parts %3, mullions %4 (holes %5 at %6 off %7), posts %8 (holes %9), angles %10, plates %11")
                   .arg(inFrame).arg(bm.feats[0].err).arg(count(bm, f.body3)).arg(mull).arg(holes).arg(hAt).arg(hOff).arg(posts).arg(postHoles).arg(angles).arg(plates));
       }
