@@ -27,6 +27,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBndLib.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -2855,6 +2856,120 @@ bool curtainOpenCell(Feature& f, const Model& m, double s, double z, bool sillTo
   if (sillToo && sill) curtainSetTransom(f, sd, bay, bot.org, bot.org, "-");
   if (what)
     *what = sillToo && sill ? QString("เปิดช่องโล่งแล้ว (ไม่มีกระจก ไม่มีคานล่าง เดินผ่านได้)") : QString("เปิดช่องโล่งแล้ว (เอากระจกออก โครงอยู่ครบ)");
+  return true;
+}
+
+bool curtainClampEnds(Feature& f, const Model& m, QString* what) {
+  const CwLayout c = curtainLayout(f, m);
+  if (c.unit || c.sides.isEmpty()) {
+    if (what) *what = "ใช้กับผนังสติ๊กเท่านั้น";
+    return false;
+  }
+  const gp_Dir Z = f.pl.n;
+  // the other parts near the wall (its own frame, glass and brackets left out)
+  Bnd_Box wb;
+  for (const CwSide& S : c.sides) {
+    for (double z : {-c.me0 - 3000, c.H + c.me1 + 3000}) {
+      wb.Add(S.A.Translated(gp_Vec(Z) * z));
+      wb.Add(S.A.Translated(gp_Vec(S.d) * S.L + gp_Vec(Z) * z));
+      wb.Add(S.A.Translated(gp_Vec(S.n) * (c.gs + 1500) + gp_Vec(Z) * z));
+    }
+  }
+  struct Cand {
+    TopoDS_Shape s;
+    Bnd_Box b;
+    std::shared_ptr<IntCurvesFace_ShapeIntersector> x;
+  };
+  QVector<Cand> cs;
+  for (auto it = m.shape.constBegin(); it != m.shape.constEnd(); ++it) {
+    if (it.key() == f.body || it.key() == f.body2 || it.key() == f.body3 || it.value().IsNull()) continue;
+    const Body* bd = nullptr;
+    for (const Body& q : m.bodies)
+      if (q.id == it.key()) bd = &q;
+    if (bd && !bd->visible) continue;
+    TopoDS_Shape s = it.value();
+    if (bd && bd->place.Form() != gp_Identity) s = s.Moved(TopLoc_Location(bd->place));
+    Bnd_Box b;
+    BRepBndLib::Add(s, b);
+    if (b.IsVoid() || b.IsOut(wb)) continue;
+    cs.push_back({s, b, nullptr});
+  }
+  // the nearest hit along a ray (within reach)
+  auto ray = [&](const gp_Pnt& p, const gp_Dir& d, double reach) {
+    double best = reach;
+    const gp_Lin L(p, d);
+    Bnd_Box rb;
+    rb.Add(p);
+    rb.Add(p.Translated(gp_Vec(d) * reach));
+    for (Cand& q : cs) {
+      if (q.b.IsOut(rb)) continue;
+      if (!q.x) {
+        q.x = std::make_shared<IntCurvesFace_ShapeIntersector>();
+        q.x->Load(q.s, 0.01);
+      }
+      q.x->Perform(L, 0.0, best);
+      if (q.x->IsDone())
+        for (int i = 1; i <= q.x->NbPnt(); ++i) best = std::min(best, q.x->WParameter(i));
+    }
+    return best;
+  };
+  const double reach = 3000;
+  double up = reach, dn = reach;
+  // behind the tops: the beam's face (its distance in) and how high it reaches there
+  double backY = 1e18, backLo = 1e18, backHi = -1e18;
+  int lines = 0;
+  for (const CwSide& S : c.sides)
+    for (int k = 0; k < S.pos.size(); ++k) {
+      if (!S.mull[k]) continue;
+      ++lines;
+      const gp_Pnt base = S.A.Translated(gp_Vec(S.d) * S.pos[k]);
+      for (double y : {c.dM * 0.5, c.gs * 0.5 + c.dM * 0.25}) {
+        up = std::min(up, ray(base.Translated(gp_Vec(S.n) * y + gp_Vec(Z) * (c.H + c.me1 + 0.5)), Z, reach));
+        dn = std::min(dn, ray(base.Translated(gp_Vec(S.n) * y + gp_Vec(Z) * (-c.me0 - 0.5)), Z.Reversed(), reach));
+      }
+      for (double z = c.H + c.me1 - 10; z > c.H + c.me1 - 1200 && z > c.H * 0.5; z -= 20) {
+        const double y = ray(base.Translated(gp_Vec(Z) * z), S.n, c.gs + 1500);
+        if (y < c.gs + 1500) {
+          backY = std::min(backY, y);
+          backLo = std::min(backLo, z), backHi = std::max(backHi, z);
+        }
+      }
+    }
+  if (!lines) {
+    if (what) *what = "ไม่มีเสา";
+    return false;
+  }
+  QStringList done;
+  // the top: a beam over the mullion tops (the mullions run up to it, the angles hung under it) or behind them (the
+  // angles stand against its face, at its middle)
+  CwLayout::BrkSet top;
+  top.side = -1, top.k = -1, top.lv = -2 - 2;
+  CwLayout::BrkSet bot;
+  bot.side = -1, bot.k = -1, bot.lv = -2 - 0;
+  if (up < reach - 1) {
+    f.P["me1"] = c.me1 + up;
+    top.pose = 1, top.dir = 0, top.dz = c.me1 + up;
+    done << QString("ฉากบนห้อยใต้คานเหนือเสา (ยืดเสาขึ้น %1 มม. ถึงท้องคาน)").arg(up, 0, 'f', 0);
+  } else if (backHi > -1e17) {
+    const double mid = std::min((backLo + backHi) / 2, c.H + c.me1 - c.bh / 2);
+    const double z0 = std::max(-c.me0, std::min(c.H - c.bz, c.H + c.me1 - c.bh));
+    top.pose = 0, top.dir = -1, top.dz = mid - c.bh / 2 - z0;
+    done << QString("ฉากบนแนบหน้าคานหลังเสา (คานห่าง %1 มม. · กึ่งกลางเหล็กที่กลางคาน)").arg(backY, 0, 'f', 0);
+  }
+  if (dn < reach - 1) {
+    f.P["me0"] = c.me0 + dn;
+    const double zl = c.levels.isEmpty() ? 0 : c.levels.first();
+    bot.pose = 1, bot.dir = 1, bot.dz = -(c.me0 + dn) - zl;
+    done << QString("ฉากล่างวางบนคานใต้เสา (ยืดเสาลง %1 มม.)").arg(dn, 0, 'f', 0);
+  }
+  if (done.isEmpty()) {
+    if (what) *what = "ไม่พบคานเหนือ / ใต้ / หลังปลายเสาในระยะ 3 ม. · วางคานก่อน หรือพิมพ์ระดับเหล็กฉากเอง";
+    return false;
+  }
+  f.P["bend"] = 1;
+  if (top.pose >= 0) curtainSetBracket(f, top);
+  if (bot.pose >= 0) curtainSetBracket(f, bot);
+  if (what) *what = "ฉากหัวท้ายหนีบเสากับคาน: " + done.join(" · ");
   return true;
 }
 

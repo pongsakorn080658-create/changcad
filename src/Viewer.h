@@ -311,6 +311,10 @@ public:
 private:
   double cwS = 0, cwZ = 0;
   int curtainHit(const QPoint& pos, double& s, double& z);
+  // a two-point transom's point: snapped (CAD lines of a plan / section / elevation, corners, mid points) on the wall's
+  // plane at (s, z), then put on the wall; true when it snapped to something
+  bool curtainSnap(const Feature& f, const QPoint& pos, double& s, double& z);
+  bool cwSnapped = false;  // the point just given came from a snap (kept exact, not rounded)
   bool curtainDivide(const Feature& f, double s, double z, Feature& g, double line[4], QString& what);
   gp_Pln secFace, secPln{gp_Pnt(0, 0, 0), gp_Dir(0, 0, -1)};
   gp_Pnt secA;

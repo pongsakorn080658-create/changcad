@@ -10,6 +10,7 @@
 #include <QTimer>
 #include <QElapsedTimer>
 
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
@@ -1024,6 +1025,42 @@ static int selftest(const QString& outDir) {
                       "short upright out %10, cell opened %11 sill gone %12 panes %13, frame pieces %14 -> %15")
                   .arg(split).arg(panes0).arg(panes1).arg(full).arg(bays2).arg(panes2).arg(gone).arg(bays3).arg(endNo).arg(subGone).arg(open)
                   .arg(sillGone).arg(panesO).arg(n0).arg(nO));
+      }
+      {
+        // the end angles clamp the mullions to a beam over them: the mullions run up to its underside, the top angles
+        // hang under it; a bracket's middle moved to a typed level
+        Model bm;
+        Feature f = cwF(bm, 0, 0);
+        f.P["br"] = 1;
+        f.id = bm.newId();
+        bm.feats.push_back(f);
+        Feature beam;
+        beam.type = FT::Import;
+        beam.body = bm.addBody("beam", "steel");
+        beam.data = Model::shapeToText(BRepPrimAPI_MakeBox(gp_Pnt(-500, -400, 3800), gp_Pnt(3500, 3500, 4100)).Shape());
+        beam.id = bm.newId();
+        bm.feats.push_back(beam);
+        bm.rebuild();
+        const double me1 = Build::curtainLayout(f, bm).me1;
+        Feature g = f;
+        QString w;
+        const bool ok = Build::curtainClampEnds(g, bm, &w);
+        const Build::CwLayout c = Build::curtainLayout(g, bm);
+        const QVector<Build::CwLayout::Brk> bs = c.bracketsAt(0, 1);
+        bool hung = false;
+        for (const Build::CwLayout::Brk& b : bs) hung |= b.kind == 2 && b.lying && b.down && std::abs(b.zf - 3800) < 1;
+        const bool reach = std::abs(c.H + c.me1 - 3800) < 1;
+        // the middle angle of line 1 moved so its steel's middle is at 1500
+        Build::CwLayout::BrkSet set;
+        set.side = 0, set.k = 1, set.lv = 0;
+        const double mid0 = (bs[0].zMin + bs[0].zMax) / 2;
+        set.dz = 1500 - mid0;
+        Build::curtainSetBracket(g, set);
+        const Build::CwLayout::Brk b1 = Build::curtainLayout(g, bm).bracketsAt(0, 1)[0];
+        const bool moved = std::abs((b1.zMin + b1.zMax) / 2 - 1500) < 0.5;
+        check(ok && hung && reach && moved, QString("end angles clamp to the beam over the wall: found %1 (%2), mullions %3 -> %4 reach it %5, top angle hung under it %6, "
+                                                    "bracket middle moved to a level %7")
+                                            .arg(ok).arg(w).arg(me1).arg(c.me1).arg(reach).arg(hung).arg(moved));
       }
       {
         // a copy that cannot repeat its original's steps (the glass of a wall alone) is still a part of its own

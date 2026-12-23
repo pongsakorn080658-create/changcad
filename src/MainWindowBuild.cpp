@@ -1932,6 +1932,32 @@ void MainWindow::fillToolSettings() {
           dz->setValue(cur.dz);
           dz->setToolTip("เลื่อนเหล็กยึดขึ้น (+) / ลง (−) จากที่โปรแกรมวางให้");
           form->addRow("เลื่อนขึ้น / ลง", dz);
+          {
+            // its level typed at the steel's middle (from ±0.00): the same as moving it up / down
+            const double base = Build::curtainBase(*bwf), mid = (b.zMin + b.zMax) / 2 + base, dz0 = cur.dz;
+            QDoubleSpinBox* cz = new QDoubleSpinBox;
+            cz->setRange(-100000, 100000);
+            cz->setDecimals(0);
+            cz->setSuffix(mm);
+            cz->setValue(mid);
+            cz->setToolTip("ระดับกึ่งกลางเหล็กฉาก จาก ±0.00 · พิมพ์แล้วกด ใช้ = ย้ายเหล็กไประดับนั้น");
+            form->addRow("ระดับเซนเตอร์เหล็ก", cz);
+            connect(cz, &QDoubleSpinBox::valueChanged, this, [dz, mid, dz0](double v) {
+              QSignalBlocker q(dz);
+              dz->setValue(dz0 + v - mid);
+            });
+            connect(dz, &QDoubleSpinBox::valueChanged, this, [cz, mid, dz0](double v) {
+              QSignalBlocker q(cz);
+              cz->setValue(mid + v - dz0);
+            });
+            QPushButton* mv = new QPushButton("ย้าย: คลิกระดับใหม่บนผนัง");
+            mv->setToolTip("กดแล้วคลิกบนผนังตรงระดับที่ต้องการ (กึ่งกลางเหล็กไปที่นั่น ปัดตามระยะปัด) · หรือพิมพ์ระดับด้านบน");
+            connect(mv, &QPushButton::clicked, this, [this] {
+              view->tp["brk.move"] = 1;
+              toast("คลิกบนผนังที่ระดับใหม่ของเหล็กฉาก (กึ่งกลางเหล็ก) · Esc ยกเลิก");
+            });
+            form->addRow(mv);
+          }
           QComboBox* pz = new QComboBox;
           pz->addItems({QString("ตามผนัง (%1)").arg(c.bpose ? "นอน" : "ตั้ง"), "ตั้ง · แนบหน้าคาน", "นอน · วางบนพื้น"});
           pz->setCurrentIndex(cur.pose + 1);
@@ -2070,6 +2096,14 @@ void MainWindow::fillToolSettings() {
         tchoice("ตำแหน่งเสา", "div.vpos", {"กึ่งกลางช่อง", "ตามที่คลิก (ปัดระยะ)", "ระยะจากเสาซ้ายที่พิมพ์"}, {0, 1, 2}, true);
         if (std::lround(view->tp.value("div.vpos")) == 2) tnum("ห่างจากเสาซ้าย", "div.vx", 50, 20000, 0, " มม.");
         if (!view->tp.contains("div.vx")) view->tp["div.vx"] = 600;
+      }
+      if (dm == 4) {
+        tcheck("ยืดตามเส้นจนสุดผนังทั้งสองข้าง", "div.ext");
+        QLabel* h = new QLabel("คลิก 2 จุดบนเส้นแคด (รูปด้าน / รูปตัดที่นำเข้า สแนปปลายเส้น จุดตัด กึ่งกลาง บนเส้น) หรือบนผนัง · "
+                               "ทรานซัมเอียงตามเส้นนั้น และวิ่งไปชนเสาเองทุกช่องที่เส้นผ่าน · จุดที่สแนปได้ใช้ค่าจริง ไม่ปัดระดับ");
+        h->setObjectName("muted");
+        h->setWordWrap(true);
+        form->addRow(h);
       }
       if (dm == 1) {
         tchoice("ทรานซัมผนังกระจก", "div.bay", {"ยาวทั้งแนว", "เฉพาะช่องที่คลิก (ทีละตัว)"}, {0, 1});
@@ -3499,6 +3533,27 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         // two angles on the beam face clamping the mullion (sizes and distances as on the detail)
         const bool lie = f.p("bpose", 0) > 0.5;
         choice("ท่าเหล็กฉาก (ทั้งผนัง)", {"ตั้ง · แนบหน้าคาน", "นอน · วางบนพื้น หนีบข้างเสา"}, lie ? 1 : 0, [](Feature& g, int v) { g.P["bpose"] = v; });
+        {
+          // the top / bottom angles clamp the mullion to the beam over / under / behind its end
+          QPushButton* cb = new QPushButton("ฉากหัวท้าย: หนีบเสากับคานบน / ล่าง (หาคานเอง)");
+          cb->setToolTip("หาคานเหล็กเหนือ / ใต้ / หลังปลายเสา แล้ว: คานเหนือเสา = ยืดเสาถึงท้องคาน ฉากห้อยใต้คานหนีบเสา · "
+                         "คานหลังเสา = ฉากแนบหน้าคาน กึ่งกลางเหล็กที่กลางคาน · คานใต้เสา = ฉากวางบนคานหนีบเสา · Ctrl+Z ย้อน");
+          const int fid = f.id;
+          connect(cb, &QPushButton::clicked, this, [this, fid] {
+            QTimer::singleShot(0, this, [this, fid] {
+              const Feature* g0 = model.feat(fid);
+              if (!g0) return;
+              Feature g = *g0;
+              QString w;
+              if (!Build::curtainClampEnds(g, model, &w)) {
+                toast(w, true);
+                return;
+              }
+              emit view->editFeature(g, w);
+            });
+          });
+          form->addRow(cb);
+        }
         pnum(lie ? "เหล็กฉาก: ขาวางบนพื้น (กว้าง)" : "เหล็กฉาก: ขาแนบหน้าคาน", "ba", 100, 30, 500, 0, mm);
         pnum(lie ? "เหล็กฉาก: ขาตั้งหนีบเสา (สูง)" : "เหล็กฉาก: ขาหนีบเสา", "bb", 120, 30, 1000, 0, mm);
         pnum("เหล็กฉาก: หนา", "bt", 8, 2, 40, 1, mm);

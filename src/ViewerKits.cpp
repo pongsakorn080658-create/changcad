@@ -428,7 +428,17 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
     }
     case Tool::Divide: {
       double cs = 0, cz = 0;
-      if (const int cf = curtainHit(pos, cs, cz)) {
+      int hitCw = curtainHit(pos, cs, cz);
+      if (std::lround(tp.value("div.mode")) == 4) {
+        // a transom along a CAD line: both points snap to the drawing's lines / ends, on or off the wall
+        const int fid = cwFid ? cwFid : hitCw;
+        if (const Feature* f = fid ? model->feat(fid) : nullptr) {
+          if (!hitCw && cwFid) cs = cwS, cz = cwZ;
+          cwSnapped = curtainSnap(*f, pos, cs, cz);
+          hitCw = fid;
+        }
+      }
+      if (const int cf = hitCw) {
         const Feature* f = model->feat(cf);
         if (std::lround(tp.value("div.mode")) == 2) {
           // a cell of a stick wall gets a window / door set (or fixed glass again)
@@ -457,6 +467,27 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
           }
           if (!fam.isEmpty()) cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = org, cwSelVent = true, cwSelPane = false, cwSelUp = false;
           emit editFeature(g, what);
+          return true;
+        }
+        if (std::lround(tp.value("div.mode")) == 6 && tp.value("brk.move") > 0.5 && cwSelF == cf && cwBrkK >= 0) {
+          // the picked bracket moved: its steel's middle to the level clicked (a round level from ±0.00)
+          tp["brk.move"] = 0;
+          const Build::CwLayout L = Build::curtainLayout(*f, *model);
+          const QVector<Build::CwLayout::Brk> bs = L.bracketsAt(cwSelSide, cwBrkK);
+          if (cwBrkLv < 0 || cwBrkLv >= bs.size()) return true;
+          const double base = Build::curtainBase(*f), sn = tp.value("div.snap");
+          double z = cz;
+          if (sn > 0.5) z = std::round((z + base) / sn) * sn - base;
+          const Build::CwLayout::Brk& b = bs[cwBrkLv];
+          const double mid = (b.zMin + b.zMax) / 2;
+          Build::CwLayout::BrkSet set;
+          set.side = cwSelSide, set.k = cwBrkK, set.lv = cwBrkLv;
+          for (const Build::CwLayout::BrkSet& o : L.brkSets)
+            if (o.side == set.side && o.k == set.k && o.lv == set.lv) set = o;
+          set.dz += z - mid;
+          Feature g = *f;
+          Build::curtainSetBracket(g, set);
+          emit editFeature(g, QString("ย้ายเหล็กฉาก: กึ่งกลางเหล็กที่ %1").arg(Build::levelText(z + base)));
           return true;
         }
         if (std::lround(tp.value("div.mode")) == 6) {
@@ -539,6 +570,25 @@ int Viewer::curtainHit(const QPoint& pos, double& s, double& z) {
   return 0;
 }
 
+bool Viewer::curtainSnap(const Feature& f, const QPoint& pos, double& s, double& z) {
+  const Build::CwLayout c = Build::curtainLayout(f, *model);
+  if (c.sides.isEmpty()) return false;
+  // the side at s: its plane through the wall line (the CAD line may stand in front of the glass: projected back)
+  const Build::CwSide* S = &c.sides.first();
+  for (const Build::CwSide& q : c.sides)
+    if (s >= q.s - 1 && s <= q.s + q.L + 1) S = &q;
+  Plane3 pl;
+  pl.o = S->A.Translated(gp_Vec(S->d) * (s - S->s) + gp_Vec(f.pl.n) * z);
+  pl.n = S->n;
+  pl.x = S->d;
+  const SnapPt sp = snapAt(pos, &pl, nullptr, 0);
+  if (sp.k == SnapPt::None || sp.k == SnapPt::Grid || sp.k == SnapPt::Free) return false;
+  double ss = 0, zz = 0;
+  if (!Build::curtainPoint(f, sp.p, ss, zz)) return false;
+  s = ss, z = zz;
+  return true;
+}
+
 // what the divide tool does on a curtain wall at (s, z): the changed step and the transom line it adds or takes away.
 // what stays empty for the first click of a two-point transom
 bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, double line[4], QString& what) {
@@ -560,13 +610,26 @@ bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, dou
   }
   if (mode == 4) {
     const double sn = tp.value("div.snap"), base = Build::curtainBase(f);
-    if (sn > 0.5) z = std::round((z + base) / sn) * sn - base;  // a round level from ±0.00
+    if (sn > 0.5 && !cwSnapped) z = std::round((z + base) / sn) * sn - base;  // a round level from ±0.00 (a snapped point exact)
     if (cwFid != f.id) {
       cwFid = f.id, cwS = s, cwZ = z;
-      setStatus(QString("จุดแรกที่ %1 · คลิกจุดที่สองของทรานซัม (เส้นตรงหรือเอียง) · Esc ยกเลิก").arg(Build::levelText(z + base)));
+      setStatus(QString("จุดแรกที่ %1%2 · คลิกจุดที่สองบนเส้นแคด (หรือบนผนัง) · ทรานซัมวิ่งไปชนเสาเอง · Esc ยกเลิก")
+                    .arg(Build::levelText(z + base), cwSnapped ? QString(" (สแนปเส้นแคด)") : QString()));
       return true;
     }
     cwFid = 0;
+    if (std::abs(s - cwS) < 1) {
+      what = "สองจุดอยู่แนวตั้งเดียวกัน · คลิกจุดที่สองไปทางซ้ายหรือขวา";
+      return false;
+    }
+    if (tp.value("div.ext") > 0.5) {
+      // the line run on to the wall's two ends (every bay it crosses gets it, mullion to mullion)
+      const Build::CwLayout c = Build::curtainLayout(f, *model);
+      const double total = c.sides.isEmpty() ? 0 : c.sides.last().s + c.sides.last().L;
+      const double k = (z - cwZ) / (s - cwS);
+      const double z0 = cwZ + k * (0 - cwS), z1 = cwZ + k * (total - cwS);
+      cwS = 0, cwZ = z0, s = total, z = z1;
+    }
     if (!Build::addTransomLine(g, cwS, cwZ, s, z)) {
       what = "สองจุดอยู่แนวตั้งเดียวกัน · คลิกจุดที่สองไปทางซ้ายหรือขวา";
       return false;
@@ -688,13 +751,23 @@ void Viewer::divideHover(const QPoint& pos) {
     }
     return;
   }
-  if (const int cf = curtainHit(pos, cs, cz)) {
+  int hoverCw = curtainHit(pos, cs, cz);
+  bool hoverSnap = false;
+  if (std::lround(tp.value("div.mode")) == 4) {
+    const int fid = cwFid ? cwFid : hoverCw;
+    if (const Feature* f = fid ? model->feat(fid) : nullptr) {
+      if (!hoverCw && cwFid) cs = cwS, cz = cwZ;
+      hoverSnap = curtainSnap(*f, pos, cs, cz);
+      hoverCw = fid;
+    }
+  }
+  if (const int cf = hoverCw) {
     const Feature* f = model->feat(cf);
     const int mode = int(std::lround(tp.value("div.mode")));
     double line[4];
     if (mode == 4) {
       const double sn = tp.value("div.snap"), base = Build::curtainBase(*f);
-      const double z = sn > 0.5 ? std::round((cz + base) / sn) * sn - base : cz;
+      const double z = sn > 0.5 && !hoverSnap ? std::round((cz + base) / sn) * sn - base : cz;
       if (cwFid == f->id) {
         TopoDS_Shape st = Build::curtainStrip(*f, *model, cwS, cwZ, cs, z);
         if (!st.IsNull()) showPreview(st, true, rgb(BLUE2));

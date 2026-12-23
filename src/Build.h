@@ -360,6 +360,9 @@ bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cell
 bool curtainRemoveUpright(Feature& f, const Model& m, double s, double z, QString* what, double* at = nullptr);
 // a cell made an opening: its glass out, and its bottom transom too when that is the wall's sill (a way through)
 bool curtainOpenCell(Feature& f, const Model& m, double s, double z, bool sillToo, QString* what);
+// the top / bottom brackets clamp the mullion to the beam above / below it: the beams found in the model (over the
+// mullion tops, or standing behind them), the mullions run on to touch a beam over / under them
+bool curtainClampEnds(Feature& f, const Model& m, QString* what);
 // put, change or take out (kind 0) the window of a cell
 void curtainSetVent(Feature& f, const CwLayout::Vent& v);
 // the glass of one cell taken out (on = false) or put back; side -1: every pane back
