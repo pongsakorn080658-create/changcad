@@ -88,6 +88,16 @@ QVector<Feature> cutPlan(const Model& m, const Feature& base, int clicked, QVect
 bool writeFlatDxf(const QString& path, const QVector<QPair<QString, Flat>>& flats, bool acp, QString* err);
 
 // ---- curtain wall layout (shared by the 3D wall, the cut list, the glass list and the wind check)
+// one transom's own settings: its section turned / flipped (on top of the wall's), and the glass at it: 0 a pane above
+// and below, the edges by its section (its nose, else the wall's web); 1 the glass runs on past it (one pane over both
+// cells, the transom behind it); 2 the panes end in its pocket, `bite` in from its faces
+struct CwTrOpt {
+  double rot = 0;
+  bool flip = false;
+  int gl = 0;
+  double bite = 12;
+  bool any() const { return std::abs(rot) > 0.01 || flip || gl != 0; }
+};
 struct CwCut {
   double zL = 0, zR = 0;  // centre height at the bay's left and right line (different = sloped)
   double half = 0;        // half the member's height
@@ -97,6 +107,8 @@ struct CwCut {
   bool changed = false;
   bool byVent = false;    // a window's outer frame top / bottom stands in for it (not made, not listed)
   bool gone = false;      // taken out of this bay by hand
+  CwTrOpt opt;            // its own turn / flip and how the glass meets it
+  double ge = -1;         // the glass edge from its centre (-1: the wall's)
 };
 struct CwSide {
   gp_Pnt A;
@@ -146,9 +158,16 @@ struct CwLayout {
     int side = -1, bay = -1;
     double z0 = 0, z1 = 0;
     QString prof;
+    CwTrOpt opt;
   };
   QVector<TrChange> changes;
-  QMap<QString, double> profHalf;  // half the height of each profile given to a transom
+  // each section given to a transom (profile, turned, flipped): half its height, its nose's width (0 none)
+  struct TrSec {
+    double half = 0, noseW = 0;
+  };
+  QMap<QString, TrSec> trSecs;
+  QString wallT;                   // the wall's transom profile
+  static QString trKey(const QString& prof, double rot, bool flip) { return prof + "|" + QString::number(rot, 'f', 0) + (flip ? "|f" : ""); }
   // an opening window in a cell of a bay (between two transoms): awning or casement, its six members' profiles
   struct Vent {
     int side = 0, bay = 0;
@@ -346,7 +365,7 @@ TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2
 // the transom of a bay nearest a point of the wall (s along the whole wall, z up)
 bool curtainTransomAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& cut);
 // move one transom (this bay, or this level in every bay) and / or give it its own profile; z1 = org and no profile undoes it
-void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof);
+void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof, const CwTrOpt& opt = CwTrOpt());
 // a strip along the wall from (s0, z0) to (s1, z1), for showing a transom before it is made
 TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0, double s1, double z1);
 // where a point of the wall lies: side, s along the whole wall, height

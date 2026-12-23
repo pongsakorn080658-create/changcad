@@ -863,6 +863,38 @@ static int selftest(const QString& outDir) {
                   .arg(at).arg(moved).arg(other).arg(heads).arg(special).arg(!back.S.contains("to")));
       }
       {
+        // one transom's own settings: the glass runs on past it (one pane over both cells, the transom still made), its
+        // section turned 90° (its height from the turned section), the glass in its pocket (edges by the bite), saved
+        Model om;
+        Feature f = cwF(om, 0, 0);
+        const Build::CwLayout L0 = Build::curtainLayout(f, om);
+        const int p0 = L0.panes().size(), c0 = L0.cuts(0, 1).size();
+        Build::CwTrOpt thru;
+        thru.gl = 1;
+        Build::curtainSetTransom(f, 0, 1, 1200, 1200, QString(), thru);
+        const Build::CwLayout L1 = Build::curtainLayout(f, om);
+        const int p1 = L1.panes().size(), c1 = L1.cuts(0, 1).size();
+        Feature g = cwF(om, 0, 0);
+        Build::CwTrOpt turn;
+        turn.rot = 90;
+        turn.gl = 2;
+        turn.bite = 10;
+        Build::curtainSetTransom(g, 0, 1, 1200, 1200, "ALU 50x150x2", turn);
+        const Build::CwLayout L2 = Build::curtainLayout(g, om);
+        double half = 0, ge = 0, gap = 0;
+        for (const Build::CwCut& c : L2.cuts(0, 1))
+          if (std::abs(c.org - 1200) < 0.5) half = c.half, ge = c.ge;
+        for (const Build::CwLayout::Pane& q : L2.panes())
+          if (q.side == 0 && q.bay == 1 && std::abs(q.org - 1200) < 0.5) gap = q.sz[0].y() - 1200;
+        g.id = om.newId();
+        om.feats.push_back(g);
+        om.rebuild();
+        check(p1 == p0 - 1 && c1 == c0 && std::abs(half - 75) < 0.5 && std::abs(ge - 65) < 0.5 && std::abs(gap - 65) < 0.5 && om.feats[0].err.isEmpty() &&
+                  g.s("to").contains("|90|0|2|10"),
+              QString("transom options: glass past %1 -> %2 panes (%3 transoms kept), turned half %4, pocket edge %5 / pane %6 · %7")
+                  .arg(p0).arg(p1).arg(c1).arg(half).arg(ge).arg(gap).arg(g.s("to")));
+      }
+      {
         // a transom taken out of one bay only (glass joins into one pane there), then out of the whole row; sill and head stay
         Model xm;
         Feature f = cwF(xm, 0, 0);

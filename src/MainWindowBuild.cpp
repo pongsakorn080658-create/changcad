@@ -2126,7 +2126,7 @@ bool MainWindow::ventEditor(int fid, int sd, int bay, double org, QFormLayout* f
     Feature* g0 = model.feat(fid);
     if (!g0) return;
     Feature g = *g0;
-    Build::curtainSetTransom(g, v0.side, v0.bay, cut.org, z, cut.prof);
+    Build::curtainSetTransom(g, v0.side, v0.bay, cut.org, z, cut.prof, cut.opt);
     emit view->editFeature(g, what);
   };
   const double zB = (bot.zL + bot.zR) / 2, zT = (top.zL + top.zR) / 2;
@@ -2257,6 +2257,44 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   zb->setValue(std::round((cut.zL + cut.zR) / 2 + base));
   zb->setToolTip("ระดับกึ่งกลางทรานซัม อ้างอิง ±0.00");
   form->addRow("ระดับ (กึ่งกลาง)", zb);
+  // its section turned / flipped on top of the wall's, and how the glass meets it
+  QComboBox* rc = new QComboBox;
+  rc->addItems({"0° (ตามผนัง)", "90°", "180°", "270°"});
+  rc->setCurrentIndex(std::clamp(int(std::lround(cut.opt.rot / 90.0)) & 3, 0, 3));
+  rc->setToolTip("หมุนหน้าตัดทรานซัมตัวนี้ (เพิ่มจากที่ตั้งไว้ทั้งผนัง) เช่น โปรไฟล์ที่วาดไว้ตะแคง");
+  form->addRow("หมุนหน้าตัด", rc);
+  QCheckBox* fc = new QCheckBox("กลับด้านหน้าตัด (Flip บน-ล่าง)");
+  fc->setChecked(cut.opt.flip);
+  form->addRow(fc);
+  QComboBox* gc = new QComboBox;
+  gc->addItems({"กระจกแบ่งช่องปกติ (ขอบตามหน้าตัดทรานซัม)", "กระจกวิ่งผ่านทรานซัม (แผ่นเดียวต่อเนื่อง)", "กระจกเข้าร่องในโปรไฟล์ (กินเนื้อตามที่ตั้ง)"});
+  gc->setCurrentIndex(std::clamp(cut.opt.gl, 0, 2));
+  gc->setEnabled(!end && !c.unit);
+  gc->setToolTip(end ? "คานล่าง / คานบนของผนัง กระจกจบที่นี่เสมอ"
+                     : "แบ่งช่องปกติ: กระจกบน-ล่างแยกแผ่น ขอบกระจกคำนวณจากหน้าตัดใหม่ (จมูกของโปรไฟล์ ถ้ามี) · "
+                       "วิ่งผ่าน: กระจกช่องบนและล่างรวมเป็นแผ่นเดียว ทรานซัมอยู่หลังกระจก (ไม่มีฝาครอบ) · "
+                       "เข้าร่อง: ขอบกระจกเข้าไปในโปรไฟล์ห่างจากขอบหน้าตัดตามระยะกินเนื้อ");
+  form->addRow("กระจกที่ทรานซัมนี้", gc);
+  QDoubleSpinBox* bt = new QDoubleSpinBox;
+  bt->setRange(0, 100);
+  bt->setDecimals(0);
+  bt->setSuffix(mm);
+  bt->setValue(cut.opt.bite);
+  bt->setToolTip("กระจกเข้าร่อง: ขอบกระจกอยู่ลึกจากขอบหน้าตัดทรานซัมเท่านี้");
+  form->addRow("ระยะกินเนื้อกระจก", bt);
+  bt->setEnabled(gc->currentIndex() == 2);
+  connect(gc, &QComboBox::currentIndexChanged, bt, [bt](int k) { bt->setEnabled(k == 2); });
+  {
+    // the glass at it now: how far its edges are from the transom's centre, and the panes' heights next to it
+    const double ge = cut.opt.gl == 1 ? -1 : cut.ge >= 0 ? cut.ge : c.edge();
+    QString t = cut.opt.gl == 1 ? QString("ตอนนี้ กระจกวิ่งผ่าน ไม่มีรอยต่อที่ทรานซัมนี้")
+                                : QString("ตอนนี้ ขอบกระจกห่างกึ่งกลางทรานซัม ±%1 มม. · รอยต่อกระจก %2 มม. · ทรานซัมสูง %3 มม.")
+                                      .arg(ge, 0, 'f', 0).arg(2 * ge, 0, 'f', 0).arg(2 * cut.half, 0, 'f', 0);
+    QLabel* gl = new QLabel(t);
+    gl->setObjectName("muted");
+    gl->setWordWrap(true);
+    form->addRow(gl);
+  }
   QComboBox* sc = new QComboBox;
   sc->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   sc->setMinimumContentsLength(6);
@@ -2275,7 +2313,7 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   bl->addWidget(rs);
   form->addRow(bw);
   form->addRow(del);
-  auto apply = [this, fid, sd, bay, org, pc, zb, sc, base](int act) {
+  auto apply = [this, fid, sd, bay, org, pc, zb, sc, base, rc, fc, gc, bt](int act) {
     Feature* g0 = model.feat(fid);
     if (!g0) return;
     Feature g = *g0;
@@ -2289,7 +2327,12 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
       Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, org, "-");
       if (view->cwSelF == fid) view->cwSelF = 0;
     } else {
-      Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, zb->value() - base, prof);
+      Build::CwTrOpt o;
+      o.rot = rc->currentIndex() * 90.0;
+      o.flip = fc->isChecked();
+      o.gl = gc->isEnabled() ? gc->currentIndex() : 0;
+      o.bite = bt->value();
+      Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, zb->value() - base, prof, o);
     }
     emit view->editFeature(g, act == 1   ? QString("คืนทรานซัมเป็นค่าเดิม")
                               : act == 2 ? QString("ลบทรานซัม%1").arg(row ? " ทั้งแนวระดับนี้" : "ช่องนี้")

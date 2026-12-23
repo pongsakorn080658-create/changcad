@@ -1080,7 +1080,8 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       c.turnM = s.turned;
       if (s.nose > 0) c.gb = s.noseW;  // the glass edge and the transoms' notch go by the nose drawn
     }
-    if (cwSection(f.s("t", "TR 65x100x2.2"), m, f, f.p("trot"), f.p("tflip") > 0.5, toGlass, !c.unit, s)) {
+    c.wallT = f.s("t", "TR 65x100x2.2");
+    if (cwSection(c.wallT, m, f, f.p("trot"), f.p("tflip") > 0.5, toGlass, !c.unit, s)) {
       c.wT = s.w;
       c.dT = s.d;
       c.noseT = s.nose;
@@ -1111,12 +1112,24 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     ch.z0 = q[2].trimmed().toDouble();
     ch.z1 = q[3].trimmed().toDouble();
     ch.prof = q.size() > 4 ? q[4].trimmed() : QString();
+    if (q.size() > 8) {
+      ch.opt.rot = q[5].trimmed().toDouble();
+      ch.opt.flip = q[6].trimmed().toInt() != 0;
+      ch.opt.gl = std::clamp(q[7].trimmed().toInt(), 0, 2);
+      ch.opt.bite = std::max(0.0, q[8].trimmed().toDouble());
+    }
     c.changes.push_back(ch);
-    if (!ch.prof.isEmpty() && !c.profHalf.contains(ch.prof)) {
-      QVector<SkShape> l;
-      QRectF b;
-      const bool qt = (int(std::lround(f.p("trot") / 90.0)) % 2) != 0;
-      c.profHalf[ch.prof] = ch.prof != "-" && section(ch.prof, m, &f, l, b) ? (qt ? b.height() : b.width()) / 2 : c.wT / 2;
+    const QString name = ch.prof.isEmpty() ? c.wallT : ch.prof;
+    const QString key = CwLayout::trKey(name, ch.opt.rot, ch.opt.flip);
+    if (ch.prof != "-" && !c.trSecs.contains(key)) {
+      CwSec s;
+      CwLayout::TrSec t;
+      t.half = c.wT / 2;
+      if (cwSection(name, m, f, f.p("trot") + ch.opt.rot, (f.p("tflip") > 0.5) != ch.opt.flip, f.p("nauto", 1) > 0.5, !c.unit, s)) {
+        t.half = s.w / 2;
+        t.noseW = s.nose > 0 ? s.noseW : 0;
+      }
+      c.trSecs[key] = t;
     }
   }
   for (const QString& part : f.s("vent").split(';', Qt::SkipEmptyParts)) {
@@ -1507,7 +1520,14 @@ QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
     c.zL += dz;
     c.zR += dz;
     c.prof = best->prof == "-" ? QString() : best->prof;
-    if (!c.prof.isEmpty()) c.half = profHalf.value(c.prof, c.half);
+    c.opt = best->opt;
+    if (unit) c.opt.gl = 0;
+    const bool own = !c.prof.isEmpty() || std::abs(c.opt.rot) > 0.01 || c.opt.flip;
+    const TrSec ts = trSecs.value(trKey(c.prof.isEmpty() ? wallT : c.prof, c.opt.rot, c.opt.flip), TrSec{c.half, 0});
+    if (own) c.half = ts.half;
+    // the glass edge by its section: in its pocket, at its own nose, else the wall's
+    if (c.opt.gl == 2) c.ge = std::max(2.0, c.half - c.opt.bite);
+    else if (own && ts.noseW > 0) c.ge = ts.noseW / 2 + gc;
     c.changed = true;
     c.gone = best->prof == "-";
   }
@@ -1781,7 +1801,7 @@ bool curtainPutFamily(Feature& f, const Model& m, double s, double z, const QStr
         }
       const double head = (cc.last().zL + cc.last().zR) / 2;
       if (keep >= 0) {
-        if (std::abs((cc[keep].zL + cc[keep].zR) / 2 - zT) > 0.5) curtainSetTransom(f, sd, bay, cc[keep].org, zT, cc[keep].prof);
+        if (std::abs((cc[keep].zL + cc[keep].zR) / 2 - zT) > 0.5) curtainSetTransom(f, sd, bay, cc[keep].org, zT, cc[keep].prof, cc[keep].opt);
       } else if (head - zT > L0.wT + 150) {
         // up to the head now: a transom of this bay over the door (fixed glass above)
         double line[4];
@@ -1954,7 +1974,7 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
     if (!curtainTransomAt(f, m, s, z, sd, bay, cut) || sd != i) continue;
     QVector<SkShape> lt;
     QRectF bt;
-    if (!placed(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, f.p("trot"), f.p("tflip") > 0.5, lt, bt))
+    if (!placed(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, f.p("trot") + cut.opt.rot, (f.p("tflip") > 0.5) != cut.opt.flip, lt, bt))
       return fail("อ่านหน้าตัดทรานซัมไม่ได้");
     QRectF hole;
     if (!hollowOf(lt, hole)) return fail("หน้าตัดทรานซัมนี้ตัน ไม่มีช่องให้ใส่เหล็กเสริม");
@@ -1990,15 +2010,18 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
   return fail("คลิกที่มัลเลียน (เสา) หรือทรานซัมของผนังกระจก");
 }
 
-void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof) {
+void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof, const CwTrOpt& opt) {
   QStringList keep;
   for (const QString& part : f.s("to").split(';', Qt::SkipEmptyParts)) {
     const QStringList q = part.split('|');
     if (q.size() >= 4 && q[0].trimmed().toInt() == side && q[1].trimmed().toInt() == bay && std::abs(q[2].trimmed().toDouble() - org) < 1) continue;
     keep << part.trimmed();
   }
-  if (std::abs(z1 - org) > 0.05 || !prof.trimmed().isEmpty())
-    keep << QString("%1|%2|%3|%4|%5").arg(side).arg(bay).arg(QString::number(org, 'f', 1), QString::number(z1, 'f', 1), prof.trimmed());
+  if (std::abs(z1 - org) > 0.05 || !prof.trimmed().isEmpty() || opt.any()) {
+    QString e = QString("%1|%2|%3|%4|%5").arg(side).arg(bay).arg(QString::number(org, 'f', 1), QString::number(z1, 'f', 1), prof.trimmed());
+    if (opt.any()) e += QString("|%1|%2|%3|%4").arg(QString::number(opt.rot, 'f', 0)).arg(opt.flip ? 1 : 0).arg(opt.gl).arg(QString::number(opt.bite, 'f', 1));
+    keep << e;
+  }
   if (keep.isEmpty()) f.S.remove("to");
   else f.S["to"] = keep.join("; ");
 }
@@ -2027,13 +2050,19 @@ QVector<CwLayout::Pane> CwLayout::panes(bool all) const {
         const QVector<CwCut> cc = cuts(i, k, unit ? bnd : -1);
         for (int j = 0; j + 1 < cc.size(); ++j) {
           if (const Vent* v = unit ? nullptr : ventAt(i, k, cc[j].org); v && ventGeo(*v, cc[j], cc[j + 1]).why.isEmpty()) continue;  // a window's own glass
-          // the glass stops the set gap short of the members' middle web (held at the front)
-          const double ee = unit ? 10 : e;
-          const double bl = zAt(cc[j], g0) + ee, br = zAt(cc[j], g1) + ee;
-          const double tl = zAt(cc[j + 1], g0) - ee, tr = zAt(cc[j + 1], g1) - ee;
+          // the glass runs on past a transom set so: one pane up to the next transom it stops at
+          int t = j + 1;
+          while (!unit && t + 1 < cc.size() && cc[t].opt.gl == 1 && !cc[t].byVent) ++t;
+          // the glass stops the set gap short of the members' middle web (held at the front), or as the transom's own
+          // section says
+          auto eOf = [&](const CwCut& q) { return unit ? 10.0 : q.ge >= 0 ? q.ge : e; };
+          const double bl = zAt(cc[j], g0) + eOf(cc[j]), br = zAt(cc[j], g1) + eOf(cc[j]);
+          const double tl = zAt(cc[t], g0) - eOf(cc[t]), tr = zAt(cc[t], g1) - eOf(cc[t]);
+          const int j0 = j;
+          j = t - 1;
           if (tl - bl < 20 || tr - br < 20) continue;
-          if (!all && !unit && paneGone(i, k, cc[j].org)) continue;  // taken out by hand
-          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, k, cc[j].org});
+          if (!all && !unit && paneGone(i, k, cc[j0].org)) continue;  // taken out by hand
+          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, k, cc[j0].org});
         }
       }
     }
@@ -2402,12 +2431,13 @@ static Parts curtain(const Feature& f, const Model& m) {
   const QVector<SkShape>& secM = cm.loops;
   // a profile given to one transom: its section as the wall's transom is set (turned, flipped), front face on the line
   QMap<QString, CwSec> secCache;
-  auto secOf = [&](const QString& name) -> const CwSec& {
-    auto it = secCache.find(name);
+  auto secOf = [&](const QString& name, double rot = 0, bool flip = false) -> const CwSec& {
+    const QString key = CwLayout::trKey(name, rot, flip);
+    auto it = secCache.find(key);
     if (it != secCache.end()) return it.value();
     CwSec s;
-    if (!cwSection(name, m, f, f.p("trot"), f.p("tflip") > 0.5, toGlass, !unit, s)) s = ct;
-    return secCache.insert(name, s).value();
+    if (!cwSection(name, m, f, f.p("trot") + rot, (f.p("tflip") > 0.5) != flip, toGlass, !unit, s)) s = ct;
+    return secCache.insert(key, s).value();
   };
   const gp_Dir Z = f.pl.n;
   const double side = f.p("side", 1) >= 0 ? 1 : -1;
@@ -2708,7 +2738,8 @@ static Parts curtain(const Feature& f, const Model& m) {
       // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
       auto member = [&](const CwCut& cut) {
         if (cut.byVent) return;  // the window's outer frame is there
-        const CwSec& cs = cut.prof.isEmpty() ? ct : secOf(cut.prof);
+        const bool turned = std::abs(cut.opt.rot) > 0.01 || cut.opt.flip;
+        const CwSec& cs = cut.prof.isEmpty() && !turned ? ct : secOf(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, cut.opt.rot, cut.opt.flip);
         const QVector<SkShape>& sec = cs.loops;
         const double slope = (cut.zR - cut.zL) / (s1 - s0);
         // ending on a corner post with the mitre: the bar (nose and all) runs on to the corner line, cut there to meet
@@ -2787,8 +2818,8 @@ static Parts curtain(const Feature& f, const Model& m) {
         });
         tBar += bt.restart();
         if (bar.IsNull()) return;
-        // stick cover: plate and cap between the mullions' caps
-        if (c.sty == 1) {
+        // stick cover: plate and cap between the mullions' caps (not where the glass runs on past)
+        if (c.sty == 1 && cut.opt.gl != 1) {
           const double e = c.ppW / 2 + 2;
           const double n0 = k == 0 && S.c0 && c.corner != 1 ? m0 : std::max(m0, s0 + e), n1 = k == nb - 1 && S.c1 && c.corner != 1 ? m1 : std::min(m1, s1 - e);
           const gp_Pnt q0 = A.Translated(gp_Vec(dd) * n0 + gp_Vec(Z) * (cut.zL + slope * (n0 - s0)));
