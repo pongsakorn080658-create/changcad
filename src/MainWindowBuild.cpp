@@ -527,6 +527,24 @@ void MainWindow::addGroupMenus(QMenu& m, const QVector<int>& sel) {
   }
 }
 
+int MainWindow::detachPiece(int body, const TopoDS_Shape& piece) {
+  const Body* b = model.body(body);
+  if (!b || piece.IsNull()) return 0;
+  const QString name = QString("%1 · ท่อนที่แยก %2").arg(b->name).arg(b->gone.size() + 1);
+  pushUndo();
+  const int nb = model.detachPiece(body, piece, name);
+  if (!nb) {
+    if (!undoStack.isEmpty()) undoStack.pop_back();
+    return 0;
+  }
+  selBody = nb;
+  selMany = {nb};
+  rebuild();
+  toast(QString("แยกท่อนนี้ออกมาเป็นชิ้นใหม่แล้ว («%1») · ย้าย หมุน ลบ ได้ทีละท่อน · ส่วนที่เหลือยังแก้ตามผนังเดิม · "
+                "คืนท่อนกลับ: คลิกขวาที่แผงเดิม > คืนท่อนที่แยกออก · Ctrl+Z ย้อน").arg(name));
+  return nb;
+}
+
 // right click in the 3D view
 void MainWindow::viewMenu(int body, const QPoint& global) {
   if (asmStage) return;
@@ -550,6 +568,23 @@ void MainWindow::viewMenu(int body, const QPoint& global) {
     bool inGroup = false;
     for (int id : sel) inGroup = inGroup || !model.groupKey(id).isEmpty();
     if (inGroup) m.addAction("แยกกลุ่ม (ย้ายทีละชิ้น)\tCtrl+Shift+G", this, [this] { ungroupSelection(); });
+    if (body) {
+      // a part made of many pieces (a curtain wall's frame, its brackets, glass, ACP panels): one piece out on its own
+      const TopoDS_Shape piece = view->pieceAt(body, view->mapFromGlobal(global));
+      if (!piece.IsNull())
+        m.addAction("แยกท่อนที่คลิกออกมา (ย้าย / หมุน / ลบ ทีละท่อน)", this, [this, body, piece] {
+          const int nb = detachPiece(body, piece);
+          if (!nb) toast("แยกท่อนนี้ไม่ได้");
+        });
+      const Body* bb = model.body(body);
+      if (bb && !bb->gone.isEmpty())
+        m.addAction(QString("คืนท่อนที่แยกออกกลับเข้าแผง (%1 ท่อน)").arg(bb->gone.size()), this, [this, body] {
+          pushUndo();
+          const int n = model.restorePieces(body);
+          rebuild();
+          toast(QString("คืนแล้ว %1 ท่อน (ชิ้นที่แยกไว้ถูกลบ ท่อนกลับไปอยู่ที่เดิมในแผง)").arg(n));
+        });
+    }
     m.addSeparator();
     addGroupMenus(m, sel);
     m.addSeparator();
@@ -1287,6 +1322,17 @@ void MainWindow::fillToolSettings() {
                                                      : "<br><br>ย้ายแล้วแก้ต่อได้ทุกอย่างตรงที่ใหม่ (คลิกทรานซัม แบ่งช่อง ฯลฯ)"));
       i->setObjectName("muted");
       i->setWordWrap(true);
+      if (t == Tool::Move) {
+        tcheck("เฉพาะท่อนที่คลิก (แยกออกจากแผง)", "mv.piece");
+        propsLay->addLayout(form);
+        form = nullptr;
+        QLabel* w = new QLabel("ผนังกระจก แผ่น ACP โครงหลังคา ฯลฯ สร้างทั้งแผงเป็นชุดเดียว (โครงทั้งหมด = 1 ชิ้น กระจก = 1 ชิ้น "
+                               "เหล็กยึด = 1 ชิ้น) คลิกท่อนไหนก็ย้ายทั้งแผง · ติ๊กช่องนี้แล้วคลิกท่อนที่ต้องการ ท่อนนั้นจะแยกออกมาเป็นชิ้นใหม่แล้วย้ายได้ท่อนเดียว · "
+                               "ถ้าจะเลื่อนเหล็กยึดหรือทรานซัมแต่ยังให้แก้ตามผนัง ใช้ แบ่งช่อง > เหล็กยึด / เลือกทรานซัม ดีกว่า");
+        w->setObjectName("muted");
+        w->setWordWrap(true);
+        propsLay->addWidget(w);
+      }
       propsLay->addWidget(i);
       if (t == Tool::Copy) {
         tcheck("คัดลอกแบบตามต้นแบบ (แก้ต้นแบบแล้วสำเนาเปลี่ยนตาม)", "copy.link");
@@ -1339,6 +1385,8 @@ void MainWindow::fillToolSettings() {
                         ? "<b>วิธีใช้</b><br>1. คลิกชิ้นงาน (หรือเลือกไว้ก่อน)<br>2. คลิกจุดหมุน เช่น มุม ศูนย์กลาง<br>3. คลิกจุดเริ่มมุม<br>"
                           "4. หมุนเมาส์ไปมุมที่ต้องการแล้วคลิก ได้ทุกองศา (ใกล้ 15° 30° 45° 90° จะดูดเข้าให้)<br><br>"
                           "<b>พิมพ์</b> 37.5 = หมุน 37.5° · -90 = หมุนตามเข็ม · 45*8 = หมุนคัดลอก 8 ชิ้นทีละ 45°<br><br>"
+                          "<b>หมุนตามเส้นแคด</b> ดูรูปตัด / รูปด้านที่มีเส้นแคด · คลิกจุดหมุนที่ปลายเส้น · คลิกจุดเริ่มมุมบนขอบชิ้นงาน · "
+                          "แล้วคลิกบนเส้นแคดเส้นไหนก็ได้ ชิ้นงานจะหมุนไปทับเส้นนั้นพอดี (ได้มุมจริงของเส้น ไม่ปัดเศษ)<br>"
                           "<b>แกนหมุน</b> เลือกด้านบน (หรือลูกศร → X · ← Y · ↑ Z) · ตั้งฉากกับหน้า = คลิกหน้าของชิ้นงานตรงจุดหมุน · "
                           "ตาม 2 จุด = คลิกจุดแรกและจุดที่สองของแกน (เช่น ตามขอบชิ้นงาน) ได้ทุกทิศ<br><b>Ctrl</b> = เก็บชิ้นเดิมไว้ (คัดลอก)"
                         : "<b>วิธีใช้</b><br>1. คลิกชิ้นงาน (หรือเลือกไว้ก่อน)<br>2. คลิกจุดแรกของเส้นสะท้อน<br>3. คลิกจุดที่สอง "
@@ -1347,18 +1395,25 @@ void MainWindow::fillToolSettings() {
       if (t == Tool::Rotate) {
         // the axis the part turns about: any of the three, square to a face, or along two points
         QComboBox* ax = new QComboBox;
-        ax->addItems({"แกน Z (หมุนบนแปลน)", "แกน X (แดง)", "แกน Y (เขียว)", "ตั้งฉากกับหน้าที่คลิก", "ตามเส้น 2 จุดที่คลิก (ทุกทิศ)"});
-        static const int vals[] = {2, 0, 1, 3, 4};
-        const int cur = std::clamp(int(std::lround(view->tp.value("rot.axis", 2))), 0, 4);
-        for (int k = 0; k < 5; ++k)
+        ax->addItems({"ตามมุมมอง (แปลน = แกน Z · รูปด้าน / รูปตัด = หมุนในแผ่นที่ดู)", "แกน Z (หมุนบนแปลน)", "แกน X (แดง)", "แกน Y (เขียว)",
+                      "ตั้งฉากกับหน้าที่คลิก", "ตามเส้น 2 จุดที่คลิก (ทุกทิศ)"});
+        ax->setToolTip("ตามมุมมอง: ดูรูปตัด / รูปด้าน (ปุ่ม หน้า ข้าง หรือโหมด 2D) แล้วหมุน ชิ้นงานจะหมุนในแผ่นที่เห็น ให้ไปตามเส้นแคดได้");
+        static const int vals[] = {5, 2, 0, 1, 3, 4};
+        const int cur = std::clamp(int(std::lround(view->tp.value("rot.axis", 5))), 0, 5);
+        for (int k = 0; k < 6; ++k)
           if (vals[k] == cur) ax->setCurrentIndex(k);
         connect(ax, &QComboBox::activated, this, [this](int k) {
-          static const int v[] = {2, 0, 1, 3, 4};
-          view->setRotAxis(v[std::clamp(k, 0, 4)]);
+          static const int v[] = {5, 2, 0, 1, 3, 4};
+          view->setRotAxis(v[std::clamp(k, 0, 5)]);
           view->setFocus();
         });
         QFormLayout* fl = new QFormLayout;
         fl->addRow("แกนหมุน", ax);
+        QCheckBox* pc = new QCheckBox("เฉพาะท่อนที่คลิก (แยกออกจากแผง)");
+        pc->setChecked(view->tp.value("mv.piece") > 0.5);
+        pc->setToolTip("ผนังกระจก / แผ่น ACP สร้างทั้งแผงเป็นชุดเดียว · ติ๊กแล้วคลิกท่อนที่ต้องการ ท่อนนั้นแยกออกมาแล้วหมุนได้ท่อนเดียว");
+        connect(pc, &QCheckBox::toggled, this, [this](bool on) { view->tp["mv.piece"] = on ? 1 : 0; });
+        fl->addRow(pc);
         propsLay->addLayout(fl);
       }
       QLabel* i = new QLabel(how + "<br><br>ชิ้นที่สร้างมาด้วยกัน (โครง + กระจก + ขายึด, แผ่นเหล็ก + น็อต) จะไปด้วยกันทั้งชุด · "

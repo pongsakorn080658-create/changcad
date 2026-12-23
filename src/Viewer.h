@@ -182,6 +182,13 @@ private:
   void redraw(bool full = true);
   Hit hitTest(const QPoint& pos);
   bool faceOn(const QVector<int>& bodies, const QPoint& pos, Hit& out);  // a face of these parts under the mouse
+  // move / rotate / mirror with "only the piece clicked": a part made of many pieces gives up the piece under the mouse
+  // (taken out into a part of its own by onDetach) and the tool goes on with it
+  int pieceFirst(int body, const QPoint& pos);
+public:
+  std::function<int(int, const TopoDS_Shape&)> onDetach;  // the window takes a piece out of a part: the new part (0 none)
+  TopoDS_Shape pieceAt(int body, const QPoint& pos);       // the piece (solid) of a many-piece part under the mouse
+private:
   bool ray(const QPoint& pos, gp_Pnt& o, gp_Dir& d) const;
   bool rayPlane(const QPoint& pos, const Plane3& pl, gp_Pnt& out) const;
   Plane3 defaultPlane() const;
@@ -419,9 +426,12 @@ private:
   int rtStage = 0;                        // 0 pick a part, 1 centre / first point, 2 reference / second point, 3 angle
   gp_Pnt rtC;
   gp_Vec rtRef;
-  int rtAxis = 2;                         // 0 X, 1 Y, 2 Z, 3 square to a face clicked, 4 through two points clicked
-  gp_Dir rtN{0, 0, 1};                    // the axis of 3 / 4
+  int rtAxis = 5;                         // 0 X, 1 Y, 2 Z, 3 square to a face clicked, 4 through two points clicked,
+                                          // 5 square to the screen (Z on a plan or a 3D view, X / Y in a side / front view)
+  gp_Dir rtN{0, 0, 1};                    // the axis of 3 / 4 / 5 (5: taken when the pivot is clicked)
   gp_Dir rotN() const;                    // the axis the part turns about now
+  gp_Dir viewAxis() const;                // the main axis nearest the line of sight (Z unless a straight front / side view)
+  Plane3 pivotPlane() const;              // where a pivot clicked off every snap lies: square to the axis, through the part
   QString rotAxisName() const;
 public:
   void setRotAxis(int a);                 // from the panel: a new axis (the part stays picked)

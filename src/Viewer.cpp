@@ -972,7 +972,7 @@ void Viewer::setTool(Tool t) {
   if (!asmMode && (t == Tool::Rotate || t == Tool::Mirror)) {
     dragBody = selBody;
     rtStage = selBody ? 1 : 0;
-    rtAxis = std::clamp(int(std::lround(tp.value("rot.axis", 2))), 0, 4);
+    rtAxis = std::clamp(int(std::lround(tp.value("rot.axis", 5))), 0, 5);
     mvCopy = t == Tool::Mirror && tp.value("mir.del") < 0.5;  // a mirror keeps the original unless asked
   }
   if (asmMode) {
@@ -2475,6 +2475,24 @@ bool Viewer::asmPress(const Hit& h, const QPoint& d) {
 }
 
 // the nearest face of one of these parts under the mouse, even when another part is in front of it
+TopoDS_Shape Viewer::pieceAt(int body, const QPoint& pos) {
+  if (!model || !model->shape.contains(body) || Model::solidCount(model->shape[body]) < 2) return TopoDS_Shape();
+  Hit h;
+  if (!faceOn({body}, pos, h) || h.face.IsNull()) return TopoDS_Shape();
+  for (TopExp_Explorer s(model->shape[body], TopAbs_SOLID); s.More(); s.Next())
+    for (TopExp_Explorer f(s.Current(), TopAbs_FACE); f.More(); f.Next())
+      if (f.Current().TShape() == h.face.TShape()) return s.Current();
+  return TopoDS_Shape();
+}
+
+int Viewer::pieceFirst(int body, const QPoint& pos) {
+  if (!body || tp.value("mv.piece") < 0.5 || !onDetach) return body;
+  const TopoDS_Shape p = pieceAt(body, pos);
+  if (p.IsNull()) return body;
+  const int nb = onDetach(body, p);
+  return nb ? nb : body;
+}
+
 bool Viewer::faceOn(const QVector<int>& bodies, const QPoint& pos, Hit& out) {
   gp_Pnt o;
   gp_Dir d;

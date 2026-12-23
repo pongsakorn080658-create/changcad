@@ -948,6 +948,35 @@ static int selftest(const QString& outDir) {
         check(wall && loose && made, QString("groups: a wall's parts %1, ungrouped %2, made by hand %3").arg(wall).arg(loose).arg(made));
       }
       {
+        // one piece of the wall's frame taken out into a part of its own: the frame leaves it out, also after the wall
+        // is moved; put back again
+        Model pm;
+        Feature f = cwF(pm, 0, 0);
+        f.id = pm.newId();
+        pm.feats.push_back(f);
+        pm.rebuild();
+        const int n0 = Model::solidCount(pm.shape.value(f.body));
+        TopoDS_Shape piece;
+        for (TopExp_Explorer e(pm.shape.value(f.body), TopAbs_SOLID); e.More() && piece.IsNull(); e.Next()) piece = e.Current();
+        const int nb = pm.detachPiece(f.body, piece, "piece");
+        pm.rebuild();
+        const int n1 = Model::solidCount(pm.shape.value(f.body)), np = Model::solidCount(pm.shape.value(nb));
+        gp_Trsf t;
+        t.SetTranslation(gp_Vec(1000, 500, 0));
+        const bool moved = pm.movePlacement(pm.partSet(f.body), t);
+        pm.rebuild();
+        const int n2 = Model::solidCount(pm.shape.value(f.body));
+        Model rt;
+        rt.fromJson(pm.toJson(), nullptr);
+        rt.rebuild();
+        const int n3 = Model::solidCount(rt.shape.value(f.body));
+        const int back = pm.restorePieces(f.body);
+        pm.rebuild();
+        const int n4 = Model::solidCount(pm.shape.value(f.body));
+        check(n0 > 5 && nb && n1 == n0 - 1 && np == 1 && moved && n2 == n1 && n3 == n1 && back == 1 && n4 == n0 && !pm.body(nb),
+              QString("a piece out of the frame: %1 -> %2 (+%3), moved %4 -> %5, saved %6, put back %7").arg(n0).arg(n1).arg(np).arg(moved).arg(n2).arg(n3).arg(n4));
+      }
+      {
         // brackets lying on the slab top (the flat leg anchored down, the upright leg bolted through the mullion), one
         // turned back to standing by hand; the corner mullion's stay standing (2 levels)
         Model bm;

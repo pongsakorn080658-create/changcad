@@ -756,8 +756,27 @@ void Model::rebuild() {
   for (int i = 0; i < feats.size(); ++i) feats[i].err.clear();
   static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
   QElapsedTimer pt;
+  // pieces taken out of parts: left out just before the step that made their own part (or at the end, if it is gone)
+  QHash<int, QVector<int>> goneAt;  // step -> parts
+  for (const Body& b : bodies)
+    for (const PieceGone& g : b.gone)
+      if (!goneAt.value(g.at).contains(b.id)) goneAt[g.at].push_back(b.id);
+  auto leaveOut = [&](int at) {
+    for (int id : goneAt.value(at)) {
+      const Body* b = body(id);
+      if (!b || !shape.contains(id)) continue;
+      QVector<PieceGone> gs;
+      for (const PieceGone& g : b->gone)
+        if (g.at == at) gs.push_back(g);
+      const TopoDS_Shape r = withoutPieces(shape[id], gs);
+      if (r.IsNull()) shape.remove(id);
+      else shape[id] = r;
+    }
+    goneAt.remove(at);
+  };
   for (int i = 0; i < n; ++i) {
     Feature& f = feats[i];
+    if (goneAt.contains(f.id)) leaveOut(f.id);
     if (f.off) continue;
     pt.start();
     struct Log {
@@ -777,6 +796,8 @@ void Model::rebuild() {
       f.err = "คำนวณไม่สำเร็จ";
     }
   }
+  if (stopAt < 0)
+    for (int at : goneAt.keys()) leaveOut(at);
   // drop bodies that no longer exist in the history
   for (int i = bodies.size() - 1; i >= 0; --i) {
     bool used = false;
@@ -1287,6 +1308,11 @@ QJsonObject Model::toJson(bool withPlanFiles) const {
     if (!b.layer.isEmpty()) j["layer"] = b.layer;
     if (b.set) j["set"] = b.set;
     if (b.place.Form() != gp_Identity) j["place"] = trsfJ(b.place);
+    if (!b.gone.isEmpty()) {
+      QJsonArray ga;
+      for (const PieceGone& g : b.gone) ga.append(QJsonArray{g.c.X(), g.c.Y(), g.c.Z(), g.v, g.at});
+      j["gone"] = ga;
+    }
     bs.append(j);
   }
   o["bodies"] = bs;
@@ -1471,6 +1497,93 @@ QString Model::groupKey(int id) const {
   return QString();
 }
 
+int Model::solidCount(const TopoDS_Shape& s) {
+  int n = 0;
+  for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next()) ++n;
+  return n;
+}
+
+static bool pieceSig(const TopoDS_Shape& s, gp_Pnt& c, double& v) {
+  GProp_GProps g;
+  BRepGProp::VolumeProperties(s, g);
+  v = std::abs(g.Mass());
+  if (v < 1e-9) return false;
+  c = g.CentreOfMass();
+  return true;
+}
+
+TopoDS_Shape Model::withoutPieces(const TopoDS_Shape& s, const QVector<PieceGone>& gone) {
+  if (s.IsNull() || gone.isEmpty()) return s;
+  // the same part and the same pieces give the same result (so the steps after it are found in their cache)
+  static QHash<QByteArray, TopoDS_Shape> memo;
+  QByteArray key = QByteArray::number(quintptr(s.TShape().get()));
+  const gp_Trsf lt = s.Location().Transformation();
+  for (int r = 1; r <= 3; ++r)
+    for (int c = 1; c <= 4; ++c) key += "," + QByteArray::number(lt.Value(r, c), 'g', 12);
+  for (const PieceGone& g : gone) key += QString("|%1,%2,%3,%4").arg(g.c.X()).arg(g.c.Y()).arg(g.c.Z()).arg(g.v).toLatin1();
+  auto it = memo.find(key);
+  if (it != memo.end()) return it.value();
+  BRep_Builder bb;
+  TopoDS_Compound out;
+  bb.MakeCompound(out);
+  int left = 0, taken = 0;
+  for (TopExp_Explorer e(s, TopAbs_SOLID); e.More(); e.Next()) {
+    const TopoDS_Shape& p = e.Current();
+    Bnd_Box box;
+    BRepBndLib::Add(p, box);
+    box.Enlarge(1);
+    bool drop = false;
+    for (const PieceGone& g : gone) {
+      if (box.IsOut(g.c)) continue;
+      gp_Pnt c;
+      double v = 0;
+      if (pieceSig(p, c, v) && c.Distance(g.c) < 0.5 && std::abs(v - g.v) < 1e-3 * g.v + 1) {
+        drop = true;
+        break;
+      }
+    }
+    if (drop) ++taken;
+    else bb.Add(out, p), ++left;
+  }
+  TopoDS_Shape r = !taken ? s : left ? TopoDS_Shape(out) : TopoDS_Shape();
+  if (memo.size() > 500) memo.clear();
+  memo.insert(key, r);
+  return r;
+}
+
+int Model::detachPiece(int body, const TopoDS_Shape& piece, const QString& name) {
+  Body* src = this->body(body);
+  if (!src || !shape.contains(body) || piece.IsNull() || solidCount(shape[body]) < 2) return 0;
+  bool in = false;
+  for (TopExp_Explorer e(shape[body], TopAbs_SOLID); e.More() && !in; e.Next()) in = e.Current().IsSame(piece);
+  PieceGone g;
+  if (!in || !pieceSig(piece, g.c, g.v)) return 0;
+  Feature f;
+  f.type = FT::Import;
+  f.id = newId();
+  f.name = name;
+  f.data = shapeToText(piece);
+  f.mode = M_NEW;
+  f.S["from"] = QString::number(body);
+  const QString mat = src->mat, layer = src->layer;
+  f.body = addBody(name, mat);
+  if (Body* nb = this->body(f.body)) nb->layer = layer;
+  g.at = f.id;
+  this->body(body)->gone.push_back(g);
+  feats.push_back(f);
+  return f.body;
+}
+
+int Model::restorePieces(int body) {
+  Body* b = this->body(body);
+  if (!b || b->gone.isEmpty()) return 0;
+  const int n = b->gone.size();
+  b->gone.clear();
+  for (int i = feats.size() - 1; i >= 0; --i)
+    if (feats[i].type == FT::Import && feats[i].S.value("from").toInt() == body) feats.remove(i);
+  return n;
+}
+
 int Model::newSetId() const {
   int n = 0;
   for (const Body& b : bodies) n = std::max(n, b.set);
@@ -1505,6 +1618,15 @@ bool Model::fromJson(const QJsonObject& o, QString* err) {
     b.layer = j["layer"].toString();
     b.set = j["set"].toInt();
     b.place = trsfF(j["place"]);
+    for (const QJsonValue& gv : j["gone"].toArray()) {
+      const QJsonArray a = gv.toArray();
+      if (a.size() < 5) continue;
+      PieceGone g;
+      g.c = gp_Pnt(a[0].toDouble(), a[1].toDouble(), a[2].toDouble());
+      g.v = a[3].toDouble();
+      g.at = a[4].toInt();
+      b.gone.push_back(g);
+    }
     bodies.push_back(b);
   }
   for (const QJsonValue& v : o["hiddenLayers"].toArray()) hiddenLayers.push_back(v.toString());

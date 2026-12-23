@@ -439,6 +439,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(view, &Viewer::toolSettingsChanged, this, [this] { fillProps(); });
   connect(view, &Viewer::pickMany, this, &MainWindow::onPickMany);
   connect(view, &Viewer::contextAt, this, &MainWindow::viewMenu);
+  view->onDetach = [this](int body, const TopoDS_Shape& piece) { return detachPiece(body, piece); };
   connect(view, &Viewer::divideAt, this, &MainWindow::onDivide);
   connect(view, &Viewer::editFeature, this, [this](Feature g, QString what) {
     if (!model.feat(g.id)) return;

@@ -122,6 +122,7 @@ private:
   void setSelection(const QVector<int>& ids);
   void onPickMany(QVector<int> ids, int mode);
   void viewMenu(int body, const QPoint& global);
+  int detachPiece(int body, const TopoDS_Shape& piece);  // one piece of a many-piece part into a part of its own
   void addGroupMenus(QMenu& m, const QVector<int>& sel);
   QString kindOf(int body) const;               // "เสา RECT 300x300": parts made the same way
   QVector<int> bodiesOfLayer(const QString& layer) const;

@@ -122,6 +122,14 @@ struct Feature {
   QString err;                      // set by rebuild
 };
 
+// a piece (one solid) taken out of a part made of many (a curtain wall's frame, brackets, glass) into a part of its own:
+// found again by its centre of mass and volume, left out from the step `at` on (the step that made the new part)
+struct PieceGone {
+  gp_Pnt c;
+  double v = 0;
+  int at = 0;
+};
+
 struct Body {
   int id = 0;
   QString name;
@@ -130,6 +138,7 @@ struct Body {
   QString layer;                    // object layer, e.g. "เสา", "อลูมิเนียม"
   gp_Trsf place;                    // where the part sits in the assembly (identity = where it was modelled)
   int set = 0;                      // a group made by the user (Ctrl+G): its parts move together
+  QVector<PieceGone> gone;          // pieces taken out into parts of their own
 };
 
 // Assembly: how a part is connected to the ground or to another part, and how it moves.
@@ -226,6 +235,13 @@ public:
   // (a curtain wall's frame, glass and brackets) unless that step was ungrouped, "" on its own
   QString groupKey(int id) const;
   int newSetId() const;
+  // the piece (one solid of a part made of many) taken out into a part of its own where it is; the part leaves it out
+  // from now on. Returns the new part (0: the part is one piece, or that piece is not in it)
+  int detachPiece(int body, const TopoDS_Shape& piece, const QString& name);
+  // every piece taken out of this part goes back (the parts made of them are deleted); how many
+  int restorePieces(int body);
+  static int solidCount(const TopoDS_Shape& s);
+  static TopoDS_Shape withoutPieces(const TopoDS_Shape& s, const QVector<PieceGone>& gone);
   int indexOf(int fid) const;
   int addBody(const QString& name, const QString& mat);
   void clear();                                     // keeps planStore (undo); reset() empties everything

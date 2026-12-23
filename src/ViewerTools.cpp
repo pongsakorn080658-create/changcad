@@ -457,19 +457,62 @@ const Viewer::BodySnap& Viewer::bodySnap(int id) {
   return snapCache.insert(id, bs).value();
 }
 
+static gp_Dir perpTo(const gp_Dir& n) { return std::abs(n.X()) > 0.9 ? gp::DY() : gp::DX(); }
 static gp_Dir axisDir(int k) { return k == 0 ? gp::DX() : k == 1 ? gp::DY() : gp::DZ(); }
 
-gp_Dir Viewer::rotN() const { return rtAxis <= 2 ? axisDir(rtAxis) : rtN; }
+gp_Dir Viewer::rotN() const { return rtAxis <= 2 ? axisDir(rtAxis) : rtAxis == 5 && rtStage <= 1 ? viewAxis() : rtN; }
+
+gp_Dir Viewer::viewAxis() const {
+  if (view.IsNull()) return gp::DZ();
+  const gp_Dir d = view->Camera()->Direction();
+  const double ax = std::abs(d.X()), ay = std::abs(d.Y()), az = std::abs(d.Z());
+  if (az >= ax * 0.6 && az >= ay * 0.6) return gp::DZ();  // a plan or a 3D view: turns on the plan
+  return ay >= ax ? gp::DY() : gp::DX();                  // a front / back or side view: turns in the drawing
+}
+
+Plane3 Viewer::pivotPlane() const {
+  Plane3 pl = levelPlane(0);
+  const gp_Dir n = rtAxis <= 2 || rtAxis == 5 ? rotN() : viewAxis();
+  if (std::abs(n.Z()) > 0.99) return pl;
+  pl.n = n;
+  pl.x = std::abs(n.X()) > 0.9 ? gp::DY() : gp::DX();
+  if (dragBody && bodyAis.contains(dragBody)) {
+    const BodySnap& bs = const_cast<Viewer*>(this)->bodySnap(dragBody);
+    if (!bs.box.IsVoid()) pl.o = gp_Pnt((bs.box.CornerMin().XYZ() + bs.box.CornerMax().XYZ()) / 2);
+  }
+  return pl;
+}
 
 QString Viewer::rotAxisName() const {
   static const char* axn[] = {"แกนแดง X", "แกนเขียว Y", "แกนน้ำเงิน Z", "แกนตั้งฉากกับหน้าที่คลิก", "แกนตาม 2 จุดที่คลิก"};
+  if (rtAxis == 5) {
+    const gp_Dir n = rotN();
+    return std::abs(n.Z()) > 0.99 ? QString("แกน Z (หมุนบนแปลน)") : std::abs(n.X()) > 0.99 ? QString("แกน X (หมุนในรูปด้าน / รูปตัดที่ดูอยู่)")
+                                                                                     : QString("แกน Y (หมุนในรูปด้าน / รูปตัดที่ดูอยู่)");
+  }
   return QString::fromUtf8(axn[std::clamp(rtAxis, 0, 4)]);
 }
 
 void Viewer::setRotAxis(int a) {
   tp["rot.axis"] = a;
   if (cur != Tool::Rotate) return;
-  rtAxis = std::clamp(a, 0, 4);
+  rtAxis = std::clamp(a, 0, 5);
+  if (rtAxis == 5) {
+    // as the view: the axis is taken now (or when the pivot is clicked)
+    if (rtStage == 4) rtStage = 2;
+    if (rtStage >= 2) {
+      rtN = viewAxis();
+      if (rtStage == 3) {
+        gp_Vec r = rtRef - gp_Vec(rtN) * rtRef.Dot(gp_Vec(rtN));
+        rtRef = r.Magnitude() > 1e-6 ? r.Normalized() : gp_Vec(perpTo(rtN));
+      }
+      QPoint cp = mapFromGlobal(QCursor::pos());
+      if (rect().contains(cp)) rotMirMove(cp, QApplication::keyboardModifiers());
+    }
+    setStatus("หมุนรอบ" + rotAxisName());
+    redraw(false);
+    return;
+  }
   if (rtAxis >= 3 || rtStage == 4) {
     // a face / two points: the pivot and the axis are clicked again
     if (rtStage >= 1) rtStage = 1;
@@ -482,7 +525,6 @@ void Viewer::setRotAxis(int a) {
   }
   axisKey(rtAxis == 0 ? Qt::Key_Right : rtAxis == 1 ? Qt::Key_Left : Qt::Key_Up);
 }
-static gp_Dir perpTo(const gp_Dir& n) { return std::abs(n.X()) > 0.9 ? gp::DY() : gp::DX(); }
 
 // closest point on the line base + t*a to the ray o + s*v
 static gp_Pnt closestOnLine(const gp_Pnt& base, const gp_Dir& a, const gp_Pnt& o, const gp_Dir& v) {
@@ -1323,8 +1365,8 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
   if (cur == Tool::Rotate || cur == Tool::Mirror) {
     if (rtStage == 0) {
       if (!h.body) return false;
-      dragBody = h.body;
-      emit bodyPicked(h.body);
+      dragBody = pieceFirst(h.body, pos);
+      emit bodyPicked(dragBody);
       rtStage = 1;
       setStatus(cur != Tool::Rotate ? "คลิกจุดแรกของเส้นสะท้อน"
                 : rtAxis == 3      ? "คลิกบนหน้าของชิ้นงาน ตรงจุดหมุน: หมุนรอบแกนที่ตั้งฉากกับหน้านั้น"
@@ -1339,10 +1381,14 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
     case Tool::Copy: {
       if (mvStage == 0) {
         if (!h.body) return false;
-        dragBody = h.body;
-        emit bodyPicked(h.body);
+        dragBody = cur == Tool::Move ? pieceFirst(h.body, pos) : h.body;
+        emit bodyPicked(dragBody);
         mvStage = 1;
-        setStatus("คลิกจุดจับบนชิ้นงาน (มุม กึ่งกลาง ศูนย์กลาง สแนปให้)");
+        const int pieces = model && model->shape.contains(dragBody) ? Model::solidCount(model->shape[dragBody]) : 1;
+        setStatus(pieces > 1 && cur == Tool::Move
+                      ? QString("คลิกจุดจับบนชิ้นงาน · ชิ้นนี้มี %1 ท่อนที่สร้างมาด้วยกัน จะไปด้วยกันทั้งแผง · ย้ายท่อนเดียว: ติ๊ก "
+                                "'เฉพาะท่อนที่คลิก' ที่แผงขวา แล้วคลิกใหม่ (Esc)").arg(pieces)
+                      : QString("คลิกจุดจับบนชิ้นงาน (มุม กึ่งกลาง ศูนย์กลาง สแนปให้)"));
         return true;
       }
       if (mvStage == 1) {
@@ -2087,8 +2133,9 @@ void Viewer::rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
       hitTest(pos);
       return;
     }
-    Plane3 pl = levelPlane(0);
+    Plane3 pl = cur == Tool::Rotate ? pivotPlane() : levelPlane(0);
     showSnap(snapAt(pos, &pl, nullptr), nullptr);
+    if (cur == Tool::Rotate) setStatus("คลิกจุดหมุน (ปลายเส้น มุม กึ่งกลาง ของชิ้นงานหรือเส้นแคด สแนปให้) · หมุนรอบ" + rotAxisName());
     return;
   }
   if (cur == Tool::Rotate && rtStage == 4) {
@@ -2154,7 +2201,9 @@ void Viewer::rotMirMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
   }
   if (v.Magnitude() < 1e-6) return;
   double a = std::atan2(rtRef.Crossed(v).Dot(gp_Vec(n)), rtRef.Dot(v)) * 180 / M_PI;
-  const bool exact = s.k == SnapPt::End || s.k == SnapPt::Mid || s.k == SnapPt::Center || s.k == SnapPt::Int;
+  // a point caught on a line (the part's or a CAD drawing's) gives its exact angle: turns the part onto that line
+  const bool exact = s.k == SnapPt::End || s.k == SnapPt::Mid || s.k == SnapPt::Center || s.k == SnapPt::Int || s.k == SnapPt::OnEdge ||
+                     s.k == SnapPt::Axis;
   if (!exact) {
     // any angle; near a 15° step (15, 30, 45, 90 ...) it settles on the step
     double r15 = std::round(a / 15) * 15;
@@ -2211,10 +2260,11 @@ bool Viewer::rotMirPress(const QPoint& pos) {
     return true;
   }
   if (rtStage == 1) {
-    Plane3 pl = levelPlane(0);
+    Plane3 pl = cur == Tool::Rotate ? pivotPlane() : levelPlane(0);
     SnapPt s = snapAt(pos, &pl, nullptr);
     if (s.k == SnapPt::None) return true;
     rtC = s.p;
+    if (cur == Tool::Rotate && rtAxis == 5) rtN = viewAxis();  // the view at the click: kept while turning
     rtStage = cur == Tool::Rotate && rtAxis == 4 ? 4 : 2;
     rotMirMove(pos, mods);
     return true;
