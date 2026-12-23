@@ -439,7 +439,8 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
           QString what;
           int sd = -1, bay = -1;
           double org = 0;
-          if (!Build::curtainPutFamily(g, *model, cs, cz, fam, &what, &sd, &bay, &org)) {
+          if (!Build::curtainPutFamily(g, *model, cs, cz, fam, &what, &sd, &bay, &org, int(std::lround(tp.value("vent.rep", -1))),
+                                       tp.value("vent.row", 1) > 0.5)) {
             setStatus(what);
             return true;
           }

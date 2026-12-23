@@ -1246,16 +1246,24 @@ QVector<HwRow> hardware(const Model& m) {
           }
           const bool awning = g.v->kind == 1;
           const double w = g.glass.width(), h = g.glass.height();
-          pane(w, h, c.glass.label(), who, awning ? QString(" (บานกระทุ้ง)") : QString(" (บานเปิด)"));
+          const Build::GlassSpec vgs = g.v->gls.isEmpty() ? c.glass : Build::GlassSpec::read(g.v->gls, c.gt);
+          pane(w, h, vgs.label(), who, awning ? QString(" (บานกระทุ้ง)") : QString(" (บานเปิด)"));
+          // the glass held on the sash: structural silicone on spacer tape, or gaskets and a glazing bead
+          if (g.v->glz == 0) {
+            add(G4, "ซิลิโคนโครงสร้าง (structural silicone) ยึดกระจกกับกรอบบาน", "", "ม.", 2 * (w + h) / 1000, who);
+            add(G4, "เทปรองกระจก (spacer tape)", "", "ม.", 2 * (w + h) / 1000, who);
+          } else {
+            add(G3, "คิ้วธรณีกดกระจก (glazing bead)", "", "ม.", 2 * (w + h) / 1000, who);
+          }
           add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", 2 * (w + h) / 1000, who);
           const double sh = awning ? g.a1 - g.a0 : g.c1 - g.c0;  // the stays / hinges run along the hinged side
           const QString len = QString("ยาว %1\"").arg(std::clamp(int(std::lround(sh * 0.4 / 25.4 / 2) * 2), 8, 24));
           if (awning) {
             add(G3, "แขนค้ำบานกระทุ้ง (friction stay)", len, "คู่", 1, who);
-            add(G3, "มือจับบานกระทุ้ง + ล็อค", "", "ชุด", 1, who);
+            add(G3, "มือจับบานกระทุ้ง + ล็อค", "", "ชุด", std::max(1, g.v->hd), who);
           } else {
             add(G3, "บานพับบานเปิด (friction hinge)", len, "คู่", 1, who);
-            add(G3, "มือจับบานเปิด + ล็อค", "", "ชุด", 1, who);
+            add(G3, "มือจับบานเปิด + ล็อค", "", "ชุด", std::max(1, g.v->hd), who);
           }
           add(G4, "ยาง EPDM รอบบาน", "", "ม.", 2 * ((g.a1 - g.a0) + (g.c1 - g.c0)) / 1000, who);
         }
@@ -1731,12 +1739,19 @@ QVector<Piece> pieces(const Model& m) {
             put("ขอบบานล่าง", v.sb, lw - 2 * g.ssw, nl);
             continue;
           }
-          put("กรอบนอกข้าง", v.fs, g.zt - g.zb, 2);
-          put("กรอบนอกบน", v.ft, g.m1 - g.m0 - 2 * g.fsw, 1);
-          put("กรอบนอกล่าง", v.fb, g.m1 - g.m0 - 2 * g.fsw, 1);
-          put("กรอบบานข้าง", v.ss, g.c1 - g.c0, 2);
-          put("กรอบบานบน", v.st, g.a1 - g.a0 - 2 * g.ssw, 1);
-          put("กรอบบานล่าง", v.sb, g.a1 - g.a0 - 2 * g.ssw, 1);
+          // mitred corners: every member its full outside length, both ends cut at 45°
+          auto put4 = [&](const QString& what, const QString& sS, const QString& sT, const QString& sB, double w, double h, double wS, bool mit) {
+            const double a = mit ? 45 : 90;
+            const QString j = mit ? " (ตัดบาก 45°)" : "";
+            put(what + "ข้าง" + j, sS, h, 2);
+            if (mit) raw.last().angA = raw.last().angB = a;
+            put(what + "บน" + j, sT, mit ? w : w - 2 * wS, 1);
+            if (mit) raw.last().angA = raw.last().angB = a;
+            put(what + "ล่าง" + j, sB, mit ? w : w - 2 * wS, 1);
+            if (mit) raw.last().angA = raw.last().angB = a;
+          };
+          put4("กรอบนอก", v.fs, v.ft, v.fb, g.m1 - g.m0, g.zt - g.zb, g.fsw, v.joint & 1);
+          put4("กรอบบาน", v.ss, v.st, v.sb, g.a1 - g.a0, g.c1 - g.c0, g.ssw, v.joint & 2);
         }
     }
   }

@@ -25,7 +25,7 @@ add_library(changcore OBJECT
   src/FileIO.h src/FileIO.cpp
   src/Plan.h src/Plan.cpp
   src/Build.h src/Build.cpp
-  src/MainWindow.h src/MainWindow.cpp src/MainWindowBuild.cpp
+  src/MainWindow.h src/MainWindow.cpp src/MainWindowBuild.cpp src/MainWindowFamily.cpp
   src/IconArt.h src/IconArt.cpp src/Kits.h src/Kits.cpp src/ViewerKits.cpp
   src/ToyKit.h src/ToyKitIn.h src/ToyKit.cpp src/ToyKitCar.cpp src/ToyKitMore.cpp src/ToyKitBody.cpp src/ToyKitPickup.cpp
     src/ToyKitBike.cpp src/MainWindowKit.cpp

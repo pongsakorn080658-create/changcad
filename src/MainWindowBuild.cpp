@@ -2027,15 +2027,7 @@ void MainWindow::fillToolSettings() {
         for (int k = 0; k < fams.size(); ++k) fn << fams[k].name + (fams[k].own ? "  · ของฉัน" : ""), fv << k + 1;
         tchoice("ชุดที่ใส่ในผนังกระจก", "div.fam", fn, fv, true);
         const int fi = int(std::lround(view->tp.value("div.fam", 1)));
-        if (fi >= 1 && fi <= fams.size() && fams[fi - 1].own) {
-          QPushButton* del = new QPushButton("ลบชุดของฉันนี้ออกจากรายการ");
-          connect(del, &QPushButton::clicked, this, [this, name = fams[fi - 1].name] {
-            Build::removeVentFamily(name);
-            view->tp["div.fam"] = 1;
-            QTimer::singleShot(0, this, [this] { fillProps(); });
-          });
-          form->addRow(del);
-        }
+        familyRows(form, fi >= 1 && fi <= fams.size() ? &fams[fi - 1] : nullptr);
       }
       if (dm == 2 && view->cwSelF && model.feat(view->cwSelF)) ventEditor(view->cwSelF, view->cwSelSide, view->cwSelBay, view->cwSelOrg, form);
       if (dm < 2) tcheck("แบ่งช่องเท่ากันทั้งแถว (ประตูหน้าต่าง)", "div.equal");
@@ -2117,6 +2109,75 @@ void MainWindow::fillToolSettings() {
 }
 
 // ---------------------------------------------------------------- settings of the building steps
+// the set chosen for the cells: how it goes in, what size it remembers, and the buttons that make / change / keep sets
+void MainWindow::familyRows(QFormLayout* form, const Build::VentFamily* fam) {
+  QComboBox* rc = new QComboBox;
+  rc->addItems({"ตามชุด", "อยู่ในช่อง (ระหว่างทรานซัม)", "กรอบล่างแทนทรานซัมล่าง", "กรอบบนแทนทรานซัมบน", "กรอบบน-ล่างแทนทรานซัมทั้งสอง"});
+  rc->setCurrentIndex(std::clamp(int(std::lround(view->tp.value("vent.rep", -1))) + 1, 0, 4));
+  rc->setToolTip("ใส่ชุดลงช่อง: กรอบนอกอยู่ในช่อง หรือกรอบบน / ล่างแทนทรานซัมของช่องนั้น");
+  connect(rc, &QComboBox::activated, this, [this](int i) { view->tp["vent.rep"] = i - 1; });
+  form->addRow("วางในช่อง", rc);
+  QCheckBox* row = new QCheckBox("ปรับทรานซัมทั้งแนวให้ตรงกัน");
+  row->setChecked(view->tp.value("vent.row", 1) > 0.5);
+  row->setToolTip("ชุดที่มีค่าหลัก (ความสูง / ระดับ): ทรานซัมที่ต้องเลื่อนเลื่อนทั้งแนวทุกช่อง แนวทรานซัมตรงกันทั้งผนัง · ไม่ติ๊ก: เฉพาะช่องที่ใส่");
+  connect(row, &QCheckBox::toggled, this, [this](bool on) { view->tp["vent.row"] = on ? 1 : 0; });
+  form->addRow(row);
+  if (fam) {
+    QString keys;
+    if (fam->h > 0) keys += QString("สูง %1").arg(num(fam->h));
+    if (fam->sill >= 0) keys += QString("%1ใต้กรอบ +%2 จากพื้น").arg(keys.isEmpty() ? "" : " · ").arg(num(fam->sill));
+    QLabel* k = new QLabel(keys.isEmpty() ? QString("ค่าหลัก: เต็มช่อง (ยืดเองในช่องแล้วจะจำไว้)")
+                                          : QString("ค่าหลัก%1: %2").arg(fam->kept ? " (จำจากที่ยืดล่าสุด)" : "", keys));
+    k->setWordWrap(true);
+    form->addRow(k);
+    if (fam->kept) {
+      QPushButton* fg = new QPushButton("ลืมขนาดที่จำไว้ (กลับเป็นค่าของชุด)");
+      connect(fg, &QPushButton::clicked, this, [this, name = fam->name] {
+        Build::forgetFamilyKeys(name);
+        QTimer::singleShot(0, this, [this] { fillProps(); });
+      });
+      form->addRow(fg);
+    }
+  }
+  QWidget* w = new QWidget;
+  QHBoxLayout* h = new QHBoxLayout(w);
+  h->setContentsMargins(0, 0, 0, 0);
+  h->setSpacing(4);
+  auto btn = [&](const QString& t, std::function<void()> fn) {
+    QPushButton* b = new QPushButton(t);
+    b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    b->setToolTip(t);
+    connect(b, &QPushButton::clicked, this, [this, fn] { QTimer::singleShot(0, this, fn); });
+    h->addWidget(b);
+  };
+  btn("สร้างชุดใหม่…", [this] {
+    Build::VentFamily x = Build::ventFamilies().value(0);
+    x.name = "ชุดใหม่", x.own = true, x.kept = false;
+    familyEditor(x);
+  });
+  if (fam) btn(fam->own ? "แก้ชุดนี้…" : "คัดลอกไปแก้…", [this, x = *fam] { familyEditor(x); });
+  if (fam && fam->own)
+    btn("ลบชุดนี้", [this, name = fam->name] {
+      if (QMessageBox::question(this, "ลบชุด", "ลบชุด \"" + name + "\" ออกจากรายการ? (บานที่ใส่ในผนังแล้วยังอยู่)") != QMessageBox::Yes) return;
+      Build::removeVentFamily(name);
+      view->tp["div.fam"] = 1;
+      fillProps();
+    });
+  form->addRow(w);
+  QWidget* w2 = new QWidget;
+  QHBoxLayout* h2 = new QHBoxLayout(w2);
+  h2->setContentsMargins(0, 0, 0, 0);
+  h2->setSpacing(4);
+  for (int k = 0; k < 2; ++k) {
+    QPushButton* b = new QPushButton(k == 0 ? "ส่งออกชุดของฉัน…" : "นำเข้าชุด…");
+    b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    b->setToolTip(k == 0 ? "เก็บชุดของฉันทั้งหมดไว้ในไฟล์ .ccfam (ย้ายไปเครื่องอื่น / สำรอง)" : "อ่านชุดจากไฟล์ .ccfam");
+    connect(b, &QPushButton::clicked, this, [this, k] { QTimer::singleShot(0, this, [this, k] { familiesFile(k == 0); }); });
+    h2->addWidget(b);
+  }
+  form->addRow(w2);
+}
+
 bool MainWindow::ventEditor(int fid, int sd, int bay, double org, QFormLayout* form) {
   const Feature* vwf = model.feat(fid);
   if (!vwf) return false;
@@ -2130,14 +2191,11 @@ bool MainWindow::ventEditor(int fid, int sd, int bay, double org, QFormLayout* f
   const Build::CwLayout::Vent v0 = *vg->v;
   // the cell's transoms now (to move them for a new height / level, in this bay only)
   Build::CwCut bot, top;
-  bool atSill = false, atHead = false;  // the cell's bottom is the wall's sill / its top the head
   {
     const QVector<Build::CwCut> cc = c.cuts(v0.side, v0.bay, -1);
     for (int j = 0; j + 1 < cc.size(); ++j)
-      if (std::abs(cc[j].org - v0.z) < 1) bot = cc[j], top = cc[j + 1], atSill = j == 0, atHead = j + 2 == cc.size();
+      if (std::abs(cc[j].org - v0.z) < 1) bot = cc[j], top = cc[j + 1];
   }
-  const Build::CwSide& vs = c.sides[v0.side];
-  const double bayS = vs.s + (vs.pos[v0.bay] + vs.pos[v0.bay + 1]) / 2, wHalf = c.wT / 2;
   auto setV = [this, fid](std::function<void(Build::CwLayout::Vent&)> fn, const QString& what, Build::CwLayout::Vent base) {
     Feature* g0 = model.feat(fid);
     if (!g0) return;
@@ -2210,14 +2268,63 @@ bool MainWindow::ventEditor(int fid, int sd, int bay, double org, QFormLayout* f
     connect(hc, &QComboBox::activated, this, [setV, v0](int i) { setV([i](Build::CwLayout::Vent& v) { v.hw = i; }, "เปลี่ยนอุปกรณ์ประตู", v0); });
     form->addRow("อุปกรณ์บาน", hc);
   }
-  QCheckBox* rb = new QCheckBox("กรอบนอกล่างแทนทรานซัม");
-  rb->setChecked(v0.rep & 1);
-  QCheckBox* rt = new QCheckBox(door ? "วงกบบนแทนทรานซัม" : "กรอบนอกบนแทนทรานซัม");
-  rt->setChecked(v0.rep & 2);
-  connect(rb, &QCheckBox::toggled, this, [setV, v0](bool on) { setV([on](Build::CwLayout::Vent& v) { v.rep = (v.rep & 2) | (on ? 1 : 0); }, "กรอบนอกล่าง", v0); });
-  connect(rt, &QCheckBox::toggled, this, [setV, v0](bool on) { setV([on](Build::CwLayout::Vent& v) { v.rep = (v.rep & 1) | (on ? 2 : 0); }, "กรอบนอกบน", v0); });
-  if (!door) form->addRow(rb);
-  form->addRow(rt);
+  // where its frame goes: in the cell, or its top / bottom standing in for the transom (lined up with the next cells')
+  QComboBox* pc = new QComboBox;
+  if (door) pc->addItems({"อยู่ในช่อง (ใต้ทรานซัม)", "วงกบบนแทนทรานซัม"});
+  else pc->addItems({"อยู่ในช่อง (ระหว่างทรานซัม)", "กรอบล่างแทนทรานซัมล่าง", "กรอบบนแทนทรานซัมบน", "กรอบบน-ล่างแทนทรานซัมทั้งสอง"});
+  pc->setCurrentIndex(door ? (v0.rep & 2 ? 1 : 0) : v0.rep);
+  connect(pc, &QComboBox::activated, this, [setV, v0, door](int i) {
+    setV([i, door](Build::CwLayout::Vent& v) { v.rep = door ? (i ? 2 : 0) : i; }, "เปลี่ยนการวางกรอบในช่อง", v0);
+  });
+  form->addRow("วางในช่อง", pc);
+  if (v0.rep) {
+    QComboBox* ac = new QComboBox;
+    ac->addItems({"กึ่งกลางกรอบตรงแนวทรานซัม", "ผิวบนเสมอทรานซัม", "ผิวล่างเสมอทรานซัม"});
+    ac->setCurrentIndex(v0.al);
+    ac->setToolTip("กรอบที่แทนทรานซัมวางให้แนวตรงกับทรานซัมช่องข้างๆ");
+    connect(ac, &QComboBox::activated, this, [setV, v0](int i) { setV([i](Build::CwLayout::Vent& v) { v.al = i; }, "แนวกรอบเทียบทรานซัม", v0); });
+    form->addRow("แนวกรอบ", ac);
+  }
+  if (!door) {
+    QComboBox* jc = new QComboBox;
+    jc->addItems({"ตัดฉากทั้งกรอบนอกและบาน", "กรอบนอกตัดบาก 45°", "บานตัดบาก 45°", "ตัดบาก 45° ทั้งกรอบนอกและบาน"});
+    jc->setCurrentIndex(v0.joint);
+    connect(jc, &QComboBox::activated, this, [setV, v0](int i) { setV([i](Build::CwLayout::Vent& v) { v.joint = i; }, "เปลี่ยนรอยต่อมุมบาน", v0); });
+    form->addRow("มุมกรอบ", jc);
+    QDoubleSpinBox* gp = new QDoubleSpinBox;
+    gp->setRange(0, 50);
+    gp->setDecimals(1);
+    gp->setSuffix(" มม.");
+    gp->setValue(v0.gap);
+    gp->setKeyboardTracking(false);
+    connect(gp, &QDoubleSpinBox::valueChanged, this, [setV, v0](double x) { setV([x](Build::CwLayout::Vent& v) { v.gap = x; }, "ช่องว่างกรอบนอก-บาน", v0); });
+    form->addRow("ช่องว่างกรอบนอก-บาน", gp);
+    QComboBox* zc = new QComboBox;
+    zc->addItems({"ซิลิโคนโครงสร้าง + spacer tape", "ยางอัด + คิ้วกดกระจก"});
+    zc->setCurrentIndex(v0.glz);
+    connect(zc, &QComboBox::activated, this, [setV, v0](int i) { setV([i](Build::CwLayout::Vent& v) { v.glz = i; }, "เปลี่ยนการยึดกระจกบาน", v0); });
+    form->addRow("ยึดกระจกกับบาน", zc);
+    QSpinBox* hc = new QSpinBox;
+    hc->setRange(1, 4);
+    hc->setValue(std::max(1, v0.hd));
+    hc->setSuffix(" ชุด");
+    connect(hc, &QSpinBox::valueChanged, this, [setV, v0](int n) { setV([n](Build::CwLayout::Vent& v) { v.hd = n; }, "จำนวนมือจับ", v0); });
+    form->addRow("มือจับ / ล็อค", hc);
+  }
+  {
+    // its own glass, or the wall's
+    QComboBox* go = new QComboBox;
+    go->addItems({"ตามผนังกระจก", "กำหนดเองเฉพาะบานนี้"});
+    go->setCurrentIndex(v0.gls.isEmpty() ? 0 : 1);
+    connect(go, &QComboBox::activated, this, [setV, v0, gt = c.glass](int i) {
+      setV([i, gt](Build::CwLayout::Vent& v) { v.gls = i ? gt.store() : QString(); }, i ? "บานนี้ใช้กระจกของตัวเอง" : "บานนี้ใช้กระจกตามผนัง", v0);
+    });
+    form->addRow(door ? "กระจกบานประตู" : "กระจกบาน", go);
+    if (!v0.gls.isEmpty())
+      glassRows(form, this, Build::GlassSpec::read(v0.gls, c.gt), [setV, v0](const Build::GlassSpec& gs) {
+        setV([gs](Build::CwLayout::Vent& v) { v.gls = gs.store(); }, "เปลี่ยนกระจกบาน " + gs.label(), v0);
+      });
+  }
   QDoubleSpinBox* ob = new QDoubleSpinBox;
   ob->setRange(0, 80);
   ob->setDecimals(0);
@@ -2227,83 +2334,66 @@ bool MainWindow::ventEditor(int fid, int sd, int bay, double org, QFormLayout* f
   ob->setToolTip("แสดงบานเปิดออกในแบบ 3D (ไม่มีผลกับรายการผลิต)");
   connect(ob, &QDoubleSpinBox::valueChanged, this, [setV, v0](double a) { setV([a](Build::CwLayout::Vent& v) { v.open = a; }, "แสดงบานเปิด", v0); });
   form->addRow("แสดงเปิด", ob);
-  // height and level: the cell's top / bottom transom move in this bay only, the window follows (members keep their sizes)
-  auto moveCut = [this, fid, v0](const Build::CwCut& cut, double z, const QString& what) {
+  // height and level: the cell's transoms move (this bay, or the whole line so the transoms stay straight); the window
+  // follows (members keep their sizes) and the set remembers the size for the next one put in
+  QCheckBox* rowc = new QCheckBox("ปรับทรานซัมทั้งแนว (ทุกช่องระดับเดียวกันตรงกัน)");
+  rowc->setChecked(view->tp.value("vent.row", 1) > 0.5);
+  rowc->setToolTip("ติ๊ก: ทรานซัมที่ระดับนั้นเลื่อนทุกช่องพร้อมกัน แนวทรานซัมตรงกันทั้งผนัง · ไม่ติ๊ก: เลื่อนเฉพาะช่องนี้");
+  connect(rowc, &QCheckBox::toggled, this, [this](bool on) { view->tp["vent.row"] = on ? 1 : 0; });
+  form->addRow(rowc);
+  QCheckBox* keep = new QCheckBox("จำขนาดนี้ไว้ในชุด (ครั้งต่อไปใส่ตามนี้)");
+  keep->setChecked(view->tp.value("vent.keep", 1) > 0.5 && !v0.fam.isEmpty());
+  keep->setEnabled(!v0.fam.isEmpty());
+  connect(keep, &QCheckBox::toggled, this, [this](bool on) { view->tp["vent.keep"] = on ? 1 : 0; });
+  form->addRow(keep);
+  const double floor0 = Build::curtainFloorBelow(c, (bot.zL + bot.zR) / 2 + 1);
+  auto fit = [this, fid, v0, rowc, keep, door, floor0](double zb, double zt, const QString& what) {
     Feature* g0 = model.feat(fid);
     if (!g0) return;
     Feature g = *g0;
-    Build::curtainSetTransom(g, v0.side, v0.bay, cut.org, z, cut.prof, cut.opt);
-    emit view->editFeature(g, what);
+    QString done;
+    double org = v0.z;
+    if (!Build::curtainFitVent(g, model, v0.side, v0.bay, v0.z, zb, zt, rowc->isChecked(), &done, &org)) return;
+    if (view->cwSelF == fid) view->cwSelOrg = org;
+    if (keep->isChecked() && !v0.fam.isEmpty()) {
+      // the size as it comes out now
+      const Build::CwLayout L = Build::curtainLayout(g, model);
+      for (const Build::CwLayout::VentGeo& vg2 : L.ventGeos())
+        if (vg2.v->side == v0.side && vg2.v->bay == v0.bay && std::abs(vg2.v->z - org) < 1)
+          Build::rememberFamilyKeys(v0.fam, std::round(vg2.zt - vg2.zb), door ? -1 : std::round(vg2.zb - floor0));
+    }
+    emit view->editFeature(g, what + (done.isEmpty() ? QString() : " · " + done));
   };
-  const double zB = (bot.zL + bot.zR) / 2, zT = (top.zL + top.zR) / 2;
-  const double dTop = vg->zt - zT, dBot = vg->zb - zB;  // the frame's edges from the transom lines
   QDoubleSpinBox* hb = new QDoubleSpinBox;
   hb->setRange(100, 1e5);
   hb->setDecimals(0);
   hb->setSuffix(" มม.");
   hb->setValue(std::round(vg->zt - vg->zb));
   hb->setKeyboardTracking(false);
-  hb->setToolTip("ความสูงกรอบนอก · ทรานซัมบนของช่องนี้เลื่อนตาม · ขนาดหน้าตัดทุกตัวคงเดิม");
-  // a cell up to the head gets a transom of its own in this bay (fixed glass above), else its top transom moves
-  connect(hb, &QDoubleSpinBox::valueChanged, this, [this, fid, moveCut, top, atHead, bayS, wHalf, v0, ftw = vg->ftw, zb = vg->zb, dTop](double h) {
-    if (!atHead) {
-      moveCut(top, zb + h - dTop, "ปรับความสูงบาน");
-      return;
-    }
-    Feature* g0 = model.feat(fid);
-    if (!g0) return;
-    Feature g = *g0;
-    double line[4];
-    QString what;
-    const double zt = zb + h, zT = (v0.rep & 2) ? zt - ftw / 2 : zt + wHalf;
-    if (Build::curtainEdit(g, model, 1, bayS, zT, 0, true, 0, line, &what)) emit view->editFeature(g, "ปรับความสูงบาน · เพิ่มทรานซัมเหนือบานในช่องนี้");
-  });
+  hb->setToolTip("ความสูงกรอบนอก · ทรานซัมบนของช่องเลื่อนตาม (หรือเพิ่มทรานซัมถ้าช่องถึงขอบบนผนัง) · ขนาดหน้าตัดทุกตัวคงเดิม");
+  connect(hb, &QDoubleSpinBox::valueChanged, this, [fit, zb = vg->zb](double h) { fit(std::nan(""), zb + h, "ปรับความสูงบาน"); });
   form->addRow(door ? "ความสูงวงกบ" : "ความสูงกรอบนอก", hb);
   QDoubleSpinBox* lb = new QDoubleSpinBox;
   lb->setRange(-1e5, 1e6);
   lb->setDecimals(0);
   lb->setSuffix(" มม.");
-  lb->setValue(std::round(vg->zb));
+  lb->setValue(std::round(vg->zb - floor0));
   lb->setKeyboardTracking(false);
-  lb->setToolTip("ระดับใต้กรอบนอก นับจากล่างผนัง · ทรานซัมล่างของช่องนี้เลื่อนตาม");
-  // a cell down to the sill gets a transom of its own under the window (fixed glass below), else its bottom transom moves
-  connect(lb, &QDoubleSpinBox::valueChanged, this, [this, fid, moveCut, bot, atSill, bayS, wHalf, v0, fbw = vg->fbw, dBot](double z) {
-    if (!atSill) {
-      moveCut(bot, z - dBot, "ปรับระดับบาน");
-      return;
-    }
-    Feature* g0 = model.feat(fid);
-    if (!g0) return;
-    Feature g = *g0;
-    double line[4];
-    QString what;
-    const double zB = (v0.rep & 1) ? z + fbw / 2 : z - wHalf;
-    if (!Build::curtainEdit(g, model, 1, bayS, zB, 0, true, 0, line, &what)) return;
-    Build::CwLayout::Vent moved = v0, gone = v0;
-    gone.kind = 0;
-    Build::curtainSetVent(g, gone);
-    moved.z = zB;
-    Build::curtainSetVent(g, moved);
-    if (view->cwSelF == fid) view->cwSelOrg = zB;
-    emit view->editFeature(g, "ปรับระดับบาน · เพิ่มทรานซัมใต้บานในช่องนี้");
-  });
-  if (!door) form->addRow("ระดับใต้กรอบ", lb);
+  lb->setToolTip("ใต้กรอบนอกสูงจากระดับพื้นชั้นนี้ · ทั้งบานเลื่อนขึ้นลง (ความสูงคงเดิม) ทรานซัมบน-ล่างเลื่อนตาม");
+  connect(lb, &QDoubleSpinBox::valueChanged, this, [fit, floor0, h = vg->zt - vg->zb](double z) { fit(floor0 + z, floor0 + z + h, "ปรับระดับบาน"); });
+  if (!door) form->addRow("ใต้กรอบสูงจากพื้น", lb);
   else lb->deleteLater();
-  QPushButton* sv = new QPushButton("บันทึกเป็นชุดของฉัน…");
-  sv->setToolTip("เก็บชนิด โปรไฟล์ 6 ตัว อุปกรณ์ (และความสูงประตู) ไว้ใช้ใส่ช่องอื่น / งานอื่น");
-  connect(sv, &QPushButton::clicked, this, [this, v0, door, h = std::round(vg->zt - vg->zb)] {
-    bool ok = false;
-    const QString name = QInputDialog::getText(this, "บันทึกชุดบาน / ประตู", "ชื่อชุด", QLineEdit::Normal,
-                                               v0.fam.isEmpty() ? Build::ventKinds().value(v0.kind - 1) : v0.fam + " (ของฉัน)", &ok)
-                             .trimmed();
-    if (!ok || name.isEmpty()) return;
+  QPushButton* sv = new QPushButton("บันทึกเป็นชุด / แก้รายละเอียดชุด…");
+  sv->setToolTip("เปิดหน้าสร้างชุด: ชนิด โปรไฟล์ 6 ตัว มุมตัด 45° กระจก อุปกรณ์ ค่าหลัก (ความสูง ระดับ) · บันทึกไว้ใช้ทุกงาน");
+  connect(sv, &QPushButton::clicked, this, [this, v0, door, floor0, h = std::round(vg->zt - vg->zb), zb = vg->zb] {
     Build::VentFamily x;
-    x.name = name;
+    x.name = v0.fam.isEmpty() ? Build::ventKinds().value(v0.kind - 1) : v0.fam;
     x.v = v0;
-    x.h = door ? h : 0;
-    Build::saveVentFamily(x);
-    toast("บันทึกชุด \"" + name + "\" แล้ว · เลือกใช้ได้จากรายการชุดในหัวข้อบาน / ประตู");
-    QTimer::singleShot(0, this, [this] { fillProps(); });
+    x.h = h;
+    x.sill = door ? -1 : std::round(zb - floor0);
+    for (const Build::VentFamily& f : Build::ventFamilies())
+      if (f.name == x.name) x.own = f.own;
+    QTimer::singleShot(0, this, [this, x] { familyEditor(x); });
   });
   form->addRow(sv);
   QPushButton* rm = new QPushButton(door ? "เอาประตูออก (เป็นกระจกติดตาย)" : "เอาบานออก (เป็นกระจกติดตาย)");
@@ -3428,8 +3518,15 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           fc->setItemData(k, fams[k].name, Qt::ToolTipRole);
         }
         fc->setCurrentIndex(std::clamp(int(std::lround(view->tp.value("div.fam", 1))) - 1, 0, int(fams.size()) - 1));
-        connect(fc, &QComboBox::activated, this, [this, fc](int) { view->tp["div.fam"] = fc->currentData().toInt(); });
+        connect(fc, &QComboBox::activated, this, [this, fc](int) {
+          view->tp["div.fam"] = fc->currentData().toInt();
+          QTimer::singleShot(0, this, [this] { fillProps(); });
+        });
         form->addRow("ชุด", fc);
+        {
+          const int fi = int(std::lround(view->tp.value("div.fam", 1)));
+          familyRows(form, fi >= 1 && fi <= fams.size() ? &fams[fi - 1] : nullptr);
+        }
         toolRow({{"ใส่ชุดนี้ (คลิกช่อง)", [this, fc] {
                     view->tp["div.fam"] = fc->currentData().toInt();
                     view->tp["div.mode"] = 2;
@@ -3440,8 +3537,8 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
                     view->tp["div.mode"] = 2;
                     setTool(Tool::Divide);
                   }}});
-        info("เลือกชุดแล้วกด \"ใส่ชุดนี้\" คลิกกลางช่องกระจก · บานพอดีช่องอัตโนมัติ · ประตูลงช่องล่างสุดของแนวนั้น ทรานซัมเหนือประตูปรับให้ตามความสูงชุด "
-             "(ไม่ตัดผ่านช่องอื่น) · แก้แล้วกด \"บันทึกเป็นชุดของฉัน\" ไว้ใช้ซ้ำ · คลิกบาน / ประตูด้วยเครื่องมือเลือกเพื่อแก้");
+        info("เลือกชุดแล้วกด \"ใส่ชุดนี้\" คลิกกลางช่องกระจก · บานปรับความสูง / ระดับตามค่าหลักของชุด (หรือเต็มช่อง) · ประตูลงช่องล่างสุดของแนวนั้น "
+             "· ยืด / ปรับเองได้ที่แผงค่าของบาน แล้วโปรแกรมจำขนาดไว้ใช้ครั้งต่อไป · \"สร้างชุดใหม่\" เปิดหน้าสร้างชุดพร้อมรูปด้านและรูปตัด");
       }
       // the caller adds this (empty) form after the sections
       form = new QFormLayout;

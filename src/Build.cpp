@@ -1156,6 +1156,14 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     v.ss = q[9].trimmed(), v.st = q[10].trimmed(), v.sb = q[11].trimmed();
     if (q.size() > 12) v.hw = std::clamp(q[12].trimmed().toInt(), 0, 1);
     if (q.size() > 13) v.fam = q[13].trimmed();
+    if (q.size() > 19) {
+      v.al = std::clamp(q[14].trimmed().toInt(), 0, 2);
+      v.joint = std::clamp(q[15].trimmed().toInt(), 0, 3);
+      v.gap = std::clamp(q[16].trimmed().toDouble(), 0.0, 50.0);
+      v.gls = q[17].trimmed().replace('/', '|');
+      v.glz = std::clamp(q[18].trimmed().toInt(), 0, 1);
+      v.hd = std::clamp(q[19].trimmed().toInt(), 0, 4);
+    }
     if (v.door()) v.fb = v.fs;  // no bottom frame: keep a real section there
     c.vents.push_back(v);
     for (const QString& sp : {v.fs, v.ft, v.fb, v.ss, v.st, v.sb}) {
@@ -1601,6 +1609,25 @@ QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
   return out;
 }
 
+// a window's frame bottom / top from its cell's transom (centre z, half its height): in the cell, or standing in for the
+// transom (on its centre line, or a face flush with the transom's) - and back
+static double ventZb(const CwLayout::Vent& v, double zB, double half, double fbw) {
+  if (!(v.rep & 1)) return zB + half;
+  return v.al == 1 ? zB + half - fbw : v.al == 2 ? zB - half : zB - fbw / 2;
+}
+static double ventZt(const CwLayout::Vent& v, double zT, double half, double ftw) {
+  if (!(v.rep & 2)) return zT - half;
+  return v.al == 1 ? zT + half : v.al == 2 ? zT - half + ftw : zT + ftw / 2;
+}
+static double ventZB(const CwLayout::Vent& v, double zb, double half, double fbw) {
+  if (!(v.rep & 1)) return zb - half;
+  return v.al == 1 ? zb - half + fbw : v.al == 2 ? zb + half : zb + fbw / 2;
+}
+static double ventZT(const CwLayout::Vent& v, double zt, double half, double ftw) {
+  if (!(v.rep & 2)) return zt + half;
+  return v.al == 1 ? zt - half : v.al == 2 ? zt + half - ftw : zt - ftw / 2;
+}
+
 const CwLayout::Vent* CwLayout::ventAt(int side, int bay, double z) const {
   for (const Vent& v : vents)
     if (v.side == side && v.bay == bay && std::abs(v.z - z) < 1) return &v;
@@ -1635,9 +1662,9 @@ CwLayout::VentGeo CwLayout::ventGeo(const Vent& v, const CwCut& B, const CwCut& 
     // next to a corner post its side runs back at an angle: keep the frame clear of it over the frame's depth
     if (corner == 2 && v.bay == 0 && S.c0) g.m0 += std::max(0.0, S.cpSlope0) * secSize.value(v.fs).height();
     if (corner == 2 && v.bay + 2 == S.pos.size() && S.c1) g.m1 -= std::max(0.0, -S.cpSlope1) * secSize.value(v.fs).height();
-    g.zb = (v.rep & 1) ? zB - g.fbw / 2 : zB + B.half;
-    g.zt = (v.rep & 2) ? zT + g.ftw / 2 : zT - T.half;
-    const double gap = 3;  // between the frame and the sash
+    g.zb = ventZb(v, zB, B.half, g.fbw);
+    g.zt = ventZt(v, zT, T.half, g.ftw);
+    const double gap = v.gap;  // between the frame and the sash
     g.a0 = g.m0 + g.fsw + gap, g.a1 = g.m1 - g.fsw - gap;
     g.c0 = g.zb + g.fbw + gap, g.c1 = g.zt - g.ftw - gap;
     // the glass lines up with the fixed glass around it, in front of the sash (held on it, outside)
@@ -1676,6 +1703,35 @@ QStringList ventKinds() {
           "ประตูบานเปิดคู่"};
 }
 
+// a set as one line of text: name|kind|rep|hw|h|fs|ft|fb|ss|st|sb|al|joint|gap|glass|glazing|handles|sill
+static QString familyLine(const VentFamily& x) {
+  QString name = x.name, gls = x.v.gls;
+  name.replace('|', '/').replace(';', ',').replace('\n', ' ');
+  gls.replace('|', '/');
+  return QStringList{name, QString::number(x.v.kind), QString::number(x.v.rep), QString::number(x.v.hw), QString::number(x.h, 'f', 0), x.v.fs, x.v.ft,
+                     x.v.fb, x.v.ss, x.v.st, x.v.sb, QString::number(x.v.al), QString::number(x.v.joint), QString::number(x.v.gap, 'f', 1), gls,
+                     QString::number(x.v.glz), QString::number(x.v.hd), QString::number(x.sill, 'f', 0)}
+      .join('|');
+}
+
+static bool familyFrom(const QString& line, VentFamily& x) {
+  const QStringList q = line.split('|');
+  if (q.size() < 11 || q[0].trimmed().isEmpty()) return false;
+  x = VentFamily();
+  x.name = q[0].trimmed();
+  x.v.kind = std::clamp(q[1].toInt(), 1, 6), x.v.rep = std::clamp(q[2].toInt(), 0, 3), x.v.hw = std::clamp(q[3].toInt(), 0, 1);
+  x.h = std::max(0.0, q[4].toDouble());
+  x.v.fs = q[5].trimmed(), x.v.ft = q[6].trimmed(), x.v.fb = q[7].trimmed(), x.v.ss = q[8].trimmed(), x.v.st = q[9].trimmed(), x.v.sb = q[10].trimmed();
+  if (q.size() >= 18) {
+    x.v.al = std::clamp(q[11].toInt(), 0, 2), x.v.joint = std::clamp(q[12].toInt(), 0, 3), x.v.gap = std::clamp(q[13].toDouble(), 0.0, 50.0);
+    x.v.gls = QString(q[14]).trimmed().replace('/', '|');
+    x.v.glz = std::clamp(q[15].toInt(), 0, 1), x.v.hd = std::clamp(q[16].toInt(), 0, 4);
+    x.sill = q[17].toDouble() < -0.5 ? -1 : q[17].toDouble();
+  }
+  x.v.fam = x.name;
+  return true;
+}
+
 QVector<VentFamily> ventFamilies() {
   auto make = [](const QString& name, int kind, int rep, int hw, double h, const QString& f, const QString& ft, const QString& s, const QString& st,
                  const QString& sb) {
@@ -1685,6 +1741,7 @@ QVector<VentFamily> ventFamilies() {
     x.v.fs = x.v.fb = f, x.v.ft = ft;
     x.v.ss = s, x.v.st = st, x.v.sb = sb;
     x.v.fam = name;
+    x.v.joint = kind <= 3 ? 3 : 0;  // a window's frame and sash mitred at the corners, a door's butt jointed
     x.h = h;
     return x;
   };
@@ -1709,13 +1766,21 @@ QVector<VentFamily> ventFamilies() {
   };
   QSettings st;
   for (const QString& line : st.value("cw/families").toStringList()) {
-    const QStringList q = line.split('|');
-    if (q.size() < 11) continue;
-    VentFamily x = make(q[0], std::clamp(q[1].toInt(), 1, 6), std::clamp(q[2].toInt(), 0, 3), std::clamp(q[3].toInt(), 0, 1), q[4].toDouble(), q[5], q[6], q[8],
-                        q[9], q[10]);
-    x.v.fb = q[7];
+    VentFamily x;
+    if (!familyFrom(line, x)) continue;
     x.own = true;
     out.push_back(x);
+  }
+  // the sizes remembered from a set stretched by hand
+  for (const QString& line : st.value("cw/famkeys").toStringList()) {
+    const QStringList q = line.split('|');
+    if (q.size() < 3) continue;
+    for (VentFamily& x : out)
+      if (x.name == q[0]) {
+        if (q[1].toDouble() > 0) x.h = q[1].toDouble();
+        if (!x.v.door()) x.sill = q[2].toDouble() < -0.5 ? x.sill : q[2].toDouble();
+        x.kept = true;
+      }
   }
   return out;
 }
@@ -1723,14 +1788,13 @@ QVector<VentFamily> ventFamilies() {
 void saveVentFamily(const VentFamily& x) {
   QSettings st;
   QStringList keep;
-  for (const QString& line : st.value("cw/families").toStringList())
-    if (line.section('|', 0, 0) != x.name) keep << line;
   QString name = x.name;
   name.replace('|', '/').replace(';', ',');
-  keep << QStringList{name, QString::number(x.v.kind), QString::number(x.v.rep), QString::number(x.v.hw), QString::number(x.h, 'f', 0), x.v.fs, x.v.ft, x.v.fb,
-                      x.v.ss, x.v.st, x.v.sb}
-              .join('|');
+  for (const QString& line : st.value("cw/families").toStringList())
+    if (line.section('|', 0, 0) != name) keep << line;
+  keep << familyLine(x);
   st.setValue("cw/families", keep);
+  forgetFamilyKeys(name);  // its sizes as saved now
 }
 
 void removeVentFamily(const QString& name) {
@@ -1739,6 +1803,133 @@ void removeVentFamily(const QString& name) {
   for (const QString& line : st.value("cw/families").toStringList())
     if (line.section('|', 0, 0) != name) keep << line;
   st.setValue("cw/families", keep);
+  forgetFamilyKeys(name);
+}
+
+void rememberFamilyKeys(const QString& name, double h, double sill) {
+  if (name.trimmed().isEmpty()) return;
+  QSettings st;
+  QStringList keep;
+  for (const QString& line : st.value("cw/famkeys").toStringList())
+    if (line.section('|', 0, 0) != name) keep << line;
+  keep << QString("%1|%2|%3").arg(name).arg(h, 0, 'f', 0).arg(sill, 0, 'f', 0);
+  st.setValue("cw/famkeys", keep);
+}
+
+void forgetFamilyKeys(const QString& name) {
+  QSettings st;
+  QStringList keep;
+  for (const QString& line : st.value("cw/famkeys").toStringList())
+    if (line.section('|', 0, 0) != name) keep << line;
+  st.setValue("cw/famkeys", keep);
+}
+
+QString familiesText() {
+  QStringList out{"# ChangCAD window / door sets"};
+  for (const VentFamily& x : ventFamilies())
+    if (x.own) out << familyLine(x);
+  return out.join('\n') + '\n';
+}
+
+int readFamiliesText(const QString& text) {
+  int n = 0;
+  for (const QString& line : text.split('\n', Qt::SkipEmptyParts)) {
+    if (line.trimmed().startsWith('#')) continue;
+    VentFamily x;
+    if (!familyFrom(line.trimmed(), x)) continue;
+    saveVentFamily(x);
+    ++n;
+  }
+  return n;
+}
+
+double curtainFloorBelow(const CwLayout& c, double z) {
+  double best = 0;
+  for (double l : c.levels)
+    if (l <= z + 1 && l > best) best = l;
+  return best;
+}
+
+bool curtainFitVent(Feature& f, const Model& m, int side, int bay, double org, double zb, double zt, bool row, QString* what, double* orgOut) {
+  if (orgOut) *orgOut = org;
+  CwLayout c = curtainLayout(f, m);
+  const CwLayout::Vent* vp = c.ventAt(side, bay, org);
+  if (!vp || side < 0 || side >= c.sides.size()) return false;
+  CwLayout::Vent v = *vp;
+  const CwSide& S = c.sides[side];
+  const double sMid = S.s + (S.pos[bay] + S.pos[bay + 1]) / 2;
+  QStringList said;
+  // one transom moved: in this bay, or the whole line at its level (its changes in single bays moved along with it)
+  auto moveCut = [&](const CwCut& cut, double z) {
+    if (!row || cut.kind == 1) {
+      curtainSetTransom(f, side, bay, cut.org, z, cut.prof, cut.opt);
+      return;
+    }
+    CwTrOpt rowOpt;
+    QString rowProf;
+    for (const CwLayout::TrChange& ch : c.changes)
+      if (std::abs(ch.z0 - cut.org) <= 1) {
+        if (ch.side < 0) rowOpt = ch.opt, rowProf = ch.prof;
+        else curtainSetTransom(f, ch.side, ch.bay, ch.z0, z, ch.prof, ch.opt);
+      }
+    curtainSetTransom(f, -1, -1, cut.org, z, rowProf, rowOpt);
+  };
+  auto cell = [&](const CwLayout& L, double o, CwCut& B, CwCut& T, bool& atSill, bool& atHead) {
+    const QVector<CwCut> cc = L.cuts(side, bay, -1);
+    for (int j = 0; j + 1 < cc.size(); ++j)
+      if (std::abs(cc[j].org - o) < 1) {
+        B = cc[j], T = cc[j + 1], atSill = j == 0, atHead = j + 2 == cc.size();
+        return true;
+      }
+    return false;
+  };
+  CwCut B, T;
+  bool atSill = false, atHead = false;
+  if (!cell(c, org, B, T, atSill, atHead)) return false;
+  const QSizeF fb = c.secSize.value(v.fb), ft = c.secSize.value(v.ft);
+  if (!std::isnan(zt)) {
+    const double zT = ventZT(v, zt, T.half, ft.width()), now = (T.zL + T.zR) / 2;
+    if (std::abs(zT - now) > 0.5) {
+      if (atHead) {
+        double line[4];
+        QString w;
+        if (curtainEdit(f, m, 1, sMid, zT, 0, !row, 0, line, &w)) said << "เพิ่มทรานซัมเหนือบาน" + QString(row ? "ทั้งแนว" : "ช่องนี้");
+      } else {
+        moveCut(T, zT);
+        said << QString("เลื่อนทรานซัมบน%1").arg(row ? "ทั้งแนว" : "ช่องนี้");
+      }
+    }
+  }
+  if (!std::isnan(zb) && !v.door()) {
+    c = curtainLayout(f, m);
+    if (!cell(c, org, B, T, atSill, atHead)) return false;
+    const double zB = ventZB(v, zb, B.half, fb.width()), now = (B.zL + B.zR) / 2;
+    if (std::abs(zB - now) > 0.5) {
+      if (atSill) {
+        double line[4];
+        QString w;
+        if (curtainEdit(f, m, 1, sMid, zB, 0, !row, 0, line, &w)) {
+          // the window moves up into the new cell over that transom
+          const CwLayout L1 = curtainLayout(f, m);
+          double nOrg = zB, best = 1e18;
+          for (const CwCut& q : L1.cuts(side, bay, -1))
+            if (std::abs((q.zL + q.zR) / 2 - zB) < best) best = std::abs((q.zL + q.zR) / 2 - zB), nOrg = q.org;
+          CwLayout::Vent gone = v;
+          gone.kind = 0;
+          curtainSetVent(f, gone);
+          v.z = nOrg;
+          curtainSetVent(f, v);
+          if (orgOut) *orgOut = nOrg;
+          said << "เพิ่มทรานซัมใต้บาน" + QString(row ? "ทั้งแนว" : "ช่องนี้");
+        }
+      } else {
+        moveCut(B, zB);
+        said << QString("เลื่อนทรานซัมล่าง%1").arg(row ? "ทั้งแนว" : "ช่องนี้");
+      }
+    }
+  }
+  if (what) *what = said.join(" · ");
+  return true;
 }
 
 bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& bottom, CwCut& top) {
@@ -1929,14 +2120,19 @@ void curtainSetVent(Feature& f, const CwLayout::Vent& v) {
   if (v.kind >= 1 && v.kind <= 6) {
     QString fam = v.fam;
     fam.replace('|', '/').replace(';', ',');
+    QString gls = v.gls;
+    gls.replace('|', '/');
     keep << QStringList{QString::number(v.side), QString::number(v.bay), QString::number(v.z, 'f', 1), QString::number(v.kind), QString::number(v.rep),
-                        QString::number(v.open), v.fs, v.ft, v.fb, v.ss, v.st, v.sb, QString::number(v.hw), fam}.join('|');
+                        QString::number(v.open), v.fs, v.ft, v.fb, v.ss, v.st, v.sb, QString::number(v.hw), fam, QString::number(v.al),
+                        QString::number(v.joint), QString::number(v.gap, 'f', 1), gls, QString::number(v.glz), QString::number(v.hd)}
+                .join('|');
   }
   if (keep.isEmpty()) f.S.remove("vent");
   else f.S["vent"] = keep.join("; ");
 }
 
-bool curtainPutFamily(Feature& f, const Model& m, double s, double z, const QString& family, QString* what, int* sideOut, int* bayOut, double* orgOut) {
+bool curtainPutFamily(Feature& f, const Model& m, double s, double z, const QString& family, QString* what, int* sideOut, int* bayOut, double* orgOut, int rep,
+                      bool row) {
   int sd = -1, bay = -1;
   CwCut bot, top;
   if (!curtainCellAt(f, m, s, z, sd, bay, bot, top)) {
@@ -1971,6 +2167,8 @@ bool curtainPutFamily(Feature& f, const Model& m, double s, double z, const QStr
   }
   CwLayout::Vent v = fam.v;
   v.side = sd, v.bay = bay, v.fam = fam.name;
+  if (rep >= 0 && !v.door()) v.rep = std::clamp(rep, 0, 3);
+  else if (rep >= 0) v.rep = rep & 2;
   if (v.door()) {
     // a door: the bay's bottom cell; its top transom set to the door's height (others under it in this bay taken out)
     QVector<CwCut> cc = L0.cuts(sd, bay, -1);
@@ -1998,12 +2196,26 @@ bool curtainPutFamily(Feature& f, const Model& m, double s, double z, const QStr
     v.z = bot.org;
   }
   curtainSetVent(f, v);
+  QString fitted;
+  if (!v.door() && (fam.h > 0 || fam.sill >= 0)) {
+    // the set's own size (as made, or as remembered from one stretched by hand): the cell's transoms moved to fit it
+    const CwLayout L = curtainLayout(f, m);
+    for (const CwLayout::VentGeo& g : L.ventGeos())
+      if (g.v->side == sd && g.v->bay == bay && std::abs(g.v->z - v.z) < 1 && g.why.isEmpty()) {
+        const double floor = curtainFloorBelow(L, (bot.zL + bot.zR) / 2 + 1);
+        const double zb = fam.sill >= 0 ? floor + fam.sill : g.zb, zt = fam.h > 0 ? zb + fam.h : g.zt;
+        double o = v.z;
+        if (curtainFitVent(f, m, sd, bay, v.z, zb, zt, row, &fitted, &o)) v.z = o;
+        break;
+      }
+  }
   const CwLayout L1 = curtainLayout(f, m);
   QString why;
   for (const CwLayout::VentGeo& g : L1.ventGeos())
     if (g.v->side == sd && g.v->bay == bay && std::abs(g.v->z - v.z) < 1) why = g.why;
   if (what)
-    *what = why.isEmpty() ? QString("ใส่ %1 แล้ว · แก้โปรไฟล์ ความสูง ระดับ ได้ที่แผงค่า").arg(fam.name) : QString("ใส่ %1 แล้ว แต่ %2").arg(fam.name, why);
+    *what = why.isEmpty() ? QString("ใส่ %1 แล้ว%2 · แก้โปรไฟล์ ความสูง ระดับ ได้ที่แผงค่า").arg(fam.name, fitted.isEmpty() ? QString() : " · " + fitted)
+                          : QString("ใส่ %1 แล้ว แต่ %2").arg(fam.name, why);
   if (sideOut) *sideOut = sd;
   if (bayOut) *bayOut = bay;
   if (orgOut) *orgOut = v.z;
@@ -3140,6 +3352,32 @@ static Parts curtain(const Feature& f, const Model& m) {
         if (!face.IsNull() && s1 - s0 > 1) parts.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(dd) * (s1 - s0)).Shape());
       };
       const CwLayout::Vent& v = *g.v;
+      // its own glass (or the wall's)
+      const GlassSpec vgs = v.gls.isEmpty() ? c.glass : GlassSpec::read(v.gls, c.gt);
+      // four members round s0..s1 × z0..z1 (their face widths): the sides full length and top / bottom between them,
+      // or all four cut at the corners (mitred: each member kept inside its own trapezoid)
+      auto frame4 = [&](const QString& sS, const QString& sT, const QString& sB, double s0, double s1, double z0, double z1, double wS, double wT,
+                        double wB, bool mit) {
+        auto cut = [&](int before, const QVector<QPointF>& trap) {
+          if (!mit || parts.size() <= before) return;
+          BRepAlgoAPI_Common op(parts.last(), quad(A, dd, nn, trap, -3000, 3000));
+          if (op.IsDone() && !op.HasErrors()) parts.last() = op.Shape();
+        };
+        int n = parts.size();
+        up(sS, s0 + wS / 2, z0, z1);
+        cut(n, {{s0, z0}, {s0 + wS, z0 + wB}, {s0 + wS, z1 - wT}, {s0, z1}});
+        n = parts.size();
+        up(sS, s1 - wS / 2, z0, z1);
+        cut(n, {{s1, z0}, {s1, z1}, {s1 - wS, z1 - wT}, {s1 - wS, z0 + wB}});
+        n = parts.size();
+        if (wB > 0) {
+          along(sB, z0 + wB / 2, mit ? s0 : s0 + wS, mit ? s1 : s1 - wS);
+          cut(n, {{s0, z0}, {s1, z0}, {s1 - wS, z0 + wB}, {s0 + wS, z0 + wB}});
+        }
+        n = parts.size();
+        along(sT, z1 - wT / 2, mit ? s0 : s0 + wS, mit ? s1 : s1 - wS);
+        cut(n, {{s0 + wS, z1 - wT}, {s1 - wS, z1 - wT}, {s1, z1}, {s0, z1}});
+      };
       if (v.door()) {
         // the door frame (two jambs from the floor and a head), then each leaf with its glass, pull handles both faces
         up(v.fs, g.m0 + g.fsw / 2, g.zb, g.zt);
@@ -3166,7 +3404,7 @@ static Parts curtain(const Feature& f, const Model& m) {
             TopoDS_Compound gc;
             BRep_Builder bb;
             bb.MakeCompound(gc);
-            for (const auto& sl : c.glass.slabs()) bb.Add(gc, quad(A, dd, nn, sz, ld / 2 - c.gt / 2 + sl.first, ld / 2 - c.gt / 2 + sl.first + sl.second));
+            for (const auto& sl : vgs.slabs()) bb.Add(gc, quad(A, dd, nn, sz, ld / 2 - vgs.total() / 2 + sl.first, ld / 2 - vgs.total() / 2 + sl.first + sl.second));
             gl = gc;
           }
           if (v.open > 0.5) {
@@ -3185,29 +3423,31 @@ static Parts curtain(const Feature& f, const Model& m) {
         }
         continue;
       }
-      up(v.fs, g.m0 + g.fsw / 2, g.zb, g.zt);
-      up(v.fs, g.m1 - g.fsw / 2, g.zb, g.zt);
-      along(v.fb, g.zb + g.fbw / 2, g.m0 + g.fsw, g.m1 - g.fsw);
-      along(v.ft, g.zt - g.ftw / 2, g.m0 + g.fsw, g.m1 - g.fsw);
+      frame4(v.fs, v.ft, v.fb, g.m0, g.m1, g.zb, g.zt, g.fsw, g.ftw, g.fbw, v.joint & 1);
       for (const TopoDS_Shape& p : parts) frame.push_back(p);
       parts.clear();
       // the sash and its glass (moved together when shown open)
-      up(v.ss, g.a0 + g.ssw / 2, g.c0, g.c1);
-      up(v.ss, g.a1 - g.ssw / 2, g.c0, g.c1);
-      along(v.sb, g.c0 + g.sbw / 2, g.a0 + g.ssw, g.a1 - g.ssw);
-      along(v.st, g.c1 - g.stw / 2, g.a0 + g.ssw, g.a1 - g.ssw);
+      frame4(v.ss, v.st, v.sb, g.a0, g.a1, g.c0, g.c1, g.ssw, g.stw, g.sbw, v.joint & 2);
       // a handle on the inside face: at the bottom (awning) or the side away from the hinges (casement)
       const double hd = c.secSize.value(v.sb).height();
       const double hs = v.kind == 1 ? (g.a0 + g.a1) / 2 : v.kind == 2 ? g.a1 - g.ssw / 2 : g.a0 + g.ssw / 2;
       const double hz = v.kind == 1 ? g.c0 + g.sbw / 2 : (g.c0 + g.c1) / 2;
-      parts.push_back(boxAt(A, dd, nn, hs - (v.kind == 1 ? 60 : 12), hs + (v.kind == 1 ? 60 : 12), hd, hd + 30, hz - (v.kind == 1 ? 12 : 60), hz + (v.kind == 1 ? 12 : 60)));
+      // two handles: a quarter in from each end
+      for (int q = 0; q < std::max(1, v.hd); ++q) {
+        const double hq = v.hd >= 2 && v.kind == 1 ? g.a0 + (g.a1 - g.a0) * (q == 0 ? 0.25 : 0.75) : hs;
+        const double zq = v.hd >= 2 && v.kind != 1 ? g.c0 + (g.c1 - g.c0) * (q == 0 ? 0.3 : 0.7) : hz;
+        parts.push_back(boxAt(A, dd, nn, hq - (v.kind == 1 ? 60 : 12), hq + (v.kind == 1 ? 60 : 12), hd, hd + 30, zq - (v.kind == 1 ? 12 : 60),
+                              zq + (v.kind == 1 ? 12 : 60)));
+        if (v.hd < 2) break;
+      }
       QVector<QPointF> sz{g.glass.topLeft(), g.glass.topRight(), g.glass.bottomRight(), g.glass.bottomLeft()};
       TopoDS_Shape gl;
       if (glass) {
         TopoDS_Compound gc;
         BRep_Builder bb;
         bb.MakeCompound(gc);
-        for (const auto& sl : c.glass.slabs()) bb.Add(gc, quad(A, dd, nn, sz, -gOut + sl.first, -gOut + sl.first + sl.second));
+        const double y0 = -(c.gy + vgs.total());
+        for (const auto& sl : vgs.slabs()) bb.Add(gc, quad(A, dd, nn, sz, y0 + sl.first, y0 + sl.first + sl.second));
         gl = gc;
       }
       if (v.open > 0.5) {

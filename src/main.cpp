@@ -1128,6 +1128,76 @@ static int selftest(const QString& outDir) {
               QString("lying brackets: %1 lying, %2 standing, on the slab %3, listed %4, in the frame %5").arg(lying).arg(standing).arg(onSlab).arg(listed).arg(inside));
       }
       {
+        // a set with remembered sizes (as if stretched by hand once): put into the middle cell of bay 1 it comes out 600
+        // high, its bottom 900 over the floor, the transom lines moved along the whole wall (row), mitred corners in 3D and
+        // the cut list (every member its full length, 45° both ends); the frame standing in for the transom lines up with
+        // it (top faces flush). The set's details kept and read back from text
+        Model fm;
+        Feature f = cwF(fm, 0, 0);
+        f.h = 3500;
+        f.S["tr"] = "1200, 2400";
+        QString awn;
+        for (const Build::VentFamily& x : Build::ventFamilies())
+          if (x.v.kind == 1 && !x.own && x.v.rep == 0 && awn.isEmpty()) awn = x.name;
+        Build::rememberFamilyKeys(awn, 600, 900);
+        bool kept = false;
+        for (const Build::VentFamily& x : Build::ventFamilies())
+          if (x.name == awn) kept = x.kept && std::abs(x.h - 600) < 0.5 && std::abs(x.sill - 900) < 0.5 && x.v.joint == 3;
+        QString what;
+        int sd = -1, bay = -1;
+        double org = 0;
+        const bool put = Build::curtainPutFamily(f, fm, 750, 1800, awn, &what, &sd, &bay, &org, 2, true);
+        Build::forgetFamilyKeys(awn);
+        Build::CwLayout L = Build::curtainLayout(f, fm);
+        double zb = 0, zt = 0, ftw = 0;
+        for (const Build::CwLayout::VentGeo& g : L.ventGeos())
+          if (g.why.isEmpty()) zb = g.zb, zt = g.zt, ftw = g.ftw;
+        // the other bays' transoms moved the same (the line straight): bay 1's cuts at the window's head and sill
+        bool straight = true;
+        const QVector<Build::CwCut> c0 = L.cuts(0, 0, -1), c1 = L.cuts(0, 1, -1);
+        straight = c0.size() == c1.size();
+        for (int j = 0; straight && j < c0.size(); ++j) straight = std::abs(c0[j].zL - c1[j].zL) < 0.5;
+        // top faces flush with the transom line it stands in for
+        Build::CwLayout::Vent v = L.vents.value(0);
+        v.al = 1;
+        Build::curtainSetVent(f, v);
+        L = Build::curtainLayout(f, fm);
+        double flush = 1e9;
+        for (const Build::CwLayout::VentGeo& g : L.ventGeos())
+          for (const Build::CwCut& q : c0)
+            if (std::abs(q.zL - (zt - ftw / 2)) < 1) flush = std::abs(g.zt - (q.zL + q.half));
+        f.id = fm.newId();
+        fm.feats.push_back(f);
+        fm.rebuild();
+        int mitred = 0, full = 0;
+        for (const Alu::Piece& p : Alu::pieces(fm))
+          if (p.sec.startsWith("บานกระทุ้ง กรอบ") && p.sec.contains("45")) {
+            mitred += p.qty;
+            if (std::abs(p.angA - 45) < 0.01 && std::abs(p.angB - 45) < 0.01) full += p.qty;
+          }
+        // a set of the user's with every detail, to text and back
+        Build::VentFamily mine;
+        mine.name = "selftest detail set";
+        mine.v = v;
+        mine.v.joint = 2, mine.v.gap = 4.5, mine.v.glz = 1, mine.v.hd = 2, mine.v.al = 2;
+        mine.v.gls = Build::GlassSpec::make(2, "6+12+6", 2).store();
+        mine.h = 650, mine.sill = 850;
+        Build::saveVentFamily(mine);
+        const QString text = Build::familiesText();
+        Build::removeVentFamily(mine.name);
+        const int readBack = Build::readFamiliesText(text);
+        bool same = false;
+        for (const Build::VentFamily& x : Build::ventFamilies())
+          if (x.name == mine.name)
+            same = x.own && x.v.joint == 2 && std::abs(x.v.gap - 4.5) < 0.01 && x.v.glz == 1 && x.v.hd == 2 && x.v.al == 2 && x.v.gls == mine.v.gls &&
+                   std::abs(x.h - 650) < 0.5 && std::abs(x.sill - 850) < 0.5;
+        Build::removeVentFamily(mine.name);
+        check(kept && put && std::abs(zt - zb - 600) < 0.5 && std::abs(zb - 900) < 0.5 && straight && flush < 0.01 && mitred == 8 && full == 8 &&
+                  readBack >= 1 && same && fm.feats[0].err.isEmpty(),
+              QString("set sizes kept: %1, put %2 (%3), frame %4..%5, transom lines straight %6, top flush %7, mitred %8 / %9, read back %10 same %11")
+                  .arg(kept).arg(put).arg(what).arg(zb).arg(zt).arg(straight).arg(flush).arg(mitred).arg(full).arg(readBack).arg(same));
+      }
+      {
         // sets: a double door from the list clicked into bay 2 (on the floor, its transom raised to the door, the sill gone),
         // an awning set above it; a set saved by the user and removed again
         Model dm;
@@ -2761,6 +2831,14 @@ int changMain(int argc, char** argv) {
   for (const QString& a : args) opensFile |= !a.startsWith("--") && a.endsWith(".ccad", Qt::CaseInsensitive);
   if (demo.isEmpty() && shot.isEmpty() && !opensFile && !args.contains("--no-restore"))
     QTimer::singleShot(300, &w, [&w] { w.checkAutosave(); });
+  // --family: the window / door set editor opened over the window (to look at it)
+  if (args.contains("--family"))
+    QTimer::singleShot(900, &w, [&w] {
+      Build::VentFamily x = Build::ventFamilies().value(0);
+      x.v.gls = Build::GlassSpec::make(2, "6+12+6", 0).store();
+      x.h = 900, x.sill = 900;
+      w.familyEditor(x);
+    });
   int ti = args.indexOf("--tool");
   if (ti >= 0 && ti + 1 < args.size()) {
     int t = args[ti + 1].toInt();

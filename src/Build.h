@@ -207,6 +207,13 @@ struct CwLayout {
     QString ss, st, sb;  // sash / leaf side / top / bottom
     int hw = 0;          // a door: 0 hinges + closer, 1 floor spring
     QString fam;         // the set it came from (its name)
+    int al = 0;          // a frame member standing in for a transom: 0 on the transom's centre line, 1 its top face flush
+                         // with the transom's top face, 2 its bottom face with the transom's bottom face
+    int joint = 0;       // corners cut at 45° (mitred): 1 the outer frame, 2 the sash, 3 both (0: butt, the sides full length)
+    double gap = 3;      // between the outer frame and the sash
+    QString gls;         // its own glass make-up (GlassSpec::store, empty: the wall's)
+    int glz = 0;         // its glass held by: 0 structural silicone on spacer tape, 1 gaskets and a glazing bead
+    int hd = 1;          // handles
     bool door() const { return kind >= 4; }
     int leaves() const { return kind == 6 ? 2 : 1; }
   };
@@ -356,17 +363,34 @@ QStringList ventKinds();  // names for kind 1 .. 6
 struct VentFamily {
   QString name;
   CwLayout::Vent v;   // its kind, profiles, hardware (side / bay / z set where it goes)
-  double h = 0;       // a door's frame height from the floor (0: as the cell is)
+  double h = 0;       // its frame height (a door's from the floor; 0: as the cell is)
+  double sill = -1;   // a window's frame bottom above the floor level under it (-1: as the cell is)
   bool own = false;   // saved by the user (can be removed)
+  bool kept = false;  // h / sill remembered from a window stretched by hand
 };
 QVector<VentFamily> ventFamilies();
 void saveVentFamily(const VentFamily& fam);
 void removeVentFamily(const QString& name);
+// a set's key sizes remembered after one was stretched by hand: the next one put in goes in at that size
+void rememberFamilyKeys(const QString& name, double h, double sill);
+void forgetFamilyKeys(const QString& name);
+// all the user's sets as text (one per line) to keep in a file / read back; the count read
+QString familiesText();
+int readFamiliesText(const QString& text);
+// the floor level (from the wall's foot) at or under z
+double curtainFloorBelow(const CwLayout& c, double z);
+// the window / door in a cell stretched: its outer frame from zb to zt (NaN keeps that edge) by moving the cell's
+// transoms: row, the whole line at that level (the transom lines stay straight), else in this bay only; where the cell
+// ends at the sill / head a transom is added. org: the cell's bottom transom now (orgOut: after)
+bool curtainFitVent(Feature& f, const Model& m, int side, int bay, double org, double zb, double zt, bool row, QString* what = nullptr,
+                    double* orgOut = nullptr);
 // a set put into the cell (s, z) of a stick wall: a window fills the cell clicked; a door takes the bottom cell of the bay
 // and its top transom is moved / added there to the door's height (in this bay only). An empty name: the cell back to
 // fixed glass.
+// rep: where its frame goes (-1 as the set says, 0 in the cell, 1 / 2 / 3 standing in for the bottom / top / both
+// transoms); row: a window set to its remembered size moves the transom lines of the whole wall (kept straight)
 bool curtainPutFamily(Feature& f, const Model& m, double s, double z, const QString& family, QString* what, int* side = nullptr, int* bay = nullptr,
-                      double* org = nullptr);
+                      double* org = nullptr, int rep = -1, bool row = false);
 // a steel angle: its outer corner at heel, leg 1 (a long) along u1, leg 2 (b long) along u2, t thick, h long along w.
 // Holes through the legs: x from the outer corner along the leg, z along w; slot = extra length (0 round), along the
 // leg or along w (vertical)

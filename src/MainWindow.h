@@ -7,6 +7,7 @@
 
 #include <functional>
 
+#include "Build.h"
 #include "Model.h"
 #include "Viewer.h"
 
@@ -34,6 +35,7 @@ class QVBoxLayout;
 class MainWindow : public QMainWindow {
   Q_OBJECT
 public:
+  void familyEditor(const Build::VentFamily& start);  // make / change a window / door set and save it
   explicit MainWindow(QWidget* parent = nullptr);
   bool openFile(const QString& path);
   void loadDemo(const QString& which);
@@ -135,6 +137,8 @@ private:
   // the picked transom of a curtain wall: profile, level, this bay or the whole level, take it out
   bool transomEditor(int fid, int side, int bay, double org, QFormLayout* form);
   bool ventEditor(int fid, int side, int bay, double org, QFormLayout* form);  // the window / door in a stick wall's cell
+  void familiesFile(bool save);                       // the user's sets to / from a file
+  void familyRows(QFormLayout* form, const Build::VentFamily* fam);  // how the chosen set goes in, its sizes, set buttons
   void fillLayerTree();
   void exportFlat(int featureId);                // 0 = every folded panel
   QString nextName(const QString& base) const;
