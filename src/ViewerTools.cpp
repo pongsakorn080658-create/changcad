@@ -6,6 +6,7 @@
 
 #include "Build.h"
 #include "Plan.h"
+#include "Alu.h"
 #include "ViewerPrs.h"
 
 #include <QApplication>
@@ -2718,9 +2719,96 @@ void Viewer::cutCommit(const SkShape& s) {
   else emit commitMany(fs, QString("%1 ผ่าน %2 ชิ้น").arg(Model::featureTitle(base)).arg(fs.size()));
 }
 
+bool Viewer::cutAxisFeature(const QPoint& pos, Feature& f, QString* say) {
+  if (!model || !model->shape.contains(cutBody)) return false;
+  const TopoDS_Shape& body = model->shape[cutBody];
+  // the axis: along the piece (its member line, else its longest side), or X / Y / Z
+  const int ax = cutAxis();
+  gp_Dir A(0, 0, 1);
+  Bnd_Box bb;
+  BRepBndLib::Add(body, bb);
+  if (bb.IsVoid()) return false;
+  double x0, y0, z0, x1, y1, z1;
+  bb.Get(x0, y0, z0, x1, y1, z1);
+  if (ax == 1) {
+    const Alu::Axis a = Alu::axisOf(*model, cutBody);
+    if (a.ok && a.segs() > 0) A = a.d[0];
+    else A = x1 - x0 >= y1 - y0 && x1 - x0 >= z1 - z0 ? gp_Dir(1, 0, 0) : y1 - y0 >= z1 - z0 ? gp_Dir(0, 1, 0) : gp_Dir(0, 0, 1);
+  } else if (ax == 2) A = gp_Dir(1, 0, 0);
+  else if (ax == 3) A = gp_Dir(0, 1, 0);
+  // the piece's extent along the axis (its corners)
+  double lo = 1e300, hi = -1e300;
+  for (TopExp_Explorer e(body, TopAbs_VERTEX); e.More(); e.Next()) {
+    const double q = gp_Vec(gp_Pnt(0, 0, 0), BRep_Tool::Pnt(TopoDS::Vertex(e.Current()))).Dot(gp_Vec(A));
+    lo = std::min(lo, q), hi = std::max(hi, q);
+  }
+  if (hi - lo < 1) return false;
+  const gp_Pnt mid((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  const double m0 = gp_Vec(gp_Pnt(0, 0, 0), mid).Dot(gp_Vec(A));
+  // where the mouse is along the axis: the nearest point of the axis line through the middle
+  double t = (lo + hi) / 2;
+  {
+    gp_Pnt o;
+    gp_Dir d;
+    if (ray(pos, o, d)) {
+      gp_Vec a(A), b(d), w0(o, mid);
+      const double ab = a.Dot(b), den = 1 - ab * ab;
+      if (den > 1e-9) t = m0 + (ab * b.Dot(w0) - a.Dot(w0)) / den;
+    }
+  }
+  const int from = int(std::lround(tp.value("cut.from")));
+  const bool atLo = from == 1 ? true : from == 2 ? false : std::abs(t - lo) <= std::abs(t - hi);
+  const bool free = tp.value("cut.free") > 0.5 && cutAxisTyped < 0;
+  const double off = cutAxisTyped >= 0 ? cutAxisTyped : std::max(0.0, tp.value("cut.off", 50));
+  double c = free ? std::round(t) : atLo ? lo + off : hi - off;
+  if (c <= lo + 0.05 || c >= hi - 0.05) {
+    if (say) *say = QString("ระยะเกินชิ้นงาน (ยาวตามแกน %1 มม.)").arg(fmt(hi - lo));
+    return false;
+  }
+  // the side cut off: the edge's piece, or the rest
+  const bool dropEdge = tp.value("cut.drop") < 0.5;
+  const bool dropLo = free ? t < c - 1e-9 || (std::abs(t - c) < 1e-9 && atLo) : atLo == dropEdge;
+  const gp_Pnt P = mid.Translated(gp_Vec(A) * (c - m0));
+  gp_Dir u(gp_Vec(A).Crossed(std::abs(A.Z()) < 0.9 ? gp_Vec(0, 0, 1) : gp_Vec(1, 0, 0)));
+  const double L = std::sqrt(bb.SquareExtent()) + 10;
+  f = Feature();
+  f.type = FT::Cut;
+  f.pl.o = P;
+  f.pl.n = u;
+  f.pl.x = A;
+  f.S["kind"] = "line";
+  f.P["bevel"] = tp.value("cut.bevel", 0);
+  f.p3 = {f.pl.at(0, -L), f.pl.at(0, L), f.pl.at(dropLo ? -10 : 10, 0)};
+  if (say)
+    *say = QString("ตัดห่างขอบ%1 %2 มม. (ชิ้นยาวตามแกน %3) · ส่วนสีแดงถูกตัดทิ้ง · คลิกเพื่อตัด")
+               .arg(atLo ? "ต้น" : "ปลาย", fmt(atLo ? c - lo : hi - c), fmt(hi - lo));
+  return true;
+}
+
 // line cut: the line follows the mouse (any angle, snapping), then the side to cut off shows in red
 void Viewer::cutLineMove(const QPoint& pos) {
   if (!model || !model->shape.contains(cutBody)) return;
+  if (stage == 3) {
+    Feature f;
+    QString say;
+    if (!cutAxisFeature(pos, f, &say)) {
+      clearPreview();
+      setStatus(say);
+      return;
+    }
+    TopoDS_Shape off;
+    const TopoDS_Shape t = Build::lineCutTool(f, model->shape[cutBody]);
+    if (!t.IsNull()) {
+      try {
+        BRepAlgoAPI_Common op(model->shape[cutBody], t);
+        if (!op.HasErrors()) off = op.Shape();
+      } catch (...) {
+      }
+    }
+    if (!off.IsNull()) showPreview(off, true, rgb(CUTC));
+    setStatus(say);
+    return;
+  }
   const TopoDS_Shape& body = model->shape[cutBody];
   Bnd_Box bb;
   BRepBndLib::Add(body, bb);

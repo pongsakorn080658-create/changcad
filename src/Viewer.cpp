@@ -1011,7 +1011,8 @@ QString Viewer::toolHint() const {
     case Tool::Shell: return QString("คลิกหน้าที่จะเปิดออก แล้วพิมพ์ความหนาผนัง กด Enter (ตอนนี้ %1 มม.)").arg(fmt(vShell));
     case Tool::Cut:
       if (cutLine())
-        return stage == 0 ? "ตัดแนวเส้น: คลิกจุดแรกบนหน้าของชิ้นที่จะตัด (จับจุดได้) · ตัดเฉพาะชิ้นที่คลิก"
+        return stage == 0 ? (cutAxis() > 0 ? "ตัดตั้งฉากแกน: คลิกชิ้นที่จะตัด ใกล้ขอบที่จะวัดระยะ" : "ตัดแนวเส้น: คลิกจุดแรกบนหน้าของชิ้นที่จะตัด (จับจุดได้) · ตัดเฉพาะชิ้นที่คลิก")
+               : stage == 3 ? "เลื่อนเมาส์ไปใกล้ขอบที่จะวัด (ส่วนสีแดงถูกตัดทิ้ง) แล้วคลิก · พิมพ์ระยะจากขอบแล้ว Enter ได้ · Esc ยกเลิก"
                : stage == 1 ? "คลิกจุดที่สองของเส้นตัด หรือพิมพ์มุม เช่น 30 แล้ว Enter (ได้ทุกองศา) · Esc ยกเลิก"
                             : "คลิกด้านที่จะตัดทิ้ง (ส่วนสีแดง) · Esc ยกเลิก";
       return stage == 1 ? (cutRound() ? "คลิกขอบรู หรือพิมพ์เส้นผ่านศูนย์กลาง Enter · Esc ยกเลิก"
@@ -1431,8 +1432,31 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
         gp_Pnt p = h.hasP ? h.p : Model::faceRef(h.face).c;
         QPointF q;
         a0 = a1 = snapUV(pos, dPlane, q) ? q : dPlane.uv(p);
-        stage = 1;
+        stage = cutAxis() > 0 ? 3 : 1;
         cutSide = 0;
+        cutAxisTyped = -1;
+        if (stage == 3) cutLineMove(pos);
+        sayHint();
+      } else if (cutLine() && stage == 3) {
+        // square to the axis: the cut as shown
+        Feature f;
+        QString say;
+        if (cutAxisFeature(pos, f, &say)) {
+          stage = 0;
+          clearPreview();
+          clearSnap();
+          QVector<int> ids = selMany.size() > 1 && selMany.contains(cutBody) ? selMany : QVector<int>{cutBody};
+          QVector<Feature> fs;
+          for (int id : ids)
+            if (model->shape.contains(id)) {
+              f.body = id;
+              fs.push_back(f);
+            }
+          if (fs.size() == 1) emit commit(fs[0]);
+          else if (!fs.isEmpty()) emit commitMany(fs, QString("%1 %2 ชิ้น").arg(Model::featureTitle(f)).arg(fs.size()));
+        } else {
+          setStatus(say);
+        }
         sayHint();
       } else if (cutLine() && stage == 1) {
         QPointF q;
@@ -1980,6 +2004,22 @@ bool Viewer::typed(const QString& text) {
       return true;
     case Tool::Cut:
       if (cutLine()) {
+        if (stage == 3) {
+          // the distance from the edge, typed: cut there (the edge nearest the mouse)
+          cutAxisTyped = std::abs(n[0]);
+          Feature f;
+          QString say;
+          if (cutAxisFeature(mapFromGlobal(QCursor::pos()), f, &say)) {
+            stage = 0;
+            clearPreview();
+            f.body = cutBody;
+            emit commit(f);
+          } else {
+            setStatus(say);
+          }
+          cutAxisTyped = -1;
+          return true;
+        }
         if (stage == 1) {
           // the angle of the cut line on the face, any angle
           double a = n[0] * M_PI / 180;

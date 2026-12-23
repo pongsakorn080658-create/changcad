@@ -344,6 +344,10 @@ private:
   int cutBody = 0;                  // cut tool: the part whose face was clicked
   bool cutRound() const { return std::lround(tp.value("cut.kind")) == 1; }
   bool cutLine() const { return std::lround(tp.value("cut.kind")) == 2; }  // a line at any angle: cut one side off
+  int cutAxis() const { return cutLine() ? int(std::lround(tp.value("cut.axis"))) : 0; }  // square to an axis (stage 3)
+  // the cut square to the chosen axis under the mouse: at a distance from the piece's edge, or where the mouse is
+  bool cutAxisFeature(const QPoint& pos, Feature& f, QString* say);
+  double cutAxisTyped = -1;  // a distance typed for this cut (else the panel's)
   int cutSide = 0;                  // line cut: the side shown as cut off (+1 / -1), 0 = none yet
   void cutCommit(const SkShape& s);
   void cutLineMove(const QPoint& pos);
