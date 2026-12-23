@@ -1140,29 +1140,30 @@ QVector<HwRow> hardware(const Model& m) {
       if (brackets) {
         if (!unit) {
           // every bracket as placed: angles on the mullions, bent plates on the corner posts (some left out by hand)
-          int angles = 0, lying = 0, plates = 0, bolts = 0;
+          // every bracket as placed, each with its own size and bolts (some set by hand): the same ones counted together
+          QMap<QString, int> stand, lie, plate, bolt;
+          int pieces = 0, anchors = 0;
+          const QString slot = c.bsl > 0 ? QString(" รูสลอต") : QString();
           for (int i = 0; i < c.sides.size(); ++i)
             for (int k = 0; k < c.sides[i].pos.size(); ++k) {
               const bool post = c.corner == 2 && k == 0 && c.sides[i].c0;
               for (const Build::CwLayout::Brk& b : c.bracketsAt(i, k)) {
                 const int n = (b.left ? 1 : 0) + (b.right ? 1 : 0);
-                (post ? plates : b.lying ? lying : angles) += n;
-                bolts += n > 0 ? 1 : 0;
+                if (!n) continue;
+                if (post) plate[QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(b.bt), n0(b.ba), n0(b.bb), n0(b.bh))] += n;
+                else if (b.lying) lie[QString("L %1×%2×%3 ยาว %4%5").arg(n0(b.ba), n0(b.bb), n0(b.bt), n0(std::round(c.lyBack() - c.lyFront())), slot)] += n;
+                else stand[QString("L %1×%2×%3 ยาว %4%5").arg(n0(b.ba), n0(b.bb), n0(b.bt), n0(b.bh), slot)] += n;
+                bolt[QString("M%1 × %2").arg(n0(c.bd)).arg(n0(std::ceil((c.wM + 2 * (c.bp + b.bt) + 30) / 10) * 10))] += b.nt;
+                pieces += n;
+                anchors += n * b.na;
               }
             }
-          const QString ang = QString("L %1×%2×%3 ยาว %4%5").arg(n0(c.ba), n0(c.bb), n0(c.bt), n0(c.bh), c.bsl > 0 ? QString(" รูสลอต") : QString());
-          if (angles > 0) add(G2, "เหล็กฉากยึดมัลเลียน ท่าตั้ง ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", ang, "ตัว", angles, who);
-          if (lying > 0)
-            add(G2, "เหล็กฉากยึดมัลเลียน ท่านอน วางบนพื้น (ชุบกัลวาไนซ์) คู่หนีบเสา",
-                QString("L %1×%2×%3 ยาว %4%5").arg(n0(c.ba), n0(c.bb), n0(c.bt), n0(std::round(c.lyBack() - c.lyFront())), c.bsl > 0 ? QString(" รูสลอต") : QString()),
-                "ตัว", lying, who);
-          angles += lying;
-          if (plates > 0)
-            add(G2, "เพลทเหล็กพับยึดเสามุม ยึดหน้าคานด้านละแผ่น (ชุบกัลวาไนซ์)",
-                QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(c.bt), n0(c.ba), n0(c.bb), n0(c.bh)), "แผ่น", plates, who);
-          add(G2, "สลักเกลียวทะลุเสา + แหวน + น็อต", QString("M%1 × %2").arg(n0(c.bd)).arg(n0(std::ceil((c.wM + 2 * (c.bp + c.bt) + 30) / 10) * 10)), "ชุด", bolts, who);
-          add(G2, "พุกเหล็ก / พุกเคมี ยึดหน้าคาน", QString("M%1").arg(n0(c.bad)), "ตัว", c.bn * (angles + plates), who);
-          add(G2, "แผ่นรองกันกัดกร่อน (EPDM / PVC) ระหว่างเหล็กกับอลูมิเนียม", "", "แผ่น", angles + plates, who);
+          for (auto it = stand.begin(); it != stand.end(); ++it) add(G2, "เหล็กฉากยึดมัลเลียน ท่าตั้ง ยึดหน้าคาน (ชุบกัลวาไนซ์) คู่หนีบเสา", it.key(), "ตัว", it.value(), who);
+          for (auto it = lie.begin(); it != lie.end(); ++it) add(G2, "เหล็กฉากยึดมัลเลียน ท่านอน วางบนพื้น (ชุบกัลวาไนซ์) คู่หนีบเสา", it.key(), "ตัว", it.value(), who);
+          for (auto it = plate.begin(); it != plate.end(); ++it) add(G2, "เพลทเหล็กพับยึดเสามุม ยึดหน้าคานด้านละแผ่น (ชุบกัลวาไนซ์)", it.key(), "แผ่น", it.value(), who);
+          for (auto it = bolt.begin(); it != bolt.end(); ++it) add(G2, "สลักเกลียวทะลุเสา + แหวน + น็อต", it.key(), "ชุด", it.value(), who);
+          add(G2, "พุกเหล็ก / พุกเคมี ยึดหน้าคาน", QString("M%1").arg(n0(c.bad)), "ตัว", anchors, who);
+          add(G2, "แผ่นรองกันกัดกร่อน (EPDM / PVC) ระหว่างเหล็กกับอลูมิเนียม", "", "แผ่น", pieces, who);
         } else {
           add(G2, "ชุดขาแขวนยูนิต (anchor) บนขอบพื้น", "", "ชุด", lines * floors, who);
           add(G2, "พุกเหล็ก / พุกเคมี ยึดพื้น", "M12", "ตัว", 2 * lines * floors, who);
@@ -1571,15 +1572,17 @@ QVector<Piece> pieces(const Model& m) {
         if (!brk) return hs;
         for (const Build::CwLayout::Brk& b : c.bracketsAt(side, line)) {
           if (!b.left && !b.right) continue;
-          if (b.yb < y0 + 3 || b.yb > y1 - 3) continue;
-          const double zc = b.zb;
-          if (zc < z0 || zc >= z1) continue;
-          Hole h;
-          h.at = zc - z0;
-          h.off = b.yb - mid;
-          h.dia = c.bd + 2;
-          h.face = "ข้าง (ทะลุซ้าย-ขวา)";
-          hs.push_back(h);
+          for (const QPointF& bp : b.bolts) {
+            if (bp.x() < y0 + 3 || bp.x() > y1 - 3) continue;
+            const double zc = bp.y();
+            if (zc < z0 || zc >= z1) continue;
+            Hole h;
+            h.at = zc - z0;
+            h.off = bp.x() - mid;
+            h.dia = c.bd + 2;
+            h.face = "ข้าง (ทะลุซ้าย-ขวา)";
+            hs.push_back(h);
+          }
         }
         return hs;
       };
@@ -1621,14 +1624,16 @@ QVector<Piece> pieces(const Model& m) {
             if (raw.size() == before || !brk) continue;
             for (const Build::CwLayout::Brk& b : c.bracketsAt(si, 0)) {
               if (!b.left && !b.right) continue;
-              const double zc = b.z0 + c.bh / 2;
-              if (zc < zz0 || zc >= zz1) continue;
-              Hole h;
-              h.at = zc - zz0;
-              h.off = S.cpBolt - S.cpDepth / 2;
-              h.dia = c.bd + 2;
-              h.face = "ข้าง (ทะลุซ้าย-ขวา ตั้งฉากแนวมุม)";
-              raw.last().holes.push_back(h);
+              for (const QPointF& bp : b.bolts) {
+                const double zc = bp.y();
+                if (zc < zz0 || zc >= zz1) continue;
+                Hole h;
+                h.at = zc - zz0;
+                h.off = S.cpBolt - S.cpDepth / 2;
+                h.dia = c.bd + 2;
+                h.face = "ข้าง (ทะลุซ้าย-ขวา ตั้งฉากแนวมุม)";
+                raw.last().holes.push_back(h);
+              }
             }
           }
       }

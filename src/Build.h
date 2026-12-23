@@ -237,12 +237,26 @@ struct CwLayout {
   double lyBack() const { return gs + bly; }
   QVector<double> brkZ;            // each bracket level's bottom as wanted: every floor, then the top (kept on the mullions)
   QVector<double> brkF;            // the slab top each level's lying angles sit on (the top one: the head, hung under it)
-  // one mullion's bracket at one level (or all its levels: lv -1) changed by hand: an angle left out / put back
-  // (-1 = as by default), moved up / down
+  QVector<int> brkKind;            // each level's row: 0 the bottom, 1 a middle floor, 2 the top, 3 a row added by hand
+  int bnt = 1;                     // through bolts per bracket (through the mullion)
+  double bnp = 70;                 // their pitch
+  // brackets changed by hand: one mullion's at one level, or many at once: side / k -1 every side / mullion, lv -1 every
+  // level, -2 / -3 / -4 / -5 every bottom / middle / top / added row. -1 = as the wall (or a wider change); the most
+  // particular change wins. An angle left out / put back, moved up / down, its pose and direction, sizes and bolts
   struct BrkSet {
     int side = 0, k = 0, lv = -1, left = -1, right = -1;
     double dz = 0;
     int pose = -1;  // -1 as the wall, 0 standing, 1 lying
+    double ba = -1, bb = -1, bt = -1, bh = -1;  // the angle's legs (on the face / slab, along the mullion), thickness, length
+    int na = -1, nt = -1;                      // anchors per angle, through bolts
+    int dir = -1;   // 0 down (standing: hung under the floor level; lying: under the slab, the leg down), 1 up
+    int specific() const { return (side >= 0 ? 4 : 0) + (k >= 0 ? 2 : 0) + (lv >= 0 ? 2 : lv < -1 ? 1 : 0); }
+    bool covers(int sd, int kk, int l, int kind) const {
+      return (side < 0 || side == sd) && (k < 0 || k == kk) && (lv == -1 || lv == l || (lv <= -2 && -2 - lv == kind));
+    }
+    bool any() const {
+      return left >= 0 || right >= 0 || std::abs(dz) > 1e-6 || pose >= 0 || ba > 0 || bb > 0 || bt > 0 || bh > 0 || na > 0 || nt > 0 || dir >= 0;
+    }
   };
   QVector<BrkSet> brkSets;
   struct Brk {
@@ -255,6 +269,10 @@ struct CwLayout {
     double zb = 0;                 // the through bolt's height
     double yb = 0;                 // and its distance in from the wall line (through the mullion)
     double zMin = 0, zMax = 0;     // how far it reaches up and down
+    double ba = 0, bb = 0, bt = 0, bh = 0;  // its angles: legs, thickness, length (the wall's, or set for it)
+    int na = 1, nt = 1;            // anchors per angle, through bolts
+    QVector<QPointF> bolts;        // the through bolts: distance in from the wall line, height
+    int kind = 0;                  // its row (as brkKind)
   };
   // the brackets on mullion line k of a side (k = 0 at a corner post: the post), every level: clear of the transoms
   // there (unless the mullion runs on past them), only the inside angle on an end mullion; changes by hand applied

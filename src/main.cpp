@@ -1009,6 +1009,56 @@ static int selftest(const QString& outDir) {
               QString("a piece out of the frame: %1 -> %2 (+%3), moved %4 -> %5, saved %6, put back %7").arg(n0).arg(n1).arg(np).arg(moved).arg(n2).arg(n3).arg(n4));
       }
       {
+        // brackets set by the row and one by one: the bottom row 3 anchors and 2 through bolts per bracket, one bracket
+        // with a wider leg, a row added at +1,800 (hung under it), the top row standing up over the head
+        Model rm;
+        Feature f = cwF(rm, 0, 0);
+        f.h = 7000;
+        f.P["br"] = 1;
+        f.P["fh"] = 3500;
+        f.S["bxz"] = "1800";
+        Build::CwLayout L0 = Build::curtainLayout(f, rm);
+        Build::CwLayout::BrkSet row;
+        row.side = -1, row.k = -1, row.lv = -2;  // every bottom row
+        row.na = 3, row.nt = 2;
+        Build::curtainSetBracket(f, row);
+        Build::CwLayout::BrkSet one;
+        one.side = 0, one.k = 1, one.lv = 1;
+        one.ba = 150;
+        Build::curtainSetBracket(f, one);
+        Build::CwLayout::BrkSet top;
+        top.side = -1, top.k = -1, top.lv = -4;
+        top.dir = 0;
+        Build::curtainSetBracket(f, top);
+        const Build::CwLayout L = Build::curtainLayout(f, rm);
+        bool rowOk = true, oneOk = false, added = false;
+        int bolts = 0;
+        for (int i = 0; i < L.sides.size(); ++i)
+          for (int k = 0; k < L.sides[i].pos.size(); ++k)
+            for (const Build::CwLayout::Brk& b : L.bracketsAt(i, k)) {
+              if (b.kind == 0) rowOk = rowOk && b.na == 3 && b.nt == 2 && b.bolts.size() == 2 && std::abs(b.bolts[1].y() - b.bolts[0].y() - 70) < 0.01;
+              else rowOk = rowOk && b.na == 1 && b.nt == 1;
+              if (i == 0 && k == 1 && b.lv == 1) oneOk = std::abs(b.ba - 150) < 0.01;
+              else if (b.ba > 101) oneOk = false;
+              if (b.kind == 3) added = added || std::abs(b.zMax - (1800 - 25)) < 0.5;
+              if (b.left || b.right) bolts += b.nt;
+            }
+        f.id = rm.newId();
+        rm.feats.push_back(f);
+        rm.rebuild();
+        int anchors = 0, listedBolts = 0;
+        QSet<QString> sizes;
+        for (const Alu::HwRow& r : Alu::hardware(rm)) {
+          if (r.item.contains("พุก")) anchors += r.qty;
+          if (r.item.contains("สลักเกลียวทะลุเสา")) listedBolts += r.qty;
+          if (r.item.contains("เหล็กฉากยึดมัลเลียน")) sizes.insert(r.spec);
+        }
+        check(L.brkZ.size() == L0.brkZ.size() && L0.brkKind.contains(3) && rowOk && oneOk && added && listedBolts == bolts && sizes.size() == 2 &&
+                  anchors > 0 && rm.feats[0].err.isEmpty(),
+              QString("brackets by row / one: rows %1 (added %2), row ok %3, one ok %4, bolts %5 = %6, sizes %7, anchors %8 %9")
+                  .arg(L.brkZ.size()).arg(added).arg(rowOk).arg(oneOk).arg(bolts).arg(listedBolts).arg(sizes.size()).arg(anchors).arg(rm.feats[0].err));
+      }
+      {
         // brackets lying on the slab top (the flat leg anchored down, the upright leg bolted through the mullion), one
         // turned back to standing by hand; the corner mullion's stay standing (2 levels)
         Model bm;

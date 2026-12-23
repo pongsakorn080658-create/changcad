@@ -1864,8 +1864,40 @@ void MainWindow::fillToolSettings() {
           pz->setEnabled(!post);
           pz->setToolTip(post ? "เสามุมใช้เพลทพับแนบหน้าคาน" : "หมุนเหล็กฉากตัวนี้เป็นท่าตั้ง (แนบหน้าคาน) หรือท่านอน (วางบนพื้น ขาตั้งหนีบข้างเสา)");
           form->addRow("ท่าเหล็กฉาก", pz);
+          QComboBox* dc = new QComboBox;
+          dc->addItems({"อัตโนมัติ", "ขาลง · ห้อยใต้ระดับพื้น / ใต้คาน", "ขาขึ้น · ตั้งเหนือระดับพื้น / วางบนพื้น"});
+          dc->setCurrentIndex(cur.dir + 1);
+          dc->setToolTip("ทิศทางเหล็กฉาก · ท่าตั้ง: ห้อยลงจากระดับพื้น (ปกติ) หรือตั้งขึ้นเหนือระดับ · ท่านอน: วางบนพื้นขาตั้งชี้ขึ้น หรือห้อยใต้พื้นขาชี้ลง");
+          form->addRow("ทิศทาง", dc);
+          // its own size and bolts (shown as it is now)
+          auto spin = [&](double v, double lo, double hi, const QString& suf, int dec = 0) {
+            QDoubleSpinBox* x = new QDoubleSpinBox;
+            x->setRange(lo, hi);
+            x->setDecimals(dec);
+            x->setSuffix(suf);
+            x->setValue(v);
+            return x;
+          };
+          QDoubleSpinBox* sa = spin(b.ba, 30, 500, mm);
+          QDoubleSpinBox* sb = spin(b.bb, 30, 1000, mm);
+          QDoubleSpinBox* st = spin(b.bt, 2, 40, mm, 1);
+          QDoubleSpinBox* sh = spin(b.bh, 40, 1000, mm);
+          QDoubleSpinBox* na = spin(b.na, 1, 6, " ตัว");
+          QDoubleSpinBox* nt = spin(b.nt, 1, 4, " ตัว");
+          sa->setToolTip("ขาที่ยึดกับคอนกรีต (แนบหน้าคาน / วางบนพื้น)");
+          sb->setToolTip("ขาที่หนีบข้างเสา (มัลเลียน)");
+          form->addRow(b.lying ? "ขาวางบนพื้น (กว้าง)" : "ขาแนบหน้าคาน", sa);
+          form->addRow(b.lying ? "ขาตั้งหนีบเสา (สูง)" : "ขาหนีบเสา", sb);
+          form->addRow("หนา", st);
+          if (!b.lying) form->addRow("ยาว (สูง)", sh);
+          else sh->deleteLater();
+          form->addRow("พุกยึดปูน ต่อเหล็กฉาก", na);
+          form->addRow("น็อตทะลุเสา", nt);
           QComboBox* sc = new QComboBox;
-          sc->addItems({"เฉพาะระดับนี้", "ทุกระดับของเสาเส้นนี้"});
+          static const char* rows[] = {"แถวล่าง", "แถวกลาง", "แถวบน", "แถวที่เพิ่ม"};
+          sc->addItems({"เฉพาะตัวนี้", "ทุกระดับของเสาเส้นนี้", "ทั้งแถวระดับนี้ (ทุกเสา)",
+                        QString("ทุก%1 ทุกเสา").arg(QString::fromUtf8(rows[std::clamp(b.kind, 0, 3)])), "ทั้งผนัง ทุกตัว"});
+          sc->setToolTip("ใช้ค่าที่แก้กับตัวนี้ตัวเดียว ทั้งแนวเสา ทั้งแถว หรือทั้งผนัง · ตัวที่แก้ทีละตัวไว้แล้วจะถูกแทนด้วยค่าใหม่ของแถว / ผนัง");
           form->addRow("ใช้กับ", sc);
           QWidget* bw = new QWidget;
           QHBoxLayout* bl = new QHBoxLayout(bw);
@@ -1876,25 +1908,59 @@ void MainWindow::fillToolSettings() {
           bl->addWidget(ap);
           bl->addWidget(rs);
           form->addRow(bw);
-          auto apply = [this, fid, sd, k, lv, lc, rc, dz, sc, pz](bool reset) {
+          const Build::CwLayout::Brk b0 = b;
+          auto apply = [this, fid, sd, k, lv, lc, rc, dz, sc, pz, dc, sa, sb, st, sh, na, nt, b0](bool reset) {
             Feature* g0 = model.feat(fid);
             if (!g0) return;
             Feature g = *g0;
-            const bool all = sc->currentIndex() == 1;
-            Build::CwLayout::BrkSet b;
-            b.side = sd, b.k = k, b.lv = all ? -1 : lv;
-            if (all) {
-              // the levels' own changes give way to the one for the whole line
-              Build::CwLayout::BrkSet one = b;
-              const Build::CwLayout c = Build::curtainLayout(g, model);
-              for (int q = 0; q < c.brkZ.size(); ++q) {
-                one.lv = q;
-                Build::curtainSetBracket(g, one);
+            const Build::CwLayout c = Build::curtainLayout(g, model);
+            const int scope = sc->currentIndex();
+            Build::CwLayout::BrkSet n;
+            n.side = scope <= 1 ? sd : -1;
+            n.k = scope <= 1 ? k : -1;
+            n.lv = scope == 0 || scope == 2 ? lv : scope == 3 ? -2 - b0.kind : -1;
+            // the changes inside this one give way to it
+            auto inside = [&](const Build::CwLayout::BrkSet& e) {
+              if (e.specific() <= n.specific()) return false;
+              if ((n.side >= 0 && e.side != n.side) || (n.k >= 0 && e.k != n.k)) return false;
+              if (n.lv == -1) return true;
+              if (n.lv >= 0) return e.lv == n.lv;
+              return e.lv == n.lv || (e.lv >= 0 && e.lv < c.brkKind.size() && -2 - c.brkKind[e.lv] == n.lv);
+            };
+            Build::CwLayout::BrkSet same = n;  // the change already made for this very scope (its fields kept unless changed)
+            bool had = false;
+            for (const Build::CwLayout::BrkSet& o : c.brkSets)
+              if (o.side == n.side && o.k == n.k && o.lv == n.lv) same = o, had = true;
+            for (const Build::CwLayout::BrkSet& o : c.brkSets)
+              if (inside(o)) {
+                Build::CwLayout::BrkSet gone = o;
+                gone.left = gone.right = gone.pose = gone.dir = gone.na = gone.nt = -1;
+                gone.ba = gone.bb = gone.bt = gone.bh = -1;
+                gone.dz = 0;
+                Build::curtainSetBracket(g, gone);
               }
+            if (!reset) {
+              auto pick = [](double now, double was, double kept) { return std::abs(now - was) > 0.05 ? now : kept; };
+              n.left = lc->isChecked() != b0.left ? (lc->isChecked() ? 1 : 0) : (had ? same.left : -1);
+              n.right = rc->isChecked() != b0.right ? (rc->isChecked() ? 1 : 0) : (had ? same.right : -1);
+              n.dz = dz->value();
+              n.pose = pz->currentIndex() - 1;
+              n.dir = dc->currentIndex() - 1;
+              n.ba = pick(sa->value(), b0.ba, had ? same.ba : -1);
+              n.bb = pick(sb->value(), b0.bb, had ? same.bb : -1);
+              n.bt = pick(st->value(), b0.bt, had ? same.bt : -1);
+              n.bh = b0.lying ? (had ? same.bh : -1) : pick(sh->value(), b0.bh, had ? same.bh : -1);
+              n.na = int(std::lround(pick(na->value(), b0.na, had ? same.na : -1)));
+              n.nt = int(std::lround(pick(nt->value(), b0.nt, had ? same.nt : -1)));
+            } else {
+              n.left = n.right = n.pose = n.dir = n.na = n.nt = -1;
+              n.ba = n.bb = n.bt = n.bh = -1;
+              n.dz = 0;
             }
-            if (!reset) b.left = lc->isChecked() ? 1 : 0, b.right = rc->isChecked() ? 1 : 0, b.dz = dz->value(), b.pose = pz->currentIndex() - 1;
-            Build::curtainSetBracket(g, b);
-            emit view->editFeature(g, reset ? QString("คืนเหล็กยึดเป็นค่าเดิม") : QString("แก้เหล็กยึด%1").arg(all ? " ทุกระดับของเสานี้" : ""));
+            Build::curtainSetBracket(g, n);
+            static const char* sn[] = {"", " ทุกระดับของเสานี้", " ทั้งแถว", " ทุกแถวแบบเดียวกัน", " ทั้งผนัง"};
+            emit view->editFeature(g, reset ? QString("คืนเหล็กยึดเป็นค่าเดิม%1").arg(QString::fromUtf8(sn[scope]))
+                                            : QString("แก้เหล็กยึด%1").arg(QString::fromUtf8(sn[scope])));
           };
           connect(ap, &QPushButton::clicked, this, [apply] { apply(false); });
           connect(rs, &QPushButton::clicked, this, [apply] { apply(true); });
@@ -3198,14 +3264,33 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         pnum("รูสลอตขาหนีบ (0 = รูกลม)", "bsl", 30, 0, 300, 0, mm);
         pnum("พุก M", "bad", 10, 4, 40, 0, "");
         pnum("พุก: ระยะจากมุมเหล็กฉาก", "bae", 60, 5, 500, 0, mm);
-        pnum("พุก: จำนวนต่อเหล็กฉาก", "bn", 1, 1, 4, 0, " ตัว");
+        pnum("พุก: จำนวนต่อเหล็กฉาก", "bn", 1, 1, 6, 0, " ตัว");
+        pnum("น็อตทะลุเสา: จำนวนต่อจุด", "bnt", 1, 1, 4, 0, " ตัว");
+        if (f.p("bnt", 1) > 1.5) pnum("น็อตทะลุเสา: ระยะห่าง", "bnp", 70, 20, 500, 0, mm);
+        {
+          // rows added by hand: levels from ±0.00
+          const double base = Build::curtainBase(f);
+          QStringList cur;
+          for (const QString& t : f.s("bxz").split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts)) cur << QString::number(std::round(t.toDouble() + base));
+          text("เพิ่มแถวเหล็กยึดที่ระดับ", cur.join(", "), "ระดับอ้างอิง ±0.00 คั่นด้วย , เช่น 1800, 5300 (คานกลางชั้น) · แต่ละแถวแก้ทีละตัว / ทั้งแถวได้เหมือนแถวอื่น",
+               [base](Feature& g, const QString& v) {
+                 QStringList out;
+                 for (const QString& t : v.split(QRegularExpression("[,;\\s]+"), Qt::SkipEmptyParts)) {
+                   bool ok = false;
+                   const double z = t.toDouble(&ok);
+                   if (ok) out << QString::number(z - base, 'f', 0);
+                 }
+                 if (out.isEmpty()) g.S.remove("bxz");
+                 else g.S["bxz"] = out.join(";");
+               });
+        }
         pnum("รูสลอตพุก แนวตั้ง (0 = รูกลม)", "bsa", 0, 0, 300, 0, mm);
         int angles = 0, off = 0;
         for (int i = 0; i < L.sides.size(); ++i)
           for (int k = 0; k < L.sides[i].pos.size(); ++k)
             for (const Build::CwLayout::Brk& b : L.bracketsAt(i, k)) angles += (b.left ? 1 : 0) + (b.right ? 1 : 0), off += b.left && b.right ? 0 : 1;
         info(QString("หนีบหัวและท้ายเสาทุกต้น (เสายื่นไม่พอ: อยู่ใต้ / เหนือทรานซัม ไม่ทะลุ) · เสาริมหนีบเฉพาะฝั่งใน · ตอนนี้ %1 ตัว").arg(angles));
-        toolRow({{"คลิกเอาออก / ใส่คืน / เลื่อน ทีละตัว", divide(6)}});
+        toolRow({{"คลิกแก้ทีละตัว / ทั้งแถว (ขนาด น็อต พุก ทิศทาง)", divide(6)}});
         if (!f.s("brk").isEmpty()) {
           QPushButton* rs = new QPushButton("คืนเหล็กยึดทั้งผนังเป็นค่าเดิม");
           connect(rs, &QPushButton::clicked, this, [setDirect] { setDirect([](Feature& g) { g.S.remove("brk"); }, "คืนเหล็กยึดทั้งผนัง"); });
