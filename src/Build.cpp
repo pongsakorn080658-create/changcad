@@ -1091,6 +1091,16 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   const double sp = std::max(200.0, f.p("sp", 1500)), fh = std::max(500.0, f.p("fh", 3500));
   c.H = std::max(300.0, f.h);
   c.gt = std::max(1.0, f.p("gt", 10));
+  c.glass = GlassSpec::read(f.s("gls"), c.gt);
+  c.gt = c.glass.total();
+  for (const QString& part : f.s("gsp").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() < 5) continue;
+    CwLayout::PaneGlass pg;
+    pg.side = q[0].toInt(), pg.bay = q[1].toInt(), pg.org = q[2].toDouble();
+    pg.g = GlassSpec::make(q[3].toInt(), q[4], q.value(5).toInt());
+    c.paneGlass.push_back(pg);
+  }
   c.ug = std::max(2.0, f.p("ug", 12));
   c.sillH = std::max(30.0, f.p("sh", 70));
   c.gutH = std::max(30.0, f.p("gh", 90));
@@ -1752,6 +1762,132 @@ bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& si
   return false;
 }
 
+// ---- glass make-ups
+static QString gNum(double v) { return QString::number(std::round(v * 100) / 100, 'g', 6); }
+
+// a market laminated thickness (6.38, 10.76, 13.52 ...): the film and the two equal lites
+static bool lamSplit(double v, double& glass, double& film) {
+  const double fr = v - std::floor(v + 1e-6);
+  for (double fm : {0.38, 0.76, 1.14, 1.52, 2.28})
+    if (std::abs(fr - (fm - std::floor(fm))) < 0.006 && v - fm >= 4 - 1e-6) {
+      glass = v - fm, film = fm;
+      return true;
+    }
+  return false;
+}
+
+double GlassSpec::total() const {
+  double t = 0;
+  for (double v : lay) t += v;
+  return std::max(1.0, t);
+}
+
+QString GlassSpec::layers() const {
+  QStringList q;
+  for (double v : lay) q << gNum(v);
+  return q.join("+");
+}
+
+QString glassKindName(int kind) {
+  static const char* n[] = {"กระจกธรรมดา (ชั้นเดียว)", "กระจกลามิเนต", "กระจกอินซูเลท (2 ชั้น มีช่องอากาศ)"};
+  return QString::fromUtf8(n[std::clamp(kind, 0, 2)]);
+}
+
+QString glassTreatName(int treat) {
+  static const char* n[] = {"ไม่อบ (float)", "ฮีทสเตรงเท่น", "เทมเปอร์"};
+  return QString::fromUtf8(n[std::clamp(treat, 0, 2)]);
+}
+
+QString GlassSpec::label() const {
+  const QString tr = treat == 1 ? " ฮีทสเตรงเท่น" : treat == 2 ? " เทมเปอร์" : "";
+  if (kind == 1) return QString("กระจกลามิเนต %1 มม. (%2)%3").arg(gNum(total()), layers(), tr);
+  if (kind == 2) return QString("กระจกอินซูเลท %1 (%2 มม.)%3").arg(layers(), gNum(total()), tr);
+  return QString("กระจก %1 มม.%2").arg(gNum(total()), tr);
+}
+
+QString GlassSpec::store() const { return QString("%1|%2|%3").arg(kind).arg(layers()).arg(treat); }
+
+QVector<QPair<double, double>> GlassSpec::slabs() const {
+  QVector<QPair<double, double>> out;
+  double y = 0;
+  for (int i = 0; i < lay.size(); ++i) {
+    const double t = lay[i];
+    const bool gap = kind == 2 && i % 2 == 1;
+    if (!gap) {
+      double g = 0, fm = 0;
+      if (kind == 2 && lamSplit(t, g, fm)) {  // a laminated pane in an insulated unit
+        out.push_back({y, g / 2});
+        out.push_back({y + g / 2, fm});
+        out.push_back({y + g / 2 + fm, g / 2});
+      } else out.push_back({y, t});
+    }
+    y += t;
+  }
+  return out;
+}
+
+GlassSpec GlassSpec::make(int kind, const QString& typed, int treat) {
+  GlassSpec g;
+  g.kind = std::clamp(kind, 0, 2);
+  g.treat = std::clamp(treat, 0, 2);
+  QVector<double> v;
+  for (const QString& t : QString(typed).replace(QRegularExpression("[xX×,]"), "+").split('+', Qt::SkipEmptyParts)) {
+    bool ok = false;
+    const double d = t.trimmed().remove(QRegularExpression("[^0-9.]")).toDouble(&ok);
+    if (ok && d > 0) v.push_back(d);
+  }
+  if (v.isEmpty()) v = {g.kind == 2 ? 24.0 : g.kind == 1 ? 10.76 : 10.0};
+  // layers typed in full say what they are: a thin middle is a film, a wide one an air gap
+  if (v.size() >= 3) g.kind = v[1] >= 3.5 ? 2 : 1;
+  else if (v.size() == 2) v = {v[0] + v[1]};
+  if (g.kind == 0) g.lay = {std::clamp(v[0], 2.0, 50.0)};
+  else if (g.kind == 1) {
+    if (v.size() >= 3) g.lay = {std::clamp(v[0], 2.0, 25.0), std::clamp(v[1], 0.38, 3.0), std::clamp(v[2], 2.0, 25.0)};
+    else {
+      double gl = 0, fm = 0;
+      if (!lamSplit(v[0], gl, fm)) gl = v[0], fm = 0.76;  // a plain number: that much glass, two lites, the usual film
+      gl = std::max(4.0, gl);
+      g.lay = {gl / 2, fm, gl / 2};
+    }
+  } else {
+    if (v.size() >= 3) {
+      if (v.size() % 2 == 0) v.removeLast();
+      for (int i = 0; i < v.size(); ++i) g.lay.push_back(i % 2 ? std::clamp(v[i], 4.0, 30.0) : std::clamp(v[i], 3.0, 25.0));
+    } else {
+      const double pane = std::clamp(std::round((v[0] - 12) / 2), 4.0, 10.0);
+      g.lay = {pane, std::clamp(v[0] - 2 * pane, 6.0, 30.0), pane};
+    }
+  }
+  return g;
+}
+
+GlassSpec GlassSpec::read(const QString& stored, double t) {
+  const QStringList q = stored.split('|');
+  if (q.size() >= 2) return make(q[0].toInt(), q[1], q.value(2).toInt());
+  GlassSpec g;
+  g.lay = {std::max(1.0, t)};
+  return g;
+}
+
+QStringList glassMarket(int kind) {
+  if (kind == 1) return {"6.38", "8.38", "8.76", "10.38", "10.76", "12.38", "12.76", "13.52", "16.76", "17.52", "20.76", "21.52"};
+  if (kind == 2) return {"5+12+5", "6+9+6", "6+12+6", "6+16+6", "8+12+8", "10+12+10", "6+12+6.38", "6.38+12+6.38", "8+12+8.76", "6+12+6+12+6"};
+  return {"3", "4", "5", "6", "8", "10", "12", "15", "19"};
+}
+
+void curtainSetPaneGlass(Feature& f, int side, int bay, double org, const GlassSpec* g) {
+  QStringList keep;
+  if (side >= 0)
+    for (const QString& part : f.s("gsp").split(';', Qt::SkipEmptyParts)) {
+      const QStringList q = part.split('|');
+      if (q.size() >= 3 && q[0].toInt() == side && q[1].toInt() == bay && std::abs(q[2].toDouble() - org) < 1) continue;
+      keep << part.trimmed();
+    }
+  if (g && side >= 0) keep << QString("%1|%2|%3|%4").arg(side).arg(bay).arg(org, 0, 'f', 1).arg(g->store());
+  if (keep.isEmpty()) f.S.remove("gsp");
+  else f.S["gsp"] = keep.join(";");
+}
+
 void curtainSetPane(Feature& f, int side, int bay, double org, bool on) {
   QStringList keep;
   if (side >= 0)
@@ -1771,7 +1907,7 @@ TopoDS_Shape curtainPaneShape(const Feature& f, const Model& m, int side, int ba
     if (p.side != side || p.bay != bay || std::abs(p.org - org) > 1 || p.sz.size() < 4) continue;
     const CwSide& S = c.sides[p.side];
     const gp_Dir Z = f.pl.n;
-    const double y0 = -(c.gy + c.gt) - 4, y1 = -c.gy + 4;
+    const double y0 = -(c.gy + std::max(c.gt, p.glass.total())) - 4, y1 = -c.gy + 4;
     BRepBuilderAPI_MakePolygon mp;
     for (const QPointF& q : p.sz) mp.Add(S.A.Translated(gp_Vec(S.d) * q.x() + gp_Vec(Z) * q.y() + gp_Vec(S.n) * y0));
     mp.Close();
@@ -2110,7 +2246,7 @@ QVector<CwLayout::Pane> CwLayout::panes(bool all) const {
           j = t - 1;
           if (tl - bl < 20 || tr - br < 20) continue;
           if (!all && !unit && paneGone(i, k, cc[j0].org)) continue;  // taken out by hand
-          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, k, cc[j0].org});
+          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, k, cc[j0].org, glassAt(i, k, cc[j0].org)});
         }
       }
     }
@@ -2957,7 +3093,9 @@ static Parts curtain(const Feature& f, const Model& m) {
   if (glass)
     for (const CwLayout::Pane& p : c.panes()) {
       const CwSide& S = c.sides[p.side];
-      panes.push_back(quad(S.A, S.d, S.n, p.sz, -gOut, -c.gy));
+      // layer by layer (a laminated one's film, an insulated unit's panes with the air between), the back on the set line
+      const double y0 = -(c.gy + p.glass.total());
+      for (const auto& sl : p.glass.slabs()) panes.push_back(quad(S.A, S.d, S.n, p.sz, y0 + sl.first, y0 + sl.first + sl.second));
     }
   // windows in cells: outer frame and sash (butt jointed, front face on the line), glass in front held on the sash;
   // shown open about the hinge line at the glass's outer face
@@ -3023,7 +3161,14 @@ static Parts curtain(const Feature& f, const Model& m) {
           parts.push_back(boxAt(A, dd, nn, hs - 12, hs + 12, -50, -10, hz0, hz1));
           QVector<QPointF> sz{{l0 + g.ssw - 10, g.c0 + g.sbw - 10}, {l1 - g.ssw + 10, g.c0 + g.sbw - 10}, {l1 - g.ssw + 10, g.c1 - g.stw + 10},
                               {l0 + g.ssw - 10, g.c1 - g.stw + 10}};
-          TopoDS_Shape gl = glass ? quad(A, dd, nn, sz, ld / 2 - c.gt / 2, ld / 2 + c.gt / 2) : TopoDS_Shape();
+          TopoDS_Shape gl;
+          if (glass) {
+            TopoDS_Compound gc;
+            BRep_Builder bb;
+            bb.MakeCompound(gc);
+            for (const auto& sl : c.glass.slabs()) bb.Add(gc, quad(A, dd, nn, sz, ld / 2 - c.gt / 2 + sl.first, ld / 2 - c.gt / 2 + sl.first + sl.second));
+            gl = gc;
+          }
           if (v.open > 0.5) {
             // swing out about the hinge side's outer face
             const gp_Pnt hp = A.Translated(gp_Vec(dd) * (atStart ? l0 : l1));
@@ -3057,7 +3202,14 @@ static Parts curtain(const Feature& f, const Model& m) {
       const double hz = v.kind == 1 ? g.c0 + g.sbw / 2 : (g.c0 + g.c1) / 2;
       parts.push_back(boxAt(A, dd, nn, hs - (v.kind == 1 ? 60 : 12), hs + (v.kind == 1 ? 60 : 12), hd, hd + 30, hz - (v.kind == 1 ? 12 : 60), hz + (v.kind == 1 ? 12 : 60)));
       QVector<QPointF> sz{g.glass.topLeft(), g.glass.topRight(), g.glass.bottomRight(), g.glass.bottomLeft()};
-      TopoDS_Shape gl = glass ? quad(A, dd, nn, sz, -gOut, -c.gy) : TopoDS_Shape();
+      TopoDS_Shape gl;
+      if (glass) {
+        TopoDS_Compound gc;
+        BRep_Builder bb;
+        bb.MakeCompound(gc);
+        for (const auto& sl : c.glass.slabs()) bb.Add(gc, quad(A, dd, nn, sz, -gOut + sl.first, -gOut + sl.first + sl.second));
+        gl = gc;
+      }
       if (v.open > 0.5) {
         // turn outwards about the hinge: the glass's top edge (awning) or its hinge side (casement), at its outer face
         const gp_Pnt hp = A.Translated(gp_Vec(nn) * -gOut + gp_Vec(dd) * (v.kind == 3 ? g.glass.right() : g.glass.left()) +

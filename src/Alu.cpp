@@ -1062,9 +1062,9 @@ QVector<HwRow> hardware(const Model& m) {
   };
   const QString G1 = "อุปกรณ์ประตูหน้าต่าง", G2 = "ยึดติดตั้ง", G3 = "ข้อต่อโครงอลูมิเนียม", G4 = "ยาง / ซิลิโคน", G5 = "กระจก";
   double glassArea = 0;
-  auto pane = [&](double w, double h, double t, const QString& from, const QString& note = QString(), double area = -1, double perim = -1) {
+  auto pane = [&](double w, double h, const QString& what, const QString& from, const QString& note = QString(), double area = -1, double perim = -1) {
     if (w < 1 || h < 1) return;
-    add(G5, QString("กระจก %1 มม.").arg(n0(t)), QString("%1 × %2%3").arg(n0(std::round(w)), n0(std::round(h)), note), "แผ่น", 1, from);
+    add(G5, what, QString("%1 × %2%3").arg(n0(std::round(w)), n0(std::round(h)), note), "แผ่น", 1, from);
     add(G4, "ยางอัดกระจก (สองด้าน)", "", "ม.", 2 * (perim > 0 ? perim : 2 * (w + h)) / 1000, from);
     glassArea += (area > 0 ? area : w * h) / 1e6;
   };
@@ -1086,7 +1086,7 @@ QVector<HwRow> hardware(const Model& m) {
     if (f.type == FT::Opening) {
       const QString who = nameOf(f.body, "ประตูหน้าต่าง");
       GridLayout L = layoutOf(f);
-      const double gl = std::clamp(f.p("gl", 6), 3.0, 30.0);
+      const QString gl = QString("กระจก %1 มม.").arg(n0(std::clamp(f.p("gl", 6), 3.0, 30.0)));
       const QVector<Bay>& bays = L.bays;
       for (int k = 0; k < bays.size(); ++k) {
         const Bay& b = bays[k];
@@ -1133,7 +1133,8 @@ QVector<HwRow> hardware(const Model& m) {
       const QString who = nameOf(f.body, "ผนังกระจก");
       const bool unit = f.p("sys") > 0.5, brackets = f.p("br", 1) > 0.5;
       const Build::CwLayout c = Build::curtainLayout(f, m);
-      const double gt = c.gt;
+      Build::GlassSpec tempered = c.glass;
+      tempered.treat = 2;  // a door leaf: always tempered
       const int lines = c.mullions() + c.posts(), floors = c.levels.size();
       int male = 0, female = 0;
       unitHalves(c, male, female);
@@ -1200,7 +1201,7 @@ QVector<HwRow> hardware(const Model& m) {
         }
         area = std::abs(area) / 2;
         const bool sloped = std::abs(p.sz[0].y() - p.sz[1].y()) > 1 || std::abs(p.sz[2].y() - p.sz[3].y()) > 1;
-        pane(s1 - s0, z1 - z0, gt, who, sloped ? " (ตัดเอียง)" : QString(), area, perim);
+        pane(s1 - s0, z1 - z0, p.glass.label(), who, sloped ? " (ตัดเอียง)" : QString(), area, perim);
         add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", perim / 1000, who);
         if (!unit && c.sty == 0) {
           add(G4, "ซิลิโคนโครงสร้าง (structural silicone) ยึดกระจกกับจมูกกรอบ", "", "ม.", perim / 1000, who);
@@ -1228,7 +1229,7 @@ QVector<HwRow> hardware(const Model& m) {
             const Build::CwLayout::Vent& v = *g.v;
             const int nl = g.leaf.size();
             for (const auto& l : g.leaf)
-              pane(l.second - l.first - 2 * g.ssw + 20, g.c1 - g.c0 - g.stw - g.sbw + 20, gt, who, " (บานประตู กระจกเทมเปอร์)");
+              pane(l.second - l.first - 2 * g.ssw + 20, g.c1 - g.c0 - g.stw - g.sbw + 20, tempered.label(), who, " (บานประตู)");
             if (v.hw == 1) {
               add(G3, "ฟลอร์สปริง (floor spring) + แกนหมุนบน (top pivot)", "", "ชุด", nl, who);
             } else {
@@ -1245,7 +1246,7 @@ QVector<HwRow> hardware(const Model& m) {
           }
           const bool awning = g.v->kind == 1;
           const double w = g.glass.width(), h = g.glass.height();
-          pane(w, h, gt, who, awning ? QString(" (บานกระทุ้ง)") : QString(" (บานเปิด)"));
+          pane(w, h, c.glass.label(), who, awning ? QString(" (บานกระทุ้ง)") : QString(" (บานเปิด)"));
           add(G4, "ซิลิโคนกันซึม (weather seal)", "", "ม.", 2 * (w + h) / 1000, who);
           const double sh = awning ? g.a1 - g.a0 : g.c1 - g.c0;  // the stays / hinges run along the hinged side
           const QString len = QString("ยาว %1\"").arg(std::clamp(int(std::lround(sh * 0.4 / 25.4 / 2) * 2), 8, 24));

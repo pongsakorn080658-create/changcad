@@ -142,6 +142,25 @@ struct CwSec {
 bool cwSection(const QString& name, const Model& m, const Feature& f, double rot, bool flip, bool toGlass, bool detect, CwSec& out,
                QString* err = nullptr);
 
+// ---- glass make-ups: single, laminated (glass + film + glass) or insulated (panes with air gaps between), any of
+// them float, heat strengthened or tempered; the market sizes or typed by hand
+struct GlassSpec {
+  int kind = 0;          // 0 single, 1 laminated, 2 insulated (double / triple glazed)
+  QVector<double> lay;   // the layers from outside in: single {t}; laminated {glass, film, glass}; insulated {pane, gap, pane ...}
+  int treat = 0;         // 0 float, 1 heat strengthened, 2 tempered
+  double total() const;
+  QString layers() const;   // as typed: "10", "5+1.52+5", "6+12+6.38"
+  QString label() const;    // for lists: "กระจกลามิเนต 11.52 มม. (5+1.52+5) เทมเปอร์"
+  QString store() const;    // "1|5+1.52+5|2"
+  QVector<QPair<double, double>> slabs() const;  // the solid layers: from the outer face, thickness (a laminated pane split)
+  static GlassSpec read(const QString& stored, double t);       // empty: single t
+  static GlassSpec make(int kind, const QString& typed, int treat);  // "10", "6.38", "5+1.52+5", "6+12+6"
+  bool operator==(const GlassSpec& o) const { return kind == o.kind && treat == o.treat && layers() == o.layers(); }
+};
+QStringList glassMarket(int kind);
+QString glassKindName(int kind);
+QString glassTreatName(int treat);
+
 struct CwLayout {
   bool unit = false;
   double H = 0, wM = 65, dM = 150, wT = 65, dT = 100, gt = 10, ug = 12, sillH = 70, gutH = 90;
@@ -149,6 +168,14 @@ struct CwLayout {
   QVector<CwSide> sides;
   QVector<QVector<double>> lines;  // drawn transoms: s0, z0, s1, z1 along the whole wall
   QVector<QVector<double>> noGlass;  // panes taken out: side, bay, the cell's bottom transom (its level as made)
+  GlassSpec glass;                 // the wall's glass (gt its whole thickness)
+  struct PaneGlass { int side = 0, bay = 0; double org = 0; GlassSpec g; };
+  QVector<PaneGlass> paneGlass;    // panes given another glass by hand
+  const GlassSpec& glassAt(int side, int bay, double org) const {
+    for (const PaneGlass& q : paneGlass)
+      if (q.side == side && q.bay == bay && std::abs(q.org - org) < 1) return q.g;
+    return glass;
+  }
   bool paneGone(int side, int bay, double org) const {
     for (const auto& q : noGlass)
       if (int(q[0]) == side && int(q[1]) == bay && std::abs(q[2] - org) < 1) return true;
@@ -293,6 +320,7 @@ struct CwLayout {
     QVector<QPointF> sz;
     int bay = -1;
     double org = 0;  // the cell's bottom transom
+    GlassSpec glass;  // its glass (the wall's, or set for it)
   };
   QVector<Pane> panes(bool all = false) const;  // all: the panes taken out too
 };
@@ -310,6 +338,8 @@ bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& si
 void curtainSetVent(Feature& f, const CwLayout::Vent& v);
 // the glass of one cell taken out (on = false) or put back; side -1: every pane back
 void curtainSetPane(Feature& f, int side, int bay, double org, bool on);
+// one pane given its own glass (null: back to the wall's); side -1: every pane back
+void curtainSetPaneGlass(Feature& f, int side, int bay, double org, const GlassSpec* g);
 // one pane (taken out or not) as a thin slab, to show it picked
 TopoDS_Shape curtainPaneShape(const Feature& f, const Model& m, int side, int bay, double org);
 // the widths of the bays along a run of length Le: lay 0 equal (want bays, or by the spacing; the last one `last` wide

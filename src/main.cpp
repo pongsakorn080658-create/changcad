@@ -1009,6 +1009,36 @@ static int selftest(const QString& outDir) {
               QString("a piece out of the frame: %1 -> %2 (+%3), moved %4 -> %5, saved %6, put back %7").arg(n0).arg(n1).arg(np).arg(moved).arg(n2).arg(n3).arg(n4));
       }
       {
+        // glass make-ups: market sizes and typed ones read right; an insulated wall's panes are two slabs each, one pane
+        // set laminated by hand is three; the list names each
+        const Build::GlassSpec l1 = Build::GlassSpec::make(1, "10.76", 2), l2 = Build::GlassSpec::make(0, "5+1.52+5", 0),
+                               i1 = Build::GlassSpec::make(2, "6+12+6", 0), i2 = Build::GlassSpec::make(2, "28", 0),
+                               i3 = Build::GlassSpec::make(2, "6+12+6.38", 0);
+        const bool parsed = l1.kind == 1 && l1.layers() == "5+0.76+5" && std::abs(l1.total() - 10.76) < 1e-6 && l2.kind == 1 &&
+                            std::abs(l2.total() - 11.52) < 1e-6 && i1.kind == 2 && std::abs(i1.total() - 24) < 1e-6 && i2.layers() == "8+12+8" &&
+                            i3.slabs().size() == 4 && Build::GlassSpec::read(i1.store(), 0) == i1;
+        Model gm;
+        Feature f = cwF(gm, 0, 0);
+        f.S["gls"] = i1.store();
+        f.P["gt"] = i1.total();
+        const Build::CwLayout L0 = Build::curtainLayout(f, gm);
+        const Build::CwLayout::Pane p0 = L0.panes().value(0);
+        Build::curtainSetPaneGlass(f, p0.side, p0.bay, p0.org, &l1);
+        f.id = gm.newId();
+        gm.feats.push_back(f);
+        gm.rebuild();
+        const Build::CwLayout L = Build::curtainLayout(f, gm);
+        const int n = L.panes().size(), solids = count(gm, f.body2);
+        int igu = 0, lam = 0;
+        for (const Alu::HwRow& r : Alu::hardware(gm)) {
+          if (r.item.contains("อินซูเลท 6+12+6")) igu += r.qty;
+          if (r.item.contains("ลามิเนต 10.76") && r.item.contains("เทมเปอร์")) lam += r.qty;
+        }
+        check(parsed && std::abs(L.gt - 24) < 1e-6 && solids == 2 * (n - 1) + 3 && igu == n - 1 && lam == 1 && gm.feats[0].err.isEmpty(),
+              QString("glass make-ups: parsed %1, %2 panes -> %3 slabs, listed insulated %4 laminated %5 · %6 · %7 · %8")
+                  .arg(parsed).arg(n).arg(solids).arg(igu).arg(lam).arg(l1.label(), i1.label(), i3.layers()));
+      }
+      {
         // brackets set by the row and one by one: the bottom row 3 anchors and 2 through bolts per bracket, one bracket
         // with a wider leg, a row added at +1,800 (hung under it), the top row standing up over the head
         Model rm;

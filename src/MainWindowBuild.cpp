@@ -59,6 +59,46 @@ static QString num(double v) {
   return s == "-0" ? "0" : s;
 }
 
+// the glass rows: its kind, the make-up (the market sizes listed, or typed: "10", "6.38", "5+1.52+5", "6+12+6"), how it
+// is toughened; done() gets the new glass after the event that changed it has finished
+static void glassRows(QFormLayout* form, QObject* ctx, const Build::GlassSpec& cur, std::function<void(const Build::GlassSpec&)> done) {
+  QComboBox* kc = new QComboBox;
+  for (int k = 0; k < 3; ++k) kc->addItem(Build::glassKindName(k));
+  kc->setCurrentIndex(cur.kind);
+  kc->setToolTip("กระจกธรรมดาแผ่นเดียว · ลามิเนต (กระจก + ฟิล์ม PVB + กระจก) · อินซูเลท (กระจก + ช่องอากาศ + กระจก)");
+  QComboBox* lc = new QComboBox;
+  lc->setEditable(true);
+  lc->setInsertPolicy(QComboBox::NoInsert);
+  lc->addItems(Build::glassMarket(cur.kind));
+  const QString now = cur.kind == 1 ? QString::number(cur.total(), 'g', 6) : cur.layers();
+  if (lc->findText(now) < 0) lc->addItem(now);
+  lc->setCurrentText(now);
+  lc->setToolTip("ความหนาตามท้องตลาด หรือพิมพ์เอง (มม.) เช่น 10 · 6.38 · 5+1.52+5 (ลามิเนต) · 6+12+6 (อินซูเลท) · 6+12+6.38 · 6+12+6+12+6");
+  QComboBox* tc = new QComboBox;
+  for (int k = 0; k < 3; ++k) tc->addItem(Build::glassTreatName(k));
+  tc->setCurrentIndex(cur.treat);
+  QLabel* info = new QLabel(QString("%1 · หนารวม %2 มม.").arg(cur.label()).arg(cur.total(), 0, 'g', 6));
+  info->setWordWrap(true);
+  form->addRow("ชนิดกระจก", kc);
+  form->addRow("ความหนา / ชั้น", lc);
+  form->addRow("การอบ", tc);
+  form->addRow(info);
+  auto send = [ctx, done](const Build::GlassSpec& g) { QTimer::singleShot(0, ctx, [done, g] { done(g); }); };
+  QObject::connect(kc, &QComboBox::activated, ctx, [kc, tc, send, cur](int k) {
+    if (k == cur.kind) return;
+    // a new kind starts from its usual size
+    static const char* d[] = {"10", "10.76", "6+12+6"};
+    send(Build::GlassSpec::make(k, d[std::clamp(k, 0, 2)], tc->currentIndex()));
+  });
+  auto typed = [kc, lc, tc, send, cur] {
+    const Build::GlassSpec g = Build::GlassSpec::make(kc->currentIndex(), lc->currentText(), tc->currentIndex());
+    if (!(g == cur)) send(g);
+  };
+  QObject::connect(lc, &QComboBox::activated, ctx, [typed](int) { typed(); });
+  QObject::connect(lc->lineEdit(), &QLineEdit::editingFinished, ctx, typed);
+  QObject::connect(tc, &QComboBox::activated, ctx, [typed](int) { typed(); });
+}
+
 // ---------------------------------------------------------------- tooltips
 QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key) {
   static const QMap<Tool, const char*> D{
@@ -2913,6 +2953,31 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         const int sd = view->cwSelSide, bay = view->cwSelBay;
         const double org = view->cwSelOrg;
         info(QString("ด้าน %1 ช่องที่ %2 · ล่างบานที่ %3 · Delete = ลบกระจกบานนี้").arg(sd + 1).arg(bay + 1).arg(Build::levelText(org + Build::curtainBase(f))));
+        {
+          // this pane's own glass (or the wall's)
+          const Build::CwLayout pl = Build::curtainLayout(f, model);
+          const Build::GlassSpec pg = pl.glassAt(sd, bay, org);
+          bool own = false;
+          for (const auto& q : pl.paneGlass) own = own || (q.side == sd && q.bay == bay && std::abs(q.org - org) < 1);
+          info(own ? "บานนี้ตั้งกระจกแยกจากผนัง" : "บานนี้ใช้กระจกตามผนัง · เปลี่ยนด้านล่างเพื่อใช้กระจกอื่นเฉพาะบานนี้");
+          glassRows(form, this, pg, [setDirect, sd, bay, org](const Build::GlassSpec& gs) {
+            setDirect([sd, bay, org, gs](Feature& g) { Build::curtainSetPaneGlass(g, sd, bay, org, &gs); }, "เปลี่ยนกระจกบานนี้ " + gs.label());
+          });
+          toolRow({{"ทั้งแนวตั้งใช้กระจกแบบนี้", [this, setDirect, sd, bay, id, pg] {
+                      const Feature* g0 = model.feat(id);
+                      if (!g0) return;
+                      const Build::CwLayout c = Build::curtainLayout(*g0, model);
+                      setDirect(
+                          [c, sd, bay, pg](Feature& g) {
+                            for (const Build::CwLayout::Pane& p : c.panes(true))
+                              if (p.side == sd && p.bay == bay) Build::curtainSetPaneGlass(g, sd, bay, p.org, c.glass == pg ? nullptr : &pg);
+                          },
+                          "กระจกทั้งแนวตั้ง " + pg.label());
+                    }},
+                   {"คืนตามผนัง", [setDirect, sd, bay, org] {
+                      setDirect([sd, bay, org](Feature& g) { Build::curtainSetPaneGlass(g, sd, bay, org, nullptr); }, "บานนี้ใช้กระจกตามผนัง");
+                    }}});
+        }
         toolRow({{"ลบบานนี้", [this, setDirect, sd, bay, org] {
                     view->cwSelF = 0;
                     setDirect([sd, bay, org](Feature& g) { Build::curtainSetPane(g, sd, bay, org, false); }, "ลบกระจกบานนี้");
@@ -3227,7 +3292,18 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       // ---- glass
       head("กระจก", "cw.glass");
       choice("กระจก", {"ไม่ใส่", "ใส่"}, f.p("glass", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["glass"] = v; });
-      pnum("กระจกหนา", "gt", 10, 3, 100, 1, mm);
+      glassRows(form, this, L.glass, [this, id](const Build::GlassSpec& gs) {
+        Feature* g0 = model.feat(id);
+        if (!g0) return;
+        Feature g = *g0;
+        g.S["gls"] = gs.store();
+        g.P["gt"] = gs.total();
+        emit view->editFeature(g, "เปลี่ยนกระจก " + gs.label());
+      });
+      if (!L.paneGlass.isEmpty()) {
+        info(QString("กระจกที่ตั้งแยกทีละบาน %1 บาน").arg(L.paneGlass.size()));
+        toolRow({{"ทุกบานใช้กระจกตามผนัง", [setDirect] { setDirect([](Feature& g) { g.S.remove("gsp"); }, "ทุกบานใช้กระจกตามผนัง"); }}});
+      }
       pnum("กระจกเข้า-ออก (หลังกระจกถึงหน้าเสา)", "gy", 15, -500, 500, 1, mm);
       pnum(unit ? "กระจกห่างร่องยูนิต" : "กระจกห่างจากกรอบ (รอบตัว)", "gc", 6, 0, 100, 1, mm);
       if (!unit && L.noseM <= 0) pnum("จมูกกรอบรับกระจก (กว้าง)", "gb", 12, 0, 200, 1, mm);
