@@ -16,6 +16,8 @@
 #include <QMouseEvent>
 #include <QRegularExpression>
 #include <QWheelEvent>
+#include <QVariantAnimation>
+#include <QEasingCurve>
 #include <QtMath>
 
 #include <AIS_Shape.hxx>
@@ -60,6 +62,7 @@
 #include <V3d_DirectionalLight.hxx>
 #include <TColStd_ListOfInteger.hxx>
 #include <Bnd_Box.hxx>
+#include <Graphic3d_Camera.hxx>
 
 #include <algorithm>
 
@@ -223,7 +226,7 @@ void Viewer::initOcc() {
   }
   cube->SetViewAnimation(ViewAnimation());
   cube->SetFixedAnimationLoop(false);
-  cube->SetDuration(0.4);
+  cube->SetDuration(smoothViews ? 0.3 : 0.05);
   cube->SetTransformPersistence(new Graphic3d_TransformPers(Graphic3d_TMF_TriedronPers, Aspect_TOTP_RIGHT_UPPER,
                                                             Graphic3d_Vec2i(int(88 * devicePixelRatioF()), int(88 * devicePixelRatioF()))));
   ctx->Display(cube, Standard_False);
@@ -333,7 +336,7 @@ void Viewer::paintEvent(QPaintEvent*) {
   if (view.IsNull()) {
     initOcc();
     refresh();
-    fitAll();
+    fitAll(false);
   }
   static const bool timing = qEnvironmentVariableIsSet("CHANGCAD_TIMING");
   QElapsedTimer t;
@@ -600,8 +603,95 @@ QVector<int> Viewer::groupOf(int body) const {
   return model->partSet(body);
 }
 
-void Viewer::fitAll() {
+void Viewer::setComfort(double orbitSpeed, bool smooth) {
+  orbitK = std::clamp(orbitSpeed, 0.2, 1.5);
+  smoothViews = smooth;
+  if (!cube.IsNull()) cube->SetDuration(smooth ? 0.3 : 0.05);
+}
+
+bool Viewer::PickPoint(gp_Pnt& p, const Handle(AIS_InteractiveContext)& c, const Handle(V3d_View)& v, const Graphic3d_Vec2i& at, bool stick) {
+  if (AIS_ViewController::PickPoint(p, c, v, at, stick)) return true;
+  if (!myGL.OrbitRotation.ToStart || v.IsNull()) return false;
+  // nothing under the mouse: the middle of the screen, as deep as the middle of what is shown
+  const Handle(Graphic3d_Camera)& cam = v->Camera();
+  const Bnd_Box b = v->View()->MinMaxValues();
+  if (b.IsVoid()) {
+    p = cam->Center();
+    return true;
+  }
+  const gp_Pnt mid((b.CornerMin().XYZ() + b.CornerMax().XYZ()) / 2);
+  const gp_Vec d(cam->Direction());
+  p = cam->Eye().Translated(d * gp_Vec(cam->Eye(), mid).Dot(d));
+  return true;
+}
+
+void Viewer::handleOrbitRotation(const Handle(V3d_View)& v, const gp_Pnt& p, bool lockZUp) {
+  if (myGL.OrbitRotation.ToStart) stopGlide();
+  // the drag counted shorter (or longer): the view turns slower (or faster) under the same hand movement
+  const Graphic3d_Vec2d to = myGL.OrbitRotation.PointTo, from = myGL.OrbitRotation.PointStart;
+  myGL.OrbitRotation.PointTo = from + (to - from) * orbitK;
+  AIS_ViewController::handleOrbitRotation(v, p, lockZUp);
+  myGL.OrbitRotation.PointTo = to;
+}
+
+void Viewer::stopGlide() {
+  if (!glide) return;
+  QVariantAnimation* a = glide;
+  glide = nullptr;
+  a->disconnect(this);  // the view stays where the glide had got to
+  a->stop();            // and the animation deletes itself
+}
+
+void Viewer::glideFrom(const Handle(Graphic3d_Camera)& from) {
+  stopGlide();
+  static const bool still = qEnvironmentVariableIsSet("CHANGCAD_NO_GLIDE") || QGuiApplication::platformName() == "offscreen";
+  if (!smoothViews || still || !isVisible() || from.IsNull()) {
+    redraw();
+    return;
+  }
+  Handle(Graphic3d_Camera) to = new Graphic3d_Camera();
+  to->Copy(view->Camera());
+  view->Camera()->Copy(from);
+  const Graphic3d_CameraLerp lerp(from, to);
+  QVariantAnimation* a = new QVariantAnimation(this);
+  a->setDuration(300);
+  a->setEasingCurve(QEasingCurve::InOutCubic);
+  a->setStartValue(0.0);
+  a->setEndValue(1.0);
+  glide = a;
+  connect(a, &QVariantAnimation::valueChanged, this, [this, lerp, to](const QVariant& t) {
+    if (view.IsNull()) return;
+    Handle(Graphic3d_Camera) c = view->Camera();
+    if (t.toDouble() >= 1.0) c->Copy(to);
+    else lerp.Interpolate(t.toDouble(), c);
+    view->ZFitAll();
+    redraw();
+  });
+  connect(a, &QAbstractAnimation::finished, this, [this, a, to] {
+    if (glide == a) glide = nullptr;
+    if (!view.IsNull()) {
+      view->Camera()->Copy(to);
+      view->ZFitAll();
+    }
+    redraw();
+  });
+  a->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void Viewer::fitAll(bool smooth) {
   if (view.IsNull()) return;
+  Handle(Graphic3d_Camera) from;
+  if (smooth) {
+    from = new Graphic3d_Camera();
+    from->Copy(view->Camera());
+  }
+  struct Glide {
+    Viewer* v;
+    Handle(Graphic3d_Camera) from;
+    ~Glide() {
+      if (!from.IsNull()) v->glideFrom(from);
+    }
+  } glideOnLeave{this, from};
   if (bodyAis.isEmpty() && sketchAis.isEmpty() && !planAis.isEmpty()) {
     // only a plan: show the main part of the drawing (stray far-away objects left out)
     Bnd_Box b;
@@ -632,8 +722,12 @@ void Viewer::fitAll() {
 void Viewer::setViewDir(int which) {
   if (view.IsNull()) return;
   static const V3d_TypeOfOrientation o[] = {V3d_XposYnegZpos, V3d_Zpos, V3d_Yneg, V3d_Xpos, V3d_Xneg, V3d_Ypos};
+  stopGlide();
+  Handle(Graphic3d_Camera) from = new Graphic3d_Camera();
+  from->Copy(view->Camera());
   view->SetProj(o[std::clamp(which, 0, 5)]);
-  fitAll();
+  fitAll(false);
+  glideFrom(from);
 }
 
 void Viewer::setStyle(int s) {
@@ -643,8 +737,9 @@ void Viewer::setStyle(int s) {
 
 void Viewer::setProjection(bool persp) {
   if (view.IsNull()) return;
+  stopGlide();
   view->Camera()->SetProjectionType(persp ? Graphic3d_Camera::Projection_Perspective : Graphic3d_Camera::Projection_Orthographic);
-  fitAll();
+  fitAll(false);
 }
 
 void Viewer::setSectionCut(int axis, double ratio) {
@@ -754,18 +849,23 @@ void Viewer::setCustomSection(const gp_Pln& pln, bool awayFromEye) {
 void Viewer::set2DMode(bool on) {
   mode2D = on;
   if (view.IsNull()) return;
+  stopGlide();
+  Handle(Graphic3d_Camera) from = new Graphic3d_Camera();
+  from->Copy(view->Camera());
   if (on) {
     view->Camera()->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
+    from->SetProjectionType(Graphic3d_Camera::Projection_Orthographic);
     view->SetProj(V3d_Zpos);
-    fitAll();
   } else {
     view->SetProj(V3d_XposYnegZpos);
-    fitAll();
   }
+  fitAll(false);
+  glideFrom(from);
 }
 
 bool Viewer::grab(QImage& out, int w, int h) {
   if (view.IsNull()) return false;
+  if (glide) glide->setCurrentTime(glide->duration());  // a picture of where the view is going, not half way
   Image_PixMap pm;
   V3d_ImageDumpOptions opt;
   opt.Width = w;
@@ -1104,6 +1204,7 @@ static bool coplanar(const Plane3& a, const Plane3& b) {
 
 void Viewer::mousePressEvent(QMouseEvent* e) {
   setFocus();
+  if (e->button() == Qt::MiddleButton) stopGlide();  // the hand takes over the view
   ctrlTap = false;
   QPoint pos = e->position().toPoint();
   pressPos = pos;
@@ -1808,6 +1909,7 @@ void Viewer::mouseDoubleClickEvent(QMouseEvent* e) {
 }
 
 void Viewer::wheelEvent(QWheelEvent* e) {
+  stopGlide();
   QPoint d = dev(e->position());
   if (UpdateZoom(Aspect_ScrollDelta(Graphic3d_Vec2i(d.x(), d.y()), e->angleDelta().y() / 8.0))) update();
 }

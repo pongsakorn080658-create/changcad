@@ -8,6 +8,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTimer>
+#include <QMouseEvent>
 #include <QElapsedTimer>
 
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -3045,6 +3046,44 @@ int changMain(int argc, char** argv) {
       x.v.gls = Build::GlassSpec::make(2, "6+12+6", 0).store();
       x.h = 900, x.sill = 900;
       w.familyEditor(x);
+    });
+  // --glide-test: a view button glides there (half way after a moment, there at the end), printed
+  if (args.contains("--glide-test"))
+    QTimer::singleShot(1500, &w, [&w] {
+      Viewer* v = w.findChild<Viewer*>();
+      if (!v) return;
+      auto dir = [v] {
+        gp_Dir e(0, 0, 1), u(0, 0, 1);
+        v->viewDirs(e, u);
+        return QString("%1,%2,%3").arg(e.X(), 0, 'f', 2).arg(e.Y(), 0, 'f', 2).arg(e.Z(), 0, 'f', 2);
+      };
+      fprintf(stderr, "glide start %s\n", qPrintable(dir()));
+      v->setViewDir(1);
+      fprintf(stderr, "glide 0ms %s\n", qPrintable(dir()));
+      QTimer::singleShot(150, v, [dir] { fprintf(stderr, "glide 150ms %s\n", qPrintable(dir())); });
+      QTimer::singleShot(600, v, [v, dir] {
+        fprintf(stderr, "glide 600ms %s\n", qPrintable(dir()));
+        v->setViewDir(0);
+        // Shift + wheel button drag 200 px across on empty space: how far the view turned
+        QTimer::singleShot(700, v, [v, dir] {
+          fprintf(stderr, "orbit before %s\n", qPrintable(dir()));
+          const QPointF a(30, 30);
+          QMouseEvent p(QEvent::MouseButtonPress, a, v->mapToGlobal(a), Qt::MiddleButton, Qt::MiddleButton, Qt::ShiftModifier);
+          QApplication::sendEvent(v, &p);
+          for (int i = 1; i <= 10; ++i) {
+            const QPointF b(30 + i * 20, 30);
+            QMouseEvent m(QEvent::MouseMove, b, v->mapToGlobal(b), Qt::NoButton, Qt::MiddleButton, Qt::ShiftModifier);
+            QApplication::sendEvent(v, &m);
+            v->repaint();
+          }
+          const QPointF b(230, 30);
+          QMouseEvent r(QEvent::MouseButtonRelease, b, v->mapToGlobal(b), Qt::MiddleButton, Qt::NoButton, Qt::ShiftModifier);
+          QApplication::sendEvent(v, &r);
+          v->repaint();
+          fprintf(stderr, "orbit after %s (width %d)\n", qPrintable(dir()), v->width());
+          qApp->quit();
+        });
+      });
     });
   int ti = args.indexOf("--tool");
   if (ti >= 0 && ti + 1 < args.size()) {

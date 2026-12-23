@@ -821,6 +821,35 @@ QWidget* MainWindow::buildHeader() {
       });
     }
   }
+  {
+    // easy on the eyes: a calmer turn of the view, and view changes that glide instead of jumping
+    QMenu* cm = m->addMenu("มุมมองสบายตา (ไม่มึนหัว)");
+    QSettings st;
+    const int sp = std::clamp(st.value("view/orbit", 1).toInt(), 0, 2);
+    const bool gl = st.value("view/glide", true).toBool();
+    static const double speeds[] = {0.55, 0.8, 1.0};
+    QActionGroup* sg = new QActionGroup(cm);
+    const char* names[] = {"หมุนมุมมองช้า (สบายตาสุด)", "หมุนมุมมองปกติ", "หมุนมุมมองเร็ว (แบบเดิม)"};
+    for (int i = 0; i < 3; ++i) {
+      QAction* a = cm->addAction(QString::fromUtf8(names[i]));
+      a->setCheckable(true);
+      a->setChecked(i == sp);
+      sg->addAction(a);
+      connect(a, &QAction::triggered, this, [this, i] {
+        QSettings().setValue("view/orbit", i);
+        view->setComfort(speeds[i], QSettings().value("view/glide", true).toBool());
+      });
+    }
+    cm->addSeparator();
+    QAction* g = cm->addAction("เปลี่ยนมุมมองแบบเลื่อนนุ่ม (ไม่กระโดด)");
+    g->setCheckable(true);
+    g->setChecked(gl);
+    g->setToolTip("ปุ่ม บน / หน้า / ขวา / พอดีจอ และลูกบาศก์: ภาพค่อยๆ เลื่อนไป 0.3 วินาที ตาตามทันว่าหันไปทางไหน");
+    connect(g, &QAction::toggled, this, [this](bool on) {
+      QSettings().setValue("view/glide", on);
+      view->setComfort(speeds[std::clamp(QSettings().value("view/orbit", 1).toInt(), 0, 2)], on);
+    });
+  }
   QAction* steps = m->addAction("แสดงแถบขั้นตอนด้านล่าง");
   steps->setCheckable(true);
   showSteps = QSettings().value("ui/steps", false).toBool();
@@ -1432,6 +1461,12 @@ QWidget* MainWindow::buildCenter() {
   l->addWidget(bar);
 
   view = new Viewer;
+  {
+    // easy on the eyes (menu: View > มุมมองสบายตา)
+    static const double speeds[] = {0.55, 0.8, 1.0};
+    QSettings st;
+    view->setComfort(speeds[std::clamp(st.value("view/orbit", 1).toInt(), 0, 2)], st.value("view/glide", true).toBool());
+  }
   l->addWidget(view, 1);
   // the section tool moves the cut: show it here, so the slider then slides that cut
   connect(view, &Viewer::sectionChanged, this, [secBox, secSlider](int axis, int percent) {

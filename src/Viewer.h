@@ -84,7 +84,10 @@ public:
   void otherKey() { ctrlTap = false; }
   bool typed(const QString& text);        // value typed in the hint bar; true if a tool used it
   void enter();                           // Enter key without a value
-  void fitAll();
+  void fitAll(bool smooth = true);
+  // easy on the eyes: how fast Shift + wheel-button drag turns the view (1 = as before), and whether view changes
+  // glide there (a third of a second) instead of jumping
+  void setComfort(double orbitSpeed, bool smoothViews);
   void setViewDir(int which);             // 0 iso, 1 top, 2 front, 3 right, 4 left, 5 back
   void setStyle(int s);                   // 0 shaded + edges, 1 shaded, 2 wireframe
   void setProjection(bool perspective);
@@ -172,6 +175,11 @@ protected:
   void mouseDoubleClickEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
   void handleViewRedraw(const Handle(AIS_InteractiveContext)& ctx, const Handle(V3d_View)& view) override;
+  // turning the view: about the part under the mouse, or (nothing there) about the middle of the screen at the
+  // parts' depth, so the model never swings off the screen; at the speed set
+  bool PickPoint(gp_Pnt& p, const Handle(AIS_InteractiveContext)& c, const Handle(V3d_View)& v, const Graphic3d_Vec2i& at,
+                 bool stick) override;
+  void handleOrbitRotation(const Handle(V3d_View)& v, const gp_Pnt& p, bool lockZUp) override;
 
 private:
   struct Hit {
@@ -364,6 +372,12 @@ private:
   QVector<QPointF> path;
   QPoint pressPos;
   bool leftOrbit = false;
+  // the view gliding from where it was to where it was just set
+  void glideFrom(const Handle(Graphic3d_Camera)& from);
+  void stopGlide();
+  class QVariantAnimation* glide = nullptr;
+  double orbitK = 0.8;
+  bool smoothViews = true;
   bool hasCursor = false;
 
   // push / pull
