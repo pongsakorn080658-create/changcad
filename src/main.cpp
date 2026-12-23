@@ -23,6 +23,7 @@
 #include <BRepBndLib.hxx>
 
 #include "Build.h"
+#include "Fab.h"
 #include "FileIO.h"
 #include "MeshImport.h"
 #include "Plan.h"
@@ -1120,6 +1121,41 @@ static int selftest(const QString& outDir) {
                       "piece longer %7 shorter %8 volumes %9 / %10 / %11")
                   .arg(wide).arg(left).arg(run).arg(ends).arg(fl.isEmpty() ? 0 : fl[0].box.width()).arg(fl.isEmpty() ? 0 : fl[0].box.height())
                   .arg(longer).arg(shorter).arg(v0).arg(g1.Mass()).arg(g2.Mass()));
+      }
+      {
+        // piece marks: a wall's alike pieces share a mark, a panel stretched is a mark of its own; the elevation with
+        // the marks and a sheet per mark written
+        Model fm;
+        Feature f = cwF(fm, 0, 0);
+        f.id = fm.newId();
+        fm.feats.push_back(f);
+        for (int i = 0; i < 3; ++i) {
+          Feature p;
+          p.type = FT::Panel;
+          p.S["kind"] = "sheet";
+          p.P["w"] = i == 2 ? 900 : 600, p.P["h"] = 1000, p.P["t"] = 1.5;
+          for (int e = 0; e < 4; ++e) p.S[QString("e%1").arg(e)] = "20";
+          p.pl.o = gp_Pnt(i * 1000.0, -2000, 0);
+          p.pl.n = gp_Dir(0, -1, 0), p.pl.x = gp_Dir(1, 0, 0);
+          p.body = fm.addBody("sheet", "alu_white");
+          p.id = fm.newId();
+          fm.feats.push_back(p);
+        }
+        fm.rebuild();
+        const QVector<Fab::Group> gs = Fab::markSolids(fm, {});
+        int sheets = 0, sheetMarks = 0, pieces = 0;
+        for (const Fab::Group& g : gs) {
+          pieces += g.qty;
+          if (g.name == "sheet") ++sheetMarks, sheets += g.qty;
+        }
+        QString e1, e2, e3;
+        const QString pe = outDir + "/elevation_marks.pdf", de = outDir + "/elevation_marks.dxf", ps = outDir + "/piece_sheets.pdf";
+        const bool el = Fab::exportElevation(gs, gp_Dir(0, 1, 0), gp_Dir(0, 0, 1), pe, &e1) && QFileInfo(pe).size() > 3000;
+        const bool dx = Fab::exportElevation(gs, gp_Dir(0, 1, 0), gp_Dir(0, 0, 1), de, &e2) && QFileInfo(de).size() > 3000;
+        const bool sh = Fab::exportPieceSheets(gs, ps, &e3) && QFileInfo(ps).size() > 3000;
+        check(sheets == 3 && sheetMarks == 2 && pieces > 20 && el && dx && sh,
+              QString("piece marks: %1 pieces in %2 marks, sheets %3 in %4 marks (stretched one its own), elevation pdf %5 dxf %6, sheets pdf %7 %8")
+                  .arg(pieces).arg(gs.size()).arg(sheets).arg(sheetMarks).arg(el).arg(dx).arg(sh).arg(e1 + e2 + e3));
       }
       {
         // a copy that cannot repeat its original's steps (the glass of a wall alone) is still a part of its own

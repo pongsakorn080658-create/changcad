@@ -102,6 +102,8 @@ private:
   void fillProps();
   void fillMaterials();
   void toast(const QString& s, bool error = false);
+  // fabrication: the pieces (selected, or all shown) marked; an elevation with the marks as seen now, or a sheet per mark
+  void exportFab(bool sheets, bool selectedOnly);
 
   // assembly page
   QWidget* buildPlayBar();

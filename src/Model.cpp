@@ -757,6 +757,7 @@ TopoDS_Shape Model::placedShape(int bodyId) const {
 }
 
 std::function<void(int, int)> Model::busyTick;
+std::function<void(int, int)> Model::stepTick;
 
 void Model::rebuild() {
   // toy kit parts: made on all cores first (before anything here changes), then picked up below
@@ -771,7 +772,10 @@ void Model::rebuild() {
   int n = stopAt < 0 ? feats.size() : std::min<int>(stopAt, feats.size());
   for (int i = 0; i < feats.size(); ++i) feats[i].err.clear();
   static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
-  QElapsedTimer pt;
+  QElapsedTimer pt, allT, tickT;
+  allT.start();
+  tickT.start();
+  bool ticked = false;
   // pieces taken out of parts: left out just before the step that made their own part (or at the end, if it is gone)
   QHash<int, QVector<int>> goneAt;  // step -> parts
   for (const Body& b : bodies)
@@ -811,7 +815,13 @@ void Model::rebuild() {
     } catch (...) {
       f.err = "คำนวณไม่สำเร็จ";
     }
+    if (stepTick && allT.elapsed() > 250 && tickT.elapsed() > 100) {
+      tickT.restart();
+      ticked = true;
+      stepTick(i + 1, n);
+    }
   }
+  if (ticked && stepTick) stepTick(n, n);
   if (stopAt < 0)
     for (int at : goneAt.keys()) leaveOut(at);
   // drop bodies that no longer exist in the history

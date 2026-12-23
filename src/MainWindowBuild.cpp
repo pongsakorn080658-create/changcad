@@ -5,6 +5,7 @@
 
 #include "Build.h"
 #include "Alu.h"
+#include "Fab.h"
 #include "Kits.h"
 #include "ToyKit.h"
 #include "FileIO.h"
@@ -605,6 +606,38 @@ int MainWindow::detachPiece(int body, const TopoDS_Shape& piece) {
   return nb;
 }
 
+void MainWindow::exportFab(bool sheets, bool selectedOnly) {
+  const QVector<int> ids = selectedOnly ? selMany : QVector<int>();
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  const QVector<Fab::Group> gs = Fab::markSolids(model, ids);
+  QApplication::restoreOverrideCursor();
+  if (gs.isEmpty()) {
+    toast("ไม่มีชิ้นงานให้ทำแบบ (ผนังปูน / พื้น ไม่นับ)", true);
+    return;
+  }
+  const QString dir = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+  const QString base = filePath.isEmpty() ? QString("งาน") : QFileInfo(filePath).completeBaseName();
+  const QString path = QFileDialog::getSaveFileName(this, sheets ? "แบบผลิตทีละเบอร์ชิ้น" : "รูปด้านพร้อมเบอร์ชิ้น",
+                                                    dir + "/" + base + (sheets ? " แบบผลิต.pdf" : " รูปด้านเบอร์ชิ้น.pdf"),
+                                                    sheets ? "PDF (*.pdf)" : "PDF (*.pdf);;DXF (*.dxf)");
+  if (path.isEmpty()) return;
+  QString err;
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  bool ok = false;
+  if (sheets) {
+    ok = Fab::exportPieceSheets(gs, path, &err);
+  } else {
+    gp_Dir eye(0, 1, 0), up(0, 0, 1);
+    view->viewDirs(eye, up);
+    ok = Fab::exportElevation(gs, eye, up, path, &err);
+  }
+  QApplication::restoreOverrideCursor();
+  int n = 0;
+  for (const Fab::Group& g : gs) n += g.qty;
+  if (ok) toast(QString("ส่งออกแล้ว: %1 · %2 ชิ้น %3 เบอร์ (ชิ้นเหมือนกันเบอร์เดียวกัน)").arg(QFileInfo(path).fileName()).arg(n).arg(gs.size()));
+  else toast("ส่งออกไม่สำเร็จ: " + err, true);
+}
+
 // right click in the 3D view
 void MainWindow::viewMenu(int body, const QPoint& global) {
   if (asmStage) return;
@@ -660,6 +693,14 @@ void MainWindow::viewMenu(int body, const QPoint& global) {
         });
     }
     m.addSeparator();
+    {
+      // the pieces picked: to 3D files and to fabrication drawings
+      QMenu* xm = m.addMenu(QString("ส่งออก / แบบผลิต (%1 ชิ้นที่เลือก)").arg(sel.size()));
+      xm->addAction("ไฟล์ 3D: STEP (ส่งต่อ CAD / CNC 3 แกน)", this, [this] { exportFile("step", true); });
+      xm->addAction("ไฟล์ 3D: STL", this, [this] { exportFile("stl", true); });
+      xm->addAction("แบบผลิต 2D ทีละเบอร์ชิ้น (3 ด้าน + ขนาด) PDF", this, [this] { exportFab(true, true); });
+      xm->addAction("รูปด้านพร้อมเบอร์ชิ้น ตามมุมมองนี้ (PDF / DXF)", this, [this] { exportFab(false, true); });
+    }
     addGroupMenus(m, sel);
     m.addSeparator();
     m.addAction("ย้าย\tM", this, [this] { setTool(Tool::Move); });

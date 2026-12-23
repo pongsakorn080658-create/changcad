@@ -196,6 +196,8 @@ class Model {
 public:
   // called now and then while toy kit parts are made on other threads (done, total): the window keeps drawing
   static std::function<void(int, int)> busyTick;
+  // a long rebuild says how far it got (step, steps) every so often, and (steps, steps) when done
+  static std::function<void(int, int)> stepTick;
   QVector<Feature> feats;
   QVector<Body> bodies;
   QVector<Joint> joints;

@@ -69,6 +69,12 @@ public:
   ~Viewer() override;
 
   void setModel(Model* m) { model = m; }
+  // the way the view looks (into the screen) and up the screen
+  void viewDirs(gp_Dir& eye, gp_Dir& up) const {
+    if (view.IsNull()) return;
+    eye = view->Camera()->Direction();
+    up = view->Camera()->Up();
+  }
   void refresh();                         // re-create 3D objects from the model's last rebuild
   void showDims();                        // redraw the kept dimension lines
   void setTool(Tool t);

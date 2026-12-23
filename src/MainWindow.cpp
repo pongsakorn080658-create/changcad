@@ -569,6 +569,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 MainWindow::~MainWindow() {
   Model::busyTick = nullptr;
+  Model::stepTick = nullptr;
   delete autosaveLock;
 }
 
@@ -796,6 +797,9 @@ QWidget* MainWindow::buildHeader() {
   ex->addAction("OBJ + วัสดุ (.obj)", this, [this] { exportFile("obj"); });
   ex->addAction("GLB + วัสดุ (.glb)", this, [this] { exportFile("glb"); });
   ex->addAction("BREP (.brep)", this, [this] { exportFile("brep"); });
+  ex->addSeparator();
+  ex->addAction("รูปด้านพร้อมเบอร์ชิ้น ตามมุมมองนี้ (PDF / DXF)", this, [this] { exportFab(false, false); });
+  ex->addAction("แบบผลิตทีละเบอร์ชิ้น 3 ด้าน + ขนาด (PDF)", this, [this] { exportFab(true, false); });
   ex->addSeparator();
   ex->addAction("แผ่นคลี่คอมโพสิต / แผ่นชีท (DXF) – ส่งตัด CNC", this, [this] { exportFlat(0); });
   m->addAction("บันทึกภาพหน้าจอ (PNG)…", this, [this] { saveImage(); });
@@ -1469,6 +1473,28 @@ QWidget* MainWindow::buildCenter() {
   };
   statusText->setObjectName("status");
   txt->addWidget(statusText);
+  // a long rebuild: "processing" floats over the 3D view (a window of its own, above the native view) and the
+  // window keeps drawing; clicks wait until it is done
+  Model::stepTick = [this](int done, int total) {
+    static QLabel* busy = nullptr;
+    if (!busy) {
+      busy = new QLabel(this, Qt::ToolTip | Qt::FramelessWindowHint);
+      busy->setStyleSheet("background:#1e293b;color:white;font-size:15px;font-weight:600;padding:10px 18px;border-radius:8px");
+    }
+    if (done >= total) {
+      busy->hide();
+      return;
+    }
+    busy->setText(QString("⏳ กำลังประมวลผล… %1%").arg(100 * done / std::max(1, total)));
+    busy->adjustSize();
+    const QPoint c = view->mapToGlobal(QPoint(view->width() / 2, 24));
+    busy->move(c.x() - busy->width() / 2, c.y());
+    busy->show();
+    busy->raise();
+    ++pumping;
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    --pumping;
+  };
   hl->addLayout(txt, 1);
   QLabel* vl = new QLabel("ค่า");
   hl->addWidget(vl);
@@ -2083,7 +2109,7 @@ void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
   if (path.isEmpty()) return;
   QString err;
   QVector<int> ids;
-  if (selectedOnly && selBody) ids = {selBody};
+  if (selectedOnly) ids = selMany.isEmpty() && selBody ? QVector<int>{selBody} : selMany;
   QApplication::setOverrideCursor(Qt::WaitCursor);
   bool ok = FileIO::exportModel(model, path, fmtName, ids, &err, asmStage);
   QApplication::restoreOverrideCursor();
