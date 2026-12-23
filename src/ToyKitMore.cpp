@@ -1,6 +1,9 @@
 // ChangCAD - toy vehicle kits: the scooter and the excavator.
 #include "ToyKitIn.h"
 
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <gp_Ax2.hxx>
+
 #include <algorithm>
 #include <cmath>
 
@@ -345,6 +348,35 @@ void digger(Plan& p) {
   const double hl = 10;                  // horn length
   const QPointF J1(34 * s, zDeck + 13 * s), J2(140 * s, zDeck + 51 * s), J3(172 * s, zDeck - 17 * s);
   const QPointF knee(80 * s, zDeck + 65 * s);
+  // a hydraulic cylinder lying on a beam between centre-line points a..b (the beam's half depths ha at a,
+  // hb at b), from fraction t0 to t1 along it, on the upper side (side = 1) or the other (side = -1):
+  // barrel, rod and the two eyes
+  auto ram = [s, Y0, Y1](QPointF a, QPointF b, double ha, double hb, double t0, double t1, int side = 1) {
+    QPointF d = b - a;
+    const double L = std::hypot(d.x(), d.y());
+    d /= L;
+    QPointF n(-d.y(), d.x());
+    if (n.y() * side < 0) n = -n;
+    const double r = 4.5 * s, yc = (Y0 + Y1) / 2;
+    auto at = [&](double t, double lift) {
+      const QPointF c = a + d * (t * L) + n * ((1 - t) * ha + t * hb + lift);
+      return gp_Pnt(c.x(), yc, c.y());
+    };
+    auto rod = [&](const gp_Pnt& p, const gp_Pnt& q, double rr) {
+      gp_Vec v(p, q);
+      return Sh(BRepPrimAPI_MakeCylinder(gp_Ax2(p, gp_Dir(v)), rr, v.Magnitude()).Shape());
+    };
+    const double tm = t0 + 0.62 * (t1 - t0);
+    QVector<Sh> v;
+    v << rod(at(t0, r - 0.8), at(tm, r - 0.8), r);           // barrel
+    v << rod(at(tm, r - 0.8), at(t1, r - 0.8), 0.45 * r);    // rod
+    for (double t : {t0, t1}) {                              // eyes down to the beam
+      const gp_Pnt c = at(t, r - 0.8);
+      const gp_Pnt f = at(t, -1);
+      v << rod(f, c, 0.5 * r);
+    }
+    return fuse(v);
+  };
 
   Drive dr;
   dr.x = -xs;
@@ -529,16 +561,26 @@ void digger(Plan& p) {
   Outline ho;
   ho.side = {{-80 * s, zDeck, 0}, {-6 * s, zDeck, 0}, {-6 * s, zDeck + 33 * s, 4}, {-60 * s, zDeck + 35 * s, 8}, {-80 * s, zDeck + 27 * s, 12}};
   ho.front = {{-52 * s, zDeck - 1, 0}, {52 * s, zDeck - 1, 0}, {52 * s, zDeck + 31 * s, 6}, {48 * s, zDeck + 36 * s, 6}, {-48 * s, zDeck + 36 * s, 6}, {-52 * s, zDeck + 31 * s, 6}};
-  ho.plan = {{-80 * s, -52 * s, 24}, {-6 * s, -52 * s, 4}, {-6 * s, 52 * s, 4}, {-80 * s, 52 * s, 24}};
+  ho.plan = {{-80 * s, -52 * s, 40 * s}, {-6 * s, -52 * s, 4}, {-6 * s, 52 * s, 4}, {-80 * s, 52 * s, 40 * s}};  // round counterweight
   add(p, "house", 0, "ฝาเครื่อง + น้ำหนักถ่วง", "abs_yellow", true, [=] {
     QVector<Sh> v = {shellOf(ho, wall, zDeck)};
     for (const QPointF& q : houseTabs) v << box(q.x() - 4, q.y() - 4, zDeck, q.x() + 4, q.y() + 4, zDeck + 4);
     v << cylZ(-30 * s, -30 * s, 3 * s, zDeck + 30 * s, zDeck + 46 * s);  // exhaust stack
+    v << cylZ(-30 * s, -30 * s, 3.6 * s, zDeck + 44 * s, zDeck + 46 * s);  // its rain cap ring
+    for (int sd : {1, -1}) {  // handrails along the hood top
+      const double y = sd * 44 * s, zr = zDeck + 41 * s;
+      v << cylX(y, zr, 1.2 * s, -56 * s, -12 * s);
+      for (double x : {-54.0, -33.0, -14.0}) v << cylZ(x * s, y, 1.2 * s, zDeck + 30 * s, zr);
+    }
     Sh b = fuse(v);
     QVector<Sh> h;
     for (const QPointF& q : houseTabs) h << cylZ(q.x(), q.y(), 1.3, zDeck - 1, zDeck + 5);
     for (int k = 0; k < 6; ++k) h << box((-54 + 6 * k) * s, -30 * s, zDeck + 30 * s, (-51.5 + 6 * k) * s, -6 * s, zDeck + 40 * s);
     h << cylZ(-30 * s, -30 * s, 1.8 * s, zDeck + 20 * s, zDeck + 47 * s);
+    for (int sd : {1, -1})  // side louvres over the engine
+      for (int k = 0; k < 5; ++k) h << box((-44 + 5 * k) * s, sd * 49 * s, zDeck + 14 * s, (-42 + 5 * k) * s, sd * 60 * s, zDeck + 26 * s);
+    const double g = 0.3 * s;  // seam of the counterweight
+    h << cut(box(-90 * s, -60 * s, zDeck + 10 * s - g, -50 * s, 60 * s, zDeck + 10 * s + g), {outlineSolid(ho, 0.6 * s)});
     return cut(b, h);
   }, gp_Vec(-20 * s, 0, 70 * s), gp_Trsf(), "พิมพ์คว่ำปากลง");
   fixTo(p, "house", 0, "deck", 0);
@@ -556,25 +598,29 @@ void digger(Plan& p) {
   }, gp_Vec(0, -40 * s, 55 * s));
   fixTo(p, "toolbox", 0, "deck", 0);
   Outline co;
-  co.side = {{-6 * s, zDeck, 0}, {40 * s, zDeck, 0}, {40 * s, zDeck + 53 * s, 6}, {34 * s, zDeck + 63 * s, 6}, {-6 * s, zDeck + 63 * s, 4}};
-  co.front = {{20 * s, zDeck - 1, 0}, {52 * s, zDeck - 1, 0}, {52 * s, zDeck + 59 * s, 4}, {48 * s, zDeck + 63 * s, 4}, {20 * s, zDeck + 63 * s, 4}};
-  co.plan = {{-6 * s, 20 * s, 4}, {40 * s, 20 * s, 6}, {40 * s, 52 * s, 6}, {-6 * s, 52 * s, 4}};
+  co.side = {{-6 * s, zDeck, 0}, {38 * s, zDeck, 0}, {38 * s, zDeck + 18 * s, 2}, {42 * s, zDeck + 55 * s, 8}, {34 * s, zDeck + 63 * s, 8}, {-6 * s, zDeck + 63 * s, 6}};
+  co.front = {{20 * s, zDeck - 1, 0}, {52 * s, zDeck - 1, 0}, {52 * s, zDeck + 57 * s, 8}, {47 * s, zDeck + 63 * s, 6}, {20 * s, zDeck + 63 * s, 6}};
+  co.plan = {{-6 * s, 20 * s, 6}, {42 * s, 20 * s, 8}, {42 * s, 52 * s, 8}, {-6 * s, 52 * s, 6}};
   auto cabWindows = [=] {
     QVector<Sh> w;
-    w << prism({{23 * s, zDeck + 21 * s, 2}, {49 * s, zDeck + 21 * s, 2}, {49 * s, zDeck + 57 * s, 3}, {23 * s, zDeck + 57 * s, 3}}, 1, 30 * s, 50 * s);
-    w << prism({{-2 * s, zDeck + 21 * s, 2}, {34 * s, zDeck + 21 * s, 2}, {34 * s, zDeck + 51 * s, 3}, {30 * s, zDeck + 58 * s, 3}, {-2 * s, zDeck + 58 * s, 2}}, 0, 10 * s, 60 * s);
+    w << prism({{24 * s, zDeck + 21 * s, 2}, {48 * s, zDeck + 21 * s, 2}, {48 * s, zDeck + 56 * s, 4}, {24 * s, zDeck + 56 * s, 4}}, 1, 30 * s, 50 * s);
+    w << prism({{-2 * s, zDeck + 20 * s, 2}, {16 * s, zDeck + 20 * s, 2}, {16 * s, zDeck + 58 * s, 3}, {-2 * s, zDeck + 58 * s, 2}}, 0, 10 * s, 60 * s);  // door
+    w << prism({{20 * s, zDeck + 20 * s, 2}, {35 * s, zDeck + 20 * s, 2}, {37.5 * s, zDeck + 51 * s, 3}, {33 * s, zDeck + 58 * s, 3}, {20 * s, zDeck + 58 * s, 2}}, 0, 10 * s, 60 * s);
     return w;
   };
   add(p, "cab", 0, "ห้องคนขับ", "abs_yellow", true, [=] {
     QVector<Sh> v = {shellOf(co, wall, zDeck)};
     for (const QPointF& q : cabTabs) v << box(q.x() - 4, q.y() - 4, zDeck, q.x() + 4, q.y() + 4, zDeck + 4);
+    v << prism({{30 * s, zDeck + 61 * s, 1}, {45 * s, zDeck + 61.5 * s, 1}, {45 * s, zDeck + 63 * s, 1}, {30 * s, zDeck + 63 * s, 1}}, 0, 22 * s, 50 * s);  // roof visor
+    v << box(4 * s, 50 * s, zDeck + 33 * s, 10 * s, 53.5 * s, zDeck + 35 * s);  // door handle
+    v << box(-6 * s, 49.5 * s, zDeck + 2 * s, 30 * s, 54 * s, zDeck + 4 * s);  // step
     Sh b = fuse(v);
     QVector<Sh> h = cabWindows();
     for (const QPointF& q : cabTabs) h << cylZ(q.x(), q.y(), 1.3, zDeck - 1, zDeck + 5);
     return cut(b, h);
   }, gp_Vec(0, 40 * s, 80 * s), gp_Trsf(), "พิมพ์คว่ำปากลง");
   fixTo(p, "cab", 0, "deck", 0);
-  add(p, "glass", 0, "กระจกห้องคนขับ (แผ่นใสตัดตามแบบ)", "smoke_clear", false, [=] { return glassOf(co, wall, cabWindows()); },
+  add(p, "glass", 0, "กระจกห้องคนขับ (แผ่นใสสีชาตัดตามแบบ)", "acrylic_tint", false, [=] { return glassOf(co, wall, cabWindows()); },
       gp_Vec(0, 40 * s, 80 * s));
   fixTo(p, "glass", 0, "cab", 0);
   buy(p, "สกรู M3×8 (ยึดฝาเครื่อง กล่อง ห้องคนขับ)", 8);
@@ -583,7 +629,7 @@ void digger(Plan& p) {
   add(p, "boom", 0, "บูม", "abs_yellow", true, [=] {
     const QPointF a = J1 + unit(dirBoom) * 16 * s;
     Sh b = beam({a, knee, J2}, {11 * s, 13 * s, 11 * s}, Y0, Y1, 6 * s);
-    b = fuse({b, cylY(J2.x(), J2.y(), 14, Y0, Y1), fork(J1, dirBoom, 11 * s)});
+    b = fuse({b, cylY(J2.x(), J2.y(), 14, Y0, Y1), fork(J1, dirBoom, 11 * s), ram(knee, J2, 13 * s, 11 * s, 0.12, 0.72)});
     QVector<Sh> h = pocket(J2, back2) + forkHoles(J1, dirBoom);
     return cut(b, h);
   }, gp_Vec(20 * s, 0, 40 * s), gp_Trsf(), "พิมพ์ตะแคง ด้านข้างลง");
@@ -596,7 +642,7 @@ void digger(Plan& p) {
   add(p, "arm", 0, "แขนขุด", "abs_yellow", true, [=] {
     const QPointF a = J2 + unit(dirArm) * 16 * s;
     Sh b = beam({a, J3}, {10 * s, 9 * s}, Y0, Y1, 4 * s);
-    b = fuse({b, cylY(J3.x(), J3.y(), 14, Y0, Y1), fork(J2, dirArm, 10 * s)});
+    b = fuse({b, cylY(J3.x(), J3.y(), 14, Y0, Y1), fork(J2, dirArm, 10 * s), ram(J2, J3, 10 * s, 9 * s, 0.22, 0.78, -1)});
     QVector<Sh> h = pocket(J3, back3) + forkHoles(J2, dirArm);
     return cut(b, h);
   }, gp_Vec(45 * s, 0, 40 * s), gp_Trsf(), "พิมพ์ตะแคง ด้านข้างลง");
