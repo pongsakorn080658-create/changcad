@@ -161,12 +161,18 @@ static void kitTest(const QString& outDir, const std::function<void(bool, const 
   // toy RC kits: every vehicle with every control builds, parts are valid solids, joints point at real parts
   QElapsedTimer kt;
   kt.start();
+  const QString only = qEnvironmentVariable("CHANG_KIT_ONLY");  // e.g. "pickup" while working on one vehicle
   for (const QString& veh : Kit::vehicleIds())
-    for (int ctl : {0, 1, 2, 3}) {
-      // radio shares its parts with Wi-Fi; the quick run (selftest) takes no electronics and the most boards (Nano)
-      if (full ? (ctl == 1 && veh != "car" && veh != "digger") : (ctl == 1 || (ctl == 2 && veh != "car" && veh != "digger"))) continue;
+    for (int run : {0, 1, 2, 3, 4, 5}) {
+      // radio shares its parts with Wi-Fi; the quick run (selftest) takes no electronics and the most boards (Nano);
+      // runs 4 and 5 are the pickup's other two styles (stock, lifted) with radio control
+      const int ctl = run > 3 ? 1 : run, style = run > 3 ? run - 3 : 0;
+      if (!only.isEmpty() && veh != only) continue;
+      if (run > 3 && (veh != "pickup" || !full)) continue;
+      if (run <= 3 && (full ? (ctl == 1 && veh != "car" && veh != "digger") : (ctl == 1 || (ctl == 2 && veh != "car" && veh != "digger")))) continue;
       Feature kit = Kit::defaults(veh);
       kit.P["ctl"] = ctl;
+      kit.P["style"] = style;
       const QVector<Kit::Item> its = Kit::items(kit);
       QVector<Feature> steps;
       for (const Kit::Item& it : its) {
@@ -175,20 +181,34 @@ static void kitTest(const QString& outDir, const std::function<void(bool, const 
         f.P["i"] = it.i;
         steps << f;
       }
-      Kit::warm(steps);
+      const bool trace = qEnvironmentVariableIsSet("CHANG_KIT_TRACE");  // one part at a time, each printed as it starts
+      QElapsedTimer wt;
+      wt.start();
+      if (!trace) Kit::warm(steps);
+      const qint64 warmMs = wt.restart();
       int bad = 0, prints = 0, bought = 0;
       QStringList badNames;
       TopoDS_Compound all;
       BRep_Builder bb;
       bb.MakeCompound(all);
+      const QString onlyRole = qEnvironmentVariable("CHANG_KIT_ROLE");
       for (const Kit::Item& it : its) {
+        if (!onlyRole.isEmpty() && !onlyRole.split(',').contains(it.role)) continue;
         Feature f = kit;
         f.S["role"] = it.role;
         f.P["i"] = it.i;
         QString err;
         QElapsedTimer pt;
         pt.start();
+        if (trace) fprintf(stderr, "  %s %s.%d ...", qPrintable(veh), qPrintable(it.role), it.i), fflush(stderr);
         TopoDS_Shape sh = Kit::shape(f, &err);
+        if (trace) {
+          Bnd_Box tb;
+          if (!sh.IsNull()) BRepBndLib::AddOptimal(sh, tb, Standard_False, Standard_False);
+          double a0 = 0, b0 = 0, c0 = 0, a1 = 0, b1 = 0, c1 = 0;
+          if (!tb.IsVoid()) tb.Get(a0, b0, c0, a1, b1, c1);
+          fprintf(stderr, " %lld ms  x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f\n", (long long)pt.elapsed(), a0, a1, b0, b1, c0, c1);
+        }
         if (pt.elapsed() > 700) out << "  slow " << veh << " " << it.role << "." << it.i << " " << pt.elapsed() << " ms\n";
         GProp_GProps g;
         if (!sh.IsNull()) BRepGProp::VolumeProperties(sh, g);
@@ -200,7 +220,7 @@ static void kitTest(const QString& outDir, const std::function<void(bool, const 
           bb.Add(all, sh);
         (it.printed ? prints : bought)++;
       }
-      check(bad == 0 && prints > 5, QString("kit %1 ctl %2: %3 printed + %4 bought parts, bad: %5").arg(veh).arg(ctl).arg(prints).arg(bought).arg(badNames.join(", ")));
+      check(bad == 0 && prints > 5, QString("kit %1 ctl %2: %3 printed + %4 bought parts, bad: %5").arg(veh + (style ? QString(" style %1").arg(style) : QString())).arg(ctl).arg(prints).arg(bought).arg(badNames.join(", ")));
       bool jok = true;
       QSet<QString> have;
       for (const Kit::Item& it : its) have.insert(it.role + "#" + QString::number(it.i));
@@ -211,11 +231,14 @@ static void kitTest(const QString& outDir, const std::function<void(bool, const 
       }
       QHash<QString, int> perPart;
       for (const Kit::JointSpec& j : Kit::joints(kit)) jok = jok && ++perPart[j.role + "#" + QString::number(j.i)] == 1;
-      check(jok, QString("kit %1 ctl %2: joints point at real parts, one per part").arg(veh).arg(ctl));
+      check(jok, QString("kit %1 ctl %2: joints point at real parts, one per part").arg(veh + (style ? QString(" style %1").arg(style) : QString())).arg(ctl));
+      const qint64 partsMs = wt.restart();
       const QStringList pr = Kit::problems(kit);
-      check(pr.isEmpty(), QString("kit %1 ctl %2 fits a 220 bed: %3").arg(veh).arg(ctl).arg(pr.join(" | ")));
+      out << QString("  time %1 ctl %2 style %3: build %4 ms, parts %5 ms, check %6 ms\n")
+                 .arg(veh).arg(ctl).arg(style).arg(warmMs).arg(partsMs).arg(wt.elapsed());
+      check(pr.isEmpty(), QString("kit %1 ctl %2 fits a 220 bed: %3").arg(veh + (style ? QString(" style %1").arg(style) : QString())).arg(ctl).arg(pr.join(" | ")));
       if (ctl >= 2) check(Kit::sketch(kit).contains("setup()"), QString("kit %1 ctl %2 has Arduino code").arg(veh).arg(ctl));
-      check(Kit::report(kit).contains("<h"), QString("kit %1 ctl %2 report").arg(veh).arg(ctl));
+      check(Kit::report(kit).contains("<h"), QString("kit %1 ctl %2 report").arg(veh + (style ? QString(" style %1").arg(style) : QString())).arg(ctl));
     }
   {
     // a kit in a model: every part step builds; joints with a swing range survive save and load; a part prints to STL

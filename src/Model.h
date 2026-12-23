@@ -1,6 +1,8 @@
 // ChangCAD - parametric model: features, bodies, rebuild.
 #pragma once
 
+#include <functional>
+
 #include <QHash>
 #include <QJsonObject>
 #include <QStringList>
@@ -183,6 +185,8 @@ struct PlanBlob {
 
 class Model {
 public:
+  // called now and then while toy kit parts are made on other threads (done, total): the window keeps drawing
+  static std::function<void(int, int)> busyTick;
   QVector<Feature> feats;
   QVector<Body> bodies;
   QVector<Joint> joints;

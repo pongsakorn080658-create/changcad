@@ -549,6 +549,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
+  Model::busyTick = nullptr;
   delete autosaveLock;
 }
 
@@ -1435,6 +1436,18 @@ QWidget* MainWindow::buildCenter() {
   line1->addWidget(hintText, 1);
   txt->addLayout(line1);
   statusText = new QLabel;
+  // long builds (toy kits) run on other threads: the window keeps drawing and says how far it got
+  Model::busyTick = [this](int done, int total) {
+    if (done >= total) {
+      if (statusText->text().startsWith("กำลังสร้าง")) statusText->clear();
+      return;
+    }
+    statusText->setStyleSheet("color:#2563eb;font-weight:600");
+    statusText->setText(QString("กำลังสร้างชิ้นส่วน %1/%2 … ครั้งแรกใช้เวลาสักครู่ ครั้งต่อไปเร็ว").arg(done).arg(total));
+    ++pumping;
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    --pumping;
+  };
   statusText->setObjectName("status");
   txt->addWidget(statusText);
   hl->addLayout(txt, 1);
@@ -1719,6 +1732,10 @@ void MainWindow::redo() {
 }
 
 void MainWindow::rebuild(bool) {
+  if (pumping) {  // asked while a build is still drawing its progress: do it after
+    QTimer::singleShot(60, this, [this] { rebuild(); });
+    return;
+  }
   static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
   QElapsedTimer pt;
   pt.start();
@@ -3027,14 +3044,14 @@ void MainWindow::fillMaterials() {
 static EdgeRef findEdge(const TopoDS_Shape& s, std::function<bool(const EdgeRef&, const TopoDS_Edge&)> pred);
 
 void MainWindow::loadDemo(const QString& which) {
-  if (which.startsWith("rc:")) {  // a toy vehicle kit, e.g. rc:truck or rc:digger:3 (control board 3)
+  if (which.startsWith("rc:")) {  // a toy vehicle kit, e.g. rc:truck, rc:digger:3 (control board 3), rc:car:1:x (exploded), rc:pickup:1:2 (style 2)
     const QStringList a = which.split(':');
     model.clear();
     model.ws = "toy";
     setWorkspace("toy", true);
     addVehicleKit(a.value(1));
     if (a.size() > 2) editKit(1, [a](Feature& g) { g.P["ctl"] = a[2].toInt(); }, "demo");
-    if (a.size() > 3) editKit(1, [](Feature& g) { g.P["exp"] = 1; }, "demo");
+    if (a.size() > 3) editKit(1, [a](Feature& g) { (a[3] == "x" ? g.P["exp"] : g.P["style"]) = a[3] == "x" ? 1 : a[3].toInt(); }, "demo");
     dirty = false;
     setTitle();
     return;

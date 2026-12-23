@@ -6,6 +6,7 @@
 #include "Build.h"
 #include "Alu.h"
 #include "Kits.h"
+#include "ToyKit.h"
 #include "FileIO.h"
 #include "Materials.h"
 #include "Plan.h"
@@ -238,8 +239,7 @@ bool MainWindow::assignParts(Feature& f) {
     case FT::Part: {
       if (f.body) return true;
       if (f.s("kind") == "rc") {  // a toy vehicle kit part: its own name and colour; printed or bought
-        const QString paint = f.s("paint");
-        f.body = model.addBody(f.s("title", "ชิ้นรถ"), paint.isEmpty() ? f.s("mat", "abs_white") : paint);
+        f.body = model.addBody(f.s("title", "ชิ้นรถ"), Kit::colourOf(f));
         model.body(f.body)->layer = f.p("printed", 1) > 0.5 ? "ชิ้นพิมพ์ 3D" : "อิเล็กทรอนิกส์ / ของซื้อ";
         return true;
       }

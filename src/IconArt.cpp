@@ -763,6 +763,13 @@ const QHash<QString, Maker>& makers() {
                      "<circle cx='6.5' cy='15.5' r='2.8' fill='#2d3440'/><circle cx='6.5' cy='15.5' r='1.1' fill='#c6cfd8'/>"
                      "<circle cx='17.5' cy='15.5' r='2.8' fill='#2d3440'/><circle cx='17.5' cy='15.5' r='1.1' fill='#c6cfd8'/>");
        }},
+      {"rc_pickup", [] {
+         return wrap("<path d='M1 15v-4.6h9.2V7.3l1.4-.7h4.9l2.9 3.2 3.2.8V15Z' fill='#a8552f' stroke='#5a2a14' stroke-width='.7' stroke-linejoin='round'/>"
+                     "<path d='M11.6 7.7h2.1v2.3h-2.1ZM14.5 7.7h1.8l2.1 2.3h-3.9Z' fill='#2b3440'/>"
+                     "<path d='M20.6 11.2h1.6' stroke='#fff6d0' stroke-width='1.1' stroke-linecap='round'/>"
+                     "<circle cx='5.4' cy='15.4' r='2.8' fill='#1f232a'/><circle cx='5.4' cy='15.4' r='1.5' fill='#8a8f96'/>"
+                     "<circle cx='18.4' cy='15.4' r='2.8' fill='#1f232a'/><circle cx='18.4' cy='15.4' r='1.5' fill='#8a8f96'/>");
+       }},
       {"rc_truck", [] {
          return wrap("<rect x='1' y='6' width='13' height='8' rx='.6' fill='#e5484d' stroke='#8f1d22' stroke-width='.7'/>"
                      "<path d='M14.5 14V7.5h4.5l3.5 3.5V14Z' fill='#ffc82e' stroke='#9a7300' stroke-width='.7' stroke-linejoin='round'/>"

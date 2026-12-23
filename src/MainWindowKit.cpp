@@ -42,10 +42,20 @@ namespace {
 QString roleKey(const QString& role, int i) { return role + "#" + QString::number(i); }
 QString roleKey(const Feature& f) { return roleKey(f.s("role"), int(std::lround(f.p("i")))); }
 
-// the body colour of each vehicle: these parts take the colour picked in the kit panel
-QString mainMat(const QString& veh) { return veh == "truck" || veh == "digger" ? "abs_yellow" : "abs_red"; }
-bool paintable(const Kit::Item& it, const QString& veh) {
-  return it.printed && it.mat == mainMat(veh) && !it.role.startsWith("lamp");
+// colour choices of the kit panel: body, trim (grille, mirrors) and rims
+const QStringList& paintChoices() {
+  static const QStringList v = {"abs_red",    "pla_bronze", "pla_purple", "pla_teal",   "pla_navy",   "abs_blue",  "abs_green",
+                                "abs_yellow", "pla_orange", "pla_pearl",  "abs_white",  "pla_silver", "pla_gunmetal",
+                                "abs_grey",   "pla_matte_black", "abs_black", "pla_carbon", "pla_gold"};
+  return v;
+}
+const QStringList& trimChoices() {
+  static const QStringList v = {"pla_matte_black", "pla_carbon", "pla_chrome", "pla_silver", "pla_gunmetal", "abs_white", "abs_red", "pla_bronze"};
+  return v;
+}
+const QStringList& rimChoices() {
+  static const QStringList v = {"pla_gunmetal", "pla_bronze", "pla_chrome", "pla_silver", "pla_gold", "pla_matte_black", "abs_white", "abs_red"};
+  return v;
 }
 
 }  // namespace
@@ -72,7 +82,7 @@ static Feature kitStep(const Feature& base, const Kit::Item& it) {
   f.S["title"] = it.title;
   f.S["mat"] = it.mat;
   f.P["printed"] = it.printed ? 1 : 0;
-  if (!f.S.value("paint").isEmpty() && !paintable(it, f.s("veh"))) f.S.remove("paint");
+  f.S["slot"] = it.slot;
   return f;
 }
 
@@ -191,7 +201,7 @@ void MainWindow::editKit(int kitNo, const std::function<void(Feature&)>& edit, c
     }
     have.insert(k);
     const Kit::Item& it = want[k];
-    const QString oldTitle = f.s("title"), oldMat = f.s("mat");
+    const QString oldTitle = f.s("title"), oldColour = Kit::colourOf(f);
     const Plane3 pl = f.pl;
     Feature g = kitStep(base, it);
     g.id = f.id;
@@ -201,9 +211,7 @@ void MainWindow::editKit(int kitNo, const std::function<void(Feature&)>& edit, c
     if (Body* b = model.body(f.body)) {
       if (b->name == oldTitle) b->name = it.title;
       // the colour follows the settings unless the user painted this part by hand
-      const QString paint = base.s("paint");
-      const bool byHand = b->mat != oldMat && b->mat != f.s("paint");
-      if (!byHand) b->mat = !paint.isEmpty() && paintable(it, veh) ? paint : it.mat;
+      if (b->mat == oldColour) b->mat = Kit::colourOf(g);
     }
     f = g;
   }
@@ -295,6 +303,8 @@ void MainWindow::fillKitProps(const Feature& f, QFormLayout*& form) {
         [](Feature& g, int v) {
           g.S["veh"] = Kit::vehicleIds().value(v, "car");
           g.S.remove("paint");
+          g.S.remove("trim");
+          g.S.remove("rimc");
         },
         "เปลี่ยนแบบรถ: ชิ้นทั้งชุดทำใหม่");
   combo("แผงวงจร", Kit::controlNames(), std::clamp(ctl, 0, 3), [](Feature& g, int v) { g.P["ctl"] = v; },
@@ -302,6 +312,10 @@ void MainWindow::fillKitProps(const Feature& f, QFormLayout*& form) {
   spin("ขนาด", "sc", 100, 100, 150, 0, " %", "ขยายทั้งคันแต่ชิ้นซื้อ (มอเตอร์ บอร์ด) ขนาดเดิม · ขยายแล้วมีที่ใส่ของมากขึ้น");
   spin("ระยะเผื่อสวม", "tol", 0.2, 0, 0.8, 2, " มม.", "ช่องว่างระหว่างชิ้นที่สวมกัน: เครื่องพิมพ์ละเอียด 0.15 · ทั่วไป 0.2-0.3");
   spin("ฐานพิมพ์", "bed", 220, 100, 1000, 0, " มม.", "ขนาดฐานพิมพ์ของเครื่อง ใช้ตรวจว่าชิ้นใหญ่เกินไหม");
+  if (veh == "pickup")
+    combo("ทรงรถ", {"ซิ่ง โหลดเตี้ย ล้อล้น", "เดิมๆ จากโรงงาน", "ยกสูง ออฟโรด"}, std::clamp(int(std::lround(f.p("style"))), 0, 2),
+          [](Feature& g, int v) { g.P["style"] = v; },
+          "ซิ่ง: ซุ้มล้อโป่ง ล้อก้านถี่ลึก ยางแก้มเตี้ย · เดิม: ล้อ 5 ก้าน · ยกสูง: ยางดอกบั้งใหญ่ ล้อ 6 ก้าน ตัวรถยกสูง");
   if (veh == "truck") check("กระบะดั๊ม (ยกเทได้)", "dump", "ปิด = กระบะคอกไม้ข้างสูง");
   if (veh == "moto") check("ล้อพยุงข้าง", "trainer", "รถสองล้อตั้งเองไม่ได้ ใส่ล้อพยุงให้วิ่งได้จริง");
   {
@@ -314,20 +328,33 @@ void MainWindow::fillKitProps(const Feature& f, QFormLayout*& form) {
     form->addRow(QString(), c);
   }
   {
-    // body colour
-    static const QStringList mats = {"abs_red", "abs_yellow", "abs_blue", "abs_green", "abs_white", "abs_black", "abs_grey"};
-    QComboBox* cb = new QComboBox;
-    const QString cur = f.s("paint", mainMat(veh));
-    for (const QString& m : mats) {
-      const Mat* mt = MatLib::get().find(m);
-      cb->addItem(mt ? MatLib::get().swatch(*mt, 16) : QIcon(), mt ? mt->name : m, m);
+    // colours: body, trim (grille, mirrors) and rims, each only when the vehicle has such parts
+    bool hasTrim = false, hasRim = false;
+    QString trimDef, rimDef;
+    for (const Kit::Item& it : Kit::items(f)) {
+      if (it.slot == "trim" && !hasTrim) hasTrim = true, trimDef = it.mat;
+      if (it.slot == "rim" && !hasRim) hasRim = true, rimDef = it.mat;
     }
-    cb->setCurrentIndex(std::max(0, int(mats.indexOf(cur))));
-    connect(cb, &QComboBox::currentIndexChanged, this, [later, cb](int) {
-      const QString m = cb->currentData().toString();
-      later("เปลี่ยนสีตัวรถแล้ว", [m](Feature& g) { g.S["paint"] = m; });
-    });
-    form->addRow("สีตัวรถ", cb);
+    auto colourBox = [&](const QString& label, const QString& key, QStringList mats, const QString& def, const QString& tip) {
+      if (!mats.contains(def)) mats.prepend(def);
+      QComboBox* cb = new QComboBox;
+      const QString cur = f.s(key, def);
+      if (!mats.contains(cur)) mats.prepend(cur);
+      for (const QString& m : mats) {
+        const Mat* mt = MatLib::get().find(m);
+        cb->addItem(mt ? MatLib::get().swatch(*mt, 16) : QIcon(), mt ? mt->name : m, m);
+      }
+      cb->setCurrentIndex(std::max(0, int(mats.indexOf(cur))));
+      cb->setToolTip(tip);
+      connect(cb, &QComboBox::currentIndexChanged, this, [later, cb, key, label](int) {
+        const QString m = cb->currentData().toString();
+        later("เปลี่ยน" + label + "แล้ว", [m, key](Feature& g) { g.S[key] = m; });
+      });
+      form->addRow(label, cb);
+    };
+    colourBox("สีตัวรถ", "paint", paintChoices(), Kit::mainMat(veh), "สีเส้นพลาสติกที่ใช้พิมพ์ตัวรถ · PLA ซิลค์/เมทัลลิกพิมพ์ออกมาเงาเหมือนสีรถ");
+    if (hasTrim) colourBox("สีชิ้นตกแต่ง", "trim", trimChoices(), trimDef, "กระจังหน้า ช่องลม กระจกมองข้าง · ใช้สีต่างจากตัวรถได้ (ทูโทน)");
+    if (hasRim) colourBox("สีล้อ", "rimc", rimChoices(), rimDef, "สีแม็ก/กระทะล้อ");
   }
   propsLay->addLayout(form);
   form = new QFormLayout;

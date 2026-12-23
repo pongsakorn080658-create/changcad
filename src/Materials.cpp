@@ -191,6 +191,22 @@ void MatLib::init() {
   add("abs_grey", "พลาสติกเทา", PLASTIC, 0x8a9099, 0, 0.45);
   add("tpu_black", "ยาง TPU ดำ (พิมพ์ได้)", PLASTIC, 0x232427, 0, 0.85);
   add("smoke_clear", "พลาสติกใสสีชา (PETG/ฟิล์ม)", PLASTIC, 0x55606b, 0, 0.05, 0.45);
+  // filament colours for the toy vehicles (silk and metallic PLA print with a paint-like shine)
+  add("pla_bronze", "PLA ซิลค์ทองแดง", PLASTIC, 0xa8552f, 0.55, 0.28);
+  add("pla_purple", "PLA ซิลค์ม่วง", PLASTIC, 0x5a3aa8, 0.5, 0.28);
+  add("pla_teal", "PLA เขียวมิ้นต์", PLASTIC, 0x2fbfa8, 0.1, 0.35);
+  add("pla_gunmetal", "PLA เทาดำเมทัลลิก", PLASTIC, 0x3b3f46, 0.55, 0.32);
+  add("pla_silver", "PLA ซิลค์เงิน", PLASTIC, 0xc4c9cf, 0.75, 0.25);
+  add("pla_pearl", "PLA ขาวมุก", PLASTIC, 0xf1eee6, 0.2, 0.28);
+  add("pla_navy", "PLA น้ำเงินเมทัลลิก", PLASTIC, 0x1d3270, 0.5, 0.3);
+  add("pla_gold", "PLA ซิลค์ทอง", PLASTIC, 0xc9a04a, 0.7, 0.25);
+  add("pla_matte_black", "PLA ดำด้าน", PLASTIC, 0x202124, 0, 0.8);
+  add("pla_carbon", "PLA คาร์บอนไฟเบอร์", PLASTIC, 0x2c2d31, 0.3, 0.55);
+  add("pla_chrome", "PLA ซิลค์โครเมียม", PLASTIC, 0xdde2e8, 0.9, 0.12);
+  add("acrylic_tint", "อะคริลิกใสสีชาเข้ม (หน้าต่างรถ)", PLASTIC, 0x1c232b, 0.1, 0.05, 0.72);
+  add("lamp_clear", "PETG ใส (เลนส์ไฟหน้า)", PLASTIC, 0xeef4fa, 0.1, 0.08, 0.7);
+  add("lamp_red", "PETG ใสแดง (ไฟท้าย)", PLASTIC, 0xc8102e, 0.05, 0.12, 0.85);
+  add("lamp_amber", "PETG ใสส้ม (ไฟเลี้ยว)", PLASTIC, 0xf59e0b, 0.05, 0.12, 0.85);
   const char* ELEC = "อิเล็กทรอนิกส์";
   add("pcb_green", "แผงวงจรเขียว", ELEC, 0x1f7a3a, 0.1, 0.5);
   add("pcb_blue", "แผงวงจรน้ำเงิน", ELEC, 0x1d4fa0, 0.1, 0.5);

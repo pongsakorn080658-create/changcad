@@ -199,6 +199,7 @@ private:
   QLabel* hintTitle = nullptr;
   QLabel* hintText = nullptr;
   QLabel* statusText = nullptr;
+  int pumping = 0;  // > 0 while the window keeps drawing during a long build (no rebuild may start then)
   QLineEdit* valueEdit = nullptr;
   QTabWidget* tabs = nullptr;
   QWidget* propsHost = nullptr;

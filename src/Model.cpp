@@ -740,7 +740,11 @@ TopoDS_Shape Model::placedShape(int bodyId) const {
   return shape[bodyId].Moved(TopLoc_Location(placed(bodyId, 0)));
 }
 
+std::function<void(int, int)> Model::busyTick;
+
 void Model::rebuild() {
+  // toy kit parts: made on all cores first (before anything here changes), then picked up below
+  Kit::warm(stopAt < 0 ? feats : feats.mid(0, std::min<int>(stopAt, feats.size())), busyTick);
   shape.clear();
   regions.clear();
   sketchEdges.clear();
@@ -749,7 +753,6 @@ void Model::rebuild() {
   envelope.clear();
   if (genCache.size() > 4000) genCache.clear();
   int n = stopAt < 0 ? feats.size() : std::min<int>(stopAt, feats.size());
-  Kit::warm(feats.mid(0, n));  // toy kit parts: made on all cores first, then picked up below
   for (int i = 0; i < feats.size(); ++i) feats[i].err.clear();
   static const bool prof = qEnvironmentVariableIsSet("CHANGCAD_PROF");
   QElapsedTimer pt;

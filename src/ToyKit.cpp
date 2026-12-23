@@ -1,10 +1,17 @@
 // ChangCAD - toy vehicle kits: shapes shared by the vehicles, bought parts, settings, report and code.
 #include "ToyKitIn.h"
 
+#include <QElapsedTimer>
+
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <TopLoc_Location.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -31,6 +38,9 @@
 #include <QWaitCondition>
 #include <OSD_Parallel.hxx>
 #include <vector>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <QPointF>
 #include <QRegularExpression>
 
@@ -58,6 +68,15 @@ Sh cylX(double y, double z, double r, double x0, double x1) { return cylAt(gp_Pn
 Sh cylY(double x, double z, double r, double y0, double y1) { return cylAt(gp_Pnt(x, std::min(y0, y1), z), gp::DY(), r, std::abs(y1 - y0)); }
 Sh cylZ(double x, double y, double r, double z0, double z1) { return cylAt(gp_Pnt(x, y, std::min(z0, z1)), gp::DZ(), r, std::abs(z1 - z0)); }
 
+// merging faces after a boolean tidies flat parts, but on curved (lofted) faces it can take minutes: skipped there
+static bool hasFreeform(const Sh& s) {
+  for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) {
+    const GeomAbs_SurfaceType t = BRepAdaptor_Surface(TopoDS::Face(e.Current()), Standard_False).GetType();
+    if (t == GeomAbs_BSplineSurface || t == GeomAbs_BezierSurface || t == GeomAbs_OtherSurface) return true;
+  }
+  return false;
+}
+
 Sh fuse(const QVector<Sh>& v0) {
   QVector<Sh> v;
   for (const Sh& s : v0)
@@ -72,9 +91,13 @@ Sh fuse(const QVector<Sh>& v0) {
     f.SetArguments(a);
     f.SetTools(t);
     f.SetNonDestructive(Standard_True);  // inputs may be cached shapes used by other threads
+    f.SetUseOBB(Standard_True);
+    f.SetRunParallel(Standard_True);
     f.Build();
     if (f.IsDone()) {
-      f.SimplifyResult();
+      bool freeform = false;
+      for (const Sh& x : v) freeform = freeform || hasFreeform(x);
+      if (!freeform) f.SimplifyResult();
       return f.Shape();
     }
   } catch (const Standard_Failure&) {
@@ -98,9 +121,13 @@ Sh cut(const Sh& a, const QVector<Sh>& tools0) {
     c.SetArguments(aa);
     c.SetTools(t);
     c.SetNonDestructive(Standard_True);
+    c.SetUseOBB(Standard_True);
+    c.SetRunParallel(Standard_True);
     c.Build();
     if (c.IsDone()) {
-      c.SimplifyResult();
+      bool freeform = hasFreeform(a);
+      for (const Sh& x : tools0) freeform = freeform || (!x.IsNull() && hasFreeform(x));
+      if (!freeform) c.SimplifyResult();
       return c.Shape();
     }
   } catch (const Standard_Failure&) {
@@ -118,6 +145,8 @@ Sh common(const Sh& a, const Sh& b) {
     c.SetArguments(aa);
     c.SetTools(bb);
     c.SetNonDestructive(Standard_True);
+    c.SetUseOBB(Standard_True);
+    c.SetRunParallel(Standard_True);
     c.Build();
     if (c.IsDone()) return c.Shape();
   } catch (const Standard_Failure&) {
@@ -291,7 +320,8 @@ Sh shellOf(const Outline& o, double wall, double zBottom) {
 
 // ================================================================== wheels
 
-Sh rim(double dRim, double w, int hub, double tol, double hubIn, int spokes, int seats) {
+Sh rim(double dRim, double w, int hub, double tol, double hubIn, int spokes, int seats, int design) {
+  if (design > 0) return cut(rimDesign(dRim, w, hubIn, design, seats), rimBore(w, hub, tol, hubIn));
   const double R = dRim / 2, h = w / 2;
   QVector<Sh> parts;
   parts << cut(cylY(0, 0, R, -h, h), {cylY(0, 0, R - 2, -h - 1, h + 1)});
@@ -312,20 +342,7 @@ Sh rim(double dRim, double w, int hub, double tol, double hubIn, int spokes, int
   parts << cut(disc, holes);
   parts << cylY(0, 0, hr, -h - hubIn, h - 0.6);
   Sh r = fuse(parts);
-  QVector<Sh> bore;
-  const double y0 = -h - hubIn;
-  if (hub == HubTT) {
-    // the yellow motor's shaft: 5.4 round with flats 3.7 apart, 9 long; an M2 screw holds the wheel on
-    Sh d = common(cylY(0, 0, 2.7 + tol / 2, y0 - 1, y0 + 9.2), box(-1.85 - tol / 2, y0 - 2, -5, 1.85 + tol / 2, y0 + 10, 5));
-    bore << d << cylY(0, 0, 1.1, y0, h + 1) << cylY(0, 0, 2.6, h - 2.5, h + 1);
-  } else if (hub == HubN20) {
-    Sh d = common(cylY(0, 0, 1.5 + tol / 2, y0 - 1, y0 + 8), box(-5, y0 - 2, -5, 1.0 + tol / 2, y0 + 10, 5));
-    bore << d << cylY(0, 0, 1.0, y0, h + 1) << cylY(0, 0, 1.7 + tol / 2, h - 6, h + 1);
-  } else {
-    // free wheel on an M3 screw; the head sits in a recess on the outer face
-    bore << cylY(0, 0, 1.7 + tol / 2, y0 - 1, h + 1) << cylY(0, 0, 3.2, h - 2.6, h + 1);
-  }
-  return cut(r, bore);
+  return cut(r, rimBore(w, hub, tol, hubIn));
 }
 
 Sh tire(double dRim, double d, double w, int style) {
@@ -604,20 +621,34 @@ static bool memoHas(const QString& key) {
 
 // ================================================================== kit settings
 
-QStringList vehicleIds() { return {"car", "truck", "moto", "digger"}; }
+QStringList vehicleIds() { return {"car", "pickup", "truck", "moto", "digger"}; }
 
 QString vehicleName(const QString& id) {
+  if (id == "pickup") return "รถกระบะ 4 ประตู";
   if (id == "truck") return "รถบรรทุกสิบล้อ";
   if (id == "moto") return "รถมอเตอร์ไซค์ (สกูตเตอร์)";
   if (id == "digger") return "รถแมคโคร (รถขุด)";
   return "รถยนต์";
 }
 
+QString mainMat(const QString& veh) {
+  if (veh == "truck" || veh == "digger") return "abs_yellow";
+  if (veh == "pickup") return "pla_bronze";
+  return "abs_red";
+}
+
+QString colourOf(const Feature& f) {
+  const QString slot = f.s("slot");
+  const QString key = slot == "body" ? "paint" : slot == "trim" ? "trim" : slot == "rim" ? "rimc" : QString();
+  const QString v = key.isEmpty() ? QString() : f.s(key);
+  return v.isEmpty() ? f.s("mat", "abs_white") : v;
+}
+
 QStringList controlNames() {
   return {"ไม่ใส่วงจร (เข็นเล่น)", "รีโมทวิทยุ 2.4GHz", "ESP32 คุมด้วยมือถือ (Wi-Fi)", "Arduino Nano + บลูทูธ"};
 }
 
-QStringList keys() { return {"veh", "ctl", "sc", "tol", "bed", "exp", "dump", "trainer", "kit"}; }
+QStringList keys() { return {"veh", "ctl", "sc", "tol", "bed", "exp", "dump", "trainer", "style", "kit"}; }
 
 Feature defaults(const QString& veh) {
   Feature f;
@@ -631,6 +662,7 @@ Feature defaults(const QString& veh) {
   f.P["exp"] = 0;
   f.P["dump"] = 1;
   f.P["trainer"] = 1;
+  f.P["style"] = 0;
   return f;
 }
 
@@ -645,7 +677,8 @@ Cfg cfgOf(const Feature& f) {
   c.exp = f.p("exp") > 0.5;
   c.dump = f.p("dump", 1) > 0.5;
   c.trainer = f.p("trainer", 1) > 0.5;
-  c.key = QString("%1|%2|%3|%4|%5|%6").arg(c.veh).arg(c.ctl).arg(c.s, 0, 'f', 4).arg(c.tol, 0, 'f', 3).arg(c.dump).arg(c.trainer);
+  c.style = std::clamp(int(std::lround(f.p("style", 0))), 0, 2);
+  c.key = QString("%1|%2|%3|%4|%5|%6|%7").arg(c.veh).arg(c.ctl).arg(c.s, 0, 'f', 4).arg(c.tol, 0, 'f', 3).arg(c.dump).arg(c.trainer).arg(c.style);
   return c;
 }
 
@@ -658,6 +691,8 @@ Part& add(Plan& p, const QString& role, int i, const QString& title, const QStri
   pt.it.mat = mat;
   pt.it.printed = printed;
   pt.it.note = note;
+  // the vehicle's own colour follows the body colour picked in the kit panel (lamps keep theirs)
+  if (printed && mat == mainMat(p.c.veh) && !role.startsWith("lamp")) pt.it.slot = "body";
   const QString key = p.c.key + "|" + role + "|" + QString::number(i);
   pt.key = key;
   pt.make = [key, make] { return memo(key, make); };
@@ -687,7 +722,8 @@ void fixTo(Plan& p, const QString& role, int i, const QString& baseRole, int bas
 Plan plan(const Feature& kit) {
   Plan p;
   p.c = cfgOf(kit);
-  if (p.c.veh == "truck") truck(p);
+  if (p.c.veh == "pickup") pickup(p);
+  else if (p.c.veh == "truck") truck(p);
   else if (p.c.veh == "moto") moto(p);
   else if (p.c.veh == "digger") digger(p);
   else car(p);
@@ -725,7 +761,7 @@ gp_Vec explodeOf(const Feature& f) {
 }
 
 gp_Trsf placeOf(const Feature& f) { return frame(f.pl.o, f.pl.x, f.pl.n); }
-void warm(const QVector<Feature>& fs) {
+void warm(const QVector<Feature>& fs, const std::function<void(int, int)>& tick) {
   std::vector<Plan> plans;
   QHash<QString, int> byKey;
   struct Job {
@@ -754,12 +790,44 @@ void warm(const QVector<Feature>& fs) {
     }
   }
   if (jobs.size() < 2) return;
-  OSD_Parallel::For(0, int(jobs.size()), [&](int j) {
-    try {
-      plans[jobs[j].plan].parts[jobs[j].part].make();
-    } catch (...) {
-    }
+  // own worker threads, not OCCT's shared pool: booleans run parallel loops of their own, and a pool thread
+  // waiting inside one may pick up another part that waits for the part it is making (a deadlock)
+  std::atomic<int> done{0}, next{0};
+  auto run = [&] {
+    const int n = std::max(1, std::min<int>(int(jobs.size()), int(std::thread::hardware_concurrency())));
+    std::vector<std::thread> ws;
+    for (int w = 0; w < n; ++w)
+      ws.emplace_back([&] {
+        for (int j = next++; j < int(jobs.size()); j = next++) {
+          try {
+            plans[jobs[j].plan].parts[jobs[j].part].make();
+          } catch (...) {
+          }
+          ++done;
+        }
+      });
+    for (std::thread& t : ws) t.join();
+  };
+  if (!tick) {
+    run();
+    return;
+  }
+  // the window keeps drawing (and says how far it got) while the parts are made on other threads
+  std::atomic<bool> fin{false};
+  std::thread th([&] {
+    run();
+    fin = true;
   });
+  auto last = std::chrono::steady_clock::now();
+  while (!fin) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    if (std::chrono::steady_clock::now() - last > std::chrono::milliseconds(120)) {
+      tick(done, int(jobs.size()));
+      last = std::chrono::steady_clock::now();
+    }
+  }
+  th.join();
+  tick(int(jobs.size()), int(jobs.size()));
 }
 TopoDS_Shape shape(const Feature& f, QString* err) {
   Plan p = plan(f);
@@ -784,23 +852,47 @@ TopoDS_Shape shape(const Feature& f, QString* err) {
   return s.Moved(TopLoc_Location(t));
 }
 
+// a close box quickly: flat and round faces give it exactly; for curved bodies (lofts) the control points reach
+// further out, so those are measured on a coarse mesh instead (an exact box of a loft takes seconds)
+static Bnd_Box tightBox(const Sh& s) {
+  Bnd_Box bb;
+  BRepBndLib::Add(s, bb, Standard_False);
+  bool curved = false;
+  for (TopExp_Explorer e(s, TopAbs_FACE); e.More() && !curved; e.Next()) {
+    const GeomAbs_SurfaceType t = BRepAdaptor_Surface(TopoDS::Face(e.Current()), Standard_False).GetType();
+    curved = t == GeomAbs_BSplineSurface || t == GeomAbs_BezierSurface || t == GeomAbs_OtherSurface;
+  }
+  if (!curved) return bb;
+  BRepMesh_IncrementalMesh(s, 0.15, Standard_False, 0.5, Standard_False);
+  Bnd_Box m;
+  BRepBndLib::Add(s, m, Standard_True);
+  return m.IsVoid() ? bb : m;
+}
+
 TopoDS_Shape printShape(const Feature& f) {
   Plan p = plan(f);
   const Part* pt = partOf(p, f);
   if (!pt) return Sh();
   Sh s = pt->make();
   if (s.IsNull()) return s;
-  s = xf(s, pt->print);
-  Bnd_Box bb;
-  BRepBndLib::Add(s, bb);
+  s = s.Moved(TopLoc_Location(pt->print));  // placed, not copied (a copy of a curved body is slow)
+  const Bnd_Box bb = tightBox(s);
   if (bb.IsVoid()) return s;
   double x0, y0, z0, x1, y1, z1;
   bb.Get(x0, y0, z0, x1, y1, z1);
-  return xf(s, mv(-(x0 + x1) / 2, -(y0 + y1) / 2, -z0));
+  return s.Moved(TopLoc_Location(mv(-(x0 + x1) / 2, -(y0 + y1) / 2, -z0)));
 }
 
 QStringList problems(const Feature& kit) {
   Plan p = plan(kit);
+  // the same kit asked again (the panel is drawn often): the answer is kept
+  static QMutex mx;
+  static QHash<QString, QStringList> done;
+  const QString key = p.c.key + QString("|bed%1").arg(p.c.bed, 0, 'f', 1);
+  {
+    QMutexLocker l(&mx);
+    if (done.contains(key)) return done[key];
+  }
   QStringList out = p.notes;
   for (const Part& pt : p.parts) {
     if (!pt.it.printed) continue;
@@ -812,16 +904,25 @@ QStringList problems(const Feature& kit) {
       out << pt.it.title + ": สร้างไม่สำเร็จ";
       continue;
     }
-    Bnd_Box bb;
-    BRepBndLib::Add(s, bb);
+    const Bnd_Box bb = tightBox(s);
     double x0, y0, z0, x1, y1, z1;
     bb.Get(x0, y0, z0, x1, y1, z1);
     double a = x1 - x0, b = y1 - y0;
-    if (std::min(a, b) > p.c.bed || std::max(a, b) > p.c.bed * std::sqrt(2.0) - 5)
+    // does the footprint fit the bed square at some angle? (5 mm kept clear at the edge)
+    auto fitsAt = [&](double deg) {
+      const double t = deg * M_PI / 180, c = std::cos(t), s = std::sin(t), S = p.c.bed - 5;
+      return a * c + b * s <= S && a * s + b * c <= S;
+    };
+    bool fits = false;
+    for (int deg = 0; deg <= 90 && !fits; ++deg) fits = fitsAt(deg);
+    if (!fits)
       out << QString("%1 ใหญ่ %2 × %3 มม. เกินฐานพิมพ์ %4 มม.").arg(pt.it.title).arg(qRound(a)).arg(qRound(b)).arg(qRound(p.c.bed));
     else if (std::max(a, b) > p.c.bed)
       out << QString("%1 ยาว %2 มม. — วางแนวทแยงบนฐานพิมพ์").arg(pt.it.title).arg(qRound(std::max(a, b)));
   }
+  QMutexLocker l(&mx);
+  if (done.size() > 200) done.clear();
+  done[key] = out;
   return out;
 }
 

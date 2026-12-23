@@ -6,6 +6,8 @@
 // (x forward, y left, z up, ground at z = 0) and placed on the step's plane.
 #pragma once
 
+#include <functional>
+
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -26,6 +28,7 @@ struct Item {
   QString mat;            // material id
   bool printed = true;    // printed (else bought: motors, boards, battery)
   QString note;           // how to print it / what to buy
+  QString slot;           // which colour of the kit panel paints it: body, trim, rim ("" = its own colour)
 };
 
 struct JointSpec {
@@ -53,12 +56,15 @@ QVector<Item> items(const Feature& kit);
 QVector<JointSpec> joints(const Feature& kit);     // kit coordinates (assembled)
 gp_Vec explodeOf(const Feature& f);                // how far the part moves out in the exploded view (kit coordinates)
 TopoDS_Shape shape(const Feature& f, QString* err = nullptr);  // the part, placed on the step's plane
-void warm(const QVector<Feature>& fs);
+// builds the parts on all cores; with a tick, the calling thread calls it now and then (done, total) while it waits
+void warm(const QVector<Feature>& fs, const std::function<void(int, int)>& tick = {});
 gp_Trsf placeOf(const Feature& f);                 // kit coordinates -> where the step stands             // make the kit parts among these steps on all cores (before a rebuild)
 TopoDS_Shape printShape(const Feature& f);         // the part lying the way it prints, on z = 0, in the middle
 QString report(const Feature& kit);                // html: parts to print, what to buy, wiring, steps
 QStringList problems(const Feature& kit);          // parts larger than the print bed ...
 QString sketch(const Feature& kit);                // Arduino code for the chosen board ("" for radio / none)
 QString sketchName(const Feature& kit);            // e.g. "changcad_car_esp32.ino"
+QString mainMat(const QString& veh);               // the body colour a vehicle starts with
+QString colourOf(const Feature& f);                // a kit part's colour: its slot's colour from the kit panel, or its own
 
 }  // namespace Kit

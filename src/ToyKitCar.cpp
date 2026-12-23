@@ -5,116 +5,6 @@
 #include <cmath>
 
 namespace Kit {
-namespace {
-
-const char* sideName(int side) { return side > 0 ? "ซ้าย" : "ขวา"; }
-
-// ---------------------------------------------------------------- front steering axle
-// Knuckles turn on M3 kingpins between the chassis and a cap; their arms behind the axle are tied
-// by a rod that an upside-down SG90 servo pushes left and right through a pin in a slot.
-struct Steer {
-  double xf = 0, ky = 0, zc = 0, pt = 0, pb = 0, yin = 0, tol = 0.2, s = 1;
-  double arm = 14, horn = 14;
-  double zb() const { return pt + 0.5; }
-  double zt() const { return zc + 6; }
-  double xs() const { return xf - arm - horn; }   // servo shaft
-  double zo() const { return pt + 16.8; }         // servo top face (it hangs upside down)
-  gp_Trsf servoAt() const { return mv(xs(), 0, zo()) * rotX(180); }
-  double postY() const { return std::max(9.0, ky - 15); }
-
-  Sh knuckle(int side) const {
-    const double y = side * ky, z0 = zb(), z1 = zt();
-    Sh boss = cylZ(xf, y, 5, z0, z1);
-    Sh low = box(xf - 5, y - 5, z0, xf, y + 5, z0 + 4);
-    Sh armS = prism({{xf, y - 4, 0}, {xf - arm, y - 3.2, 3.2}, {xf - arm, y + 3.2, 3.2}, {xf, y + 4, 0}}, 2, z0, z0 + 4);
-    const double yOut = side * (yin - 1);
-    Sh stub = box(xf - 4.5, std::min(y, yOut), zc - 4.5, xf + 4.5, std::max(y, yOut), zc + 4.5);
-    Sh k = fuse({boss, low, armS, stub});
-    return cut(k, {cylZ(xf, y, 1.6 + tol / 2, z0 - 1, z1 + 1), cylY(xf, zc, 1.3, y - 20, y + 20),
-                   cylZ(xf - arm, y, 1.6 + tol / 2, z0 - 1, z0 + 5)});
-  }
-  Sh cap() const {
-    const double z0 = zt() + 0.5;
-    Sh c = prism({{xf - 5, -ky - 5, 4}, {xf + 5, -ky - 5, 4}, {xf + 5, ky + 5, 4}, {xf - 5, ky + 5, 4}}, 2, z0, z0 + 3.5);
-    return cut(c, {cylZ(xf, ky, 1.6 + tol / 2, z0 - 1, z0 + 5), cylZ(xf, -ky, 1.6 + tol / 2, z0 - 1, z0 + 5),
-                   cylZ(xf, postY(), 1.7, z0 - 1, z0 + 5), cylZ(xf, -postY(), 1.7, z0 - 1, z0 + 5)});
-  }
-  Sh tieRod() const {
-    const double x = xf - arm, z0 = pt + 4.8;
-    Sh r = prism({{x - 2.5, -ky - 3.5, 2.5}, {x + 2.5, -ky - 3.5, 2.5}, {x + 2.5, ky + 3.5, 2.5}, {x - 2.5, ky + 3.5, 2.5}}, 2, z0, z0 + 3);
-    Sh bar = box(x - 2.5, -8, z0, x + 2.5, 8, z0 + 3);
-    Sh pad = box(x - 4.5, -4.5, z0, x + 3, 4.5, z0 + 3);
-    r = fuse({r, bar, pad});
-    // a slot for the servo arm's pin (the pin swings a little along x)
-    Sh slot = fuse({box(x - 3.2, -1.7 - tol / 2, z0 - 1, x + 1, 1.7 + tol / 2, z0 + 4), cylZ(x - 3.2, 0, 1.7 + tol / 2, z0 - 1, z0 + 4),
-                    cylZ(x + 1, 0, 1.7 + tol / 2, z0 - 1, z0 + 4)});
-    return cut(r, {slot, cylZ(x, ky, 1.6 + tol / 2, z0 - 1, z0 + 4), cylZ(x, -ky, 1.6 + tol / 2, z0 - 1, z0 + 4)});
-  }
-  // what the chassis needs: lugs under the knuckles, posts for the cap, posts for the servo
-  Sh chassisAdd(bool servoPosts) const {
-    QVector<Sh> v;
-    for (int sd : {1, -1}) {
-      v << prism({{xf - 6, sd * (ky - 12), 2}, {xf + 6, sd * (ky - 12), 2}, {xf + 6, sd * (ky + 5), 5}, {xf - 6, sd * (ky + 5), 5}}, 2, pb, pt);
-      v << cylZ(xf, sd * postY(), 4, pt - 0.1, zt() + 0.5);
-    }
-    if (servoPosts) {
-      v << box(xs() - 12, -5.5, pt - 0.1, xs() - 6.4, 5.5, zo() + 4.3);
-      v << box(xs() + 17.4, -5.5, pt - 0.1, xs() + 23, 5.5, zo() + 4.3);
-    } else {
-      v << cylZ(xs() + horn, 0, 3.5, pt - 0.1, pt + 4.6);
-    }
-    return fuse(v);
-  }
-  QVector<Sh> chassisHoles() const {
-    QVector<Sh> v;
-    for (int sd : {1, -1}) {
-      v << cylZ(xf, sd * ky, 1.6 + tol / 2, pb - 1, pt + 1);
-      v << cylZ(xf, sd * postY(), 1.3, pt + 2, zt() + 1);
-    }
-    v << cylZ(xs() - 8.4, 0, 0.9, pt + 5, zo() + 5) << cylZ(xs() + 19.4, 0, 0.9, pt + 5, zo() + 5);
-    v << cylZ(xs() + horn, 0, 1.3, pt + 0.5, pt + 6);
-    return v;
-  }
-  void add(Plan& p, double s) const {
-    const Steer me = *this;
-    for (int k = 0; k < 2; ++k) {
-      const int sd = k == 0 ? 1 : -1;
-      Kit::add(p, "knuckle", k, QString("ดุมเลี้ยว ") + sideName(sd), "abs_grey", true, [me, sd] { return me.knuckle(sd); },
-               gp_Vec(0, sd * 22 * s, 0), gp_Trsf(), "พิมพ์ทึบ 60% ขึ้นไป");
-    }
-    Kit::add(p, "cap", 0, "ฝาแกนเลี้ยว", "abs_grey", true, [me] { return me.cap(); }, gp_Vec(0, 0, 30 * s));
-    Kit::add(p, "tierod", 0, "คันส่งเลี้ยว", "abs_grey", true, [me] { return me.tieRod(); }, gp_Vec(0, 0, -25 * s));
-    JointSpec& k0 = joint(p, "knuckle", 0, Joint::Revolute, gp_Pnt(xf, ky, 0), gp::DZ());
-    k0.drive = true;
-    k0.speed = 10;
-    k0.lo = -25;
-    k0.hi = 25;
-    JointSpec& k1 = joint(p, "knuckle", 1, Joint::Revolute, gp_Pnt(xf, -ky, 0), gp::DZ());
-    k1.followRole = "knuckle";
-    k1.ratio = 1;
-    JointSpec& tr = joint(p, "tierod", 0, Joint::Slider, gp::Origin(), gp::DY());
-    tr.followRole = "knuckle";
-    tr.ratio = -arm;
-    if (p.c.ctl > 0) {
-      const gp_Trsf t = servoAt();
-      Kit::add(p, "servo", 0, "เซอร์โว SG90 (เลี้ยว)", "servo_blue", false, [t] { return xf_(servo(), t); }, gp_Vec(0, 0, 45 * s));
-      const double hl = horn;
-      Kit::add(p, "horn", 0, "แขนเซอร์โว", "abs_white", false, [t, hl] { return xf_(servoHorn(hl), t); }, gp_Vec(0, 0, 30 * s));
-      JointSpec& h = joint(p, "horn", 0, Joint::Revolute, gp_Pnt(xs(), 0, 0), gp::DZ());
-      h.followRole = "knuckle";
-      h.ratio = -arm / horn;
-      p.servos << "เลี้ยว";
-      buy(p, "สกรู M2×8 (หมุดแขนเซอร์โว)", 1);
-    }
-    buy(p, "สกรู M3×25 (แกนดุมเลี้ยว) + น็อตล็อก", 2);
-    buy(p, "สกรู M3×12 (คันส่งเลี้ยว) + น็อตล็อก", 2);
-    buy(p, "สกรู M3×8 (ฝาแกนเลี้ยว)", 2);
-  }
-  static Sh xf_(const Sh& sh, const gp_Trsf& t) { return Kit::xf(sh, t); }
-};
-
-
-}  // namespace
 
 // adds the motor (or the dummy block) and its bracket for one side
 void addDrive(Plan& p, const Drive& d, int side, int idx, const QString& where, double s) {
@@ -134,32 +24,16 @@ void addDrive(Plan& p, const Drive& d, int side, int idx, const QString& where, 
   buy(p, "สกรู M3×8 (ขายึดมอเตอร์กับแชสซี)", 2);
 }
 
-namespace {
-
 // a wheel: rim (+ tyres) turning on axis y at c; joints: drive or follow, maybe riding on a knuckle
-struct WheelSpec {
-  QString rimRole, tireRole, title;
-  int idx = 0, side = 1;
-  gp_Pnt c;
-  double dRim = 40, d = 60, w = 20;
-  int hub = HubM3, seats = 1, style = 0, spokes = 5;
-  double hubIn = 0, tol = 0.2;
-  QString baseRole;
-  int baseI = 0;
-  bool drive = false;
-  QString followRole;
-  int followI = 0;
-  double s = 1;
-};
-
 void addWheel(Plan& p, const WheelSpec& w, int& tireIdx) {
   const gp_Trsf t = mv(w.c.X(), w.c.Y(), w.c.Z()) * (w.side < 0 ? rotZ(180) : gp_Trsf());
-  const QString key = QString("rim|%1|%2|%3|%4|%5|%6|%7|%8").arg(w.dRim).arg(w.w).arg(w.hub).arg(w.tol).arg(w.hubIn).arg(w.spokes).arg(w.seats).arg(w.style);
+  const QString key = QString("rim|%1|%2|%3|%4|%5|%6|%7|%8|%9").arg(w.dRim).arg(w.w).arg(w.hub).arg(w.tol).arg(w.hubIn).arg(w.spokes).arg(w.seats).arg(w.style).arg(w.design);
   const WheelSpec ws = w;
   const gp_Vec out(0, w.side * 45 * w.s, 0);
-  add(p, w.rimRole, w.idx, "ล้อ" + w.title + " " + sideName(w.side), "abs_white", true,
-      [ws, t, key] { return xf(memo(key, [ws] { return rim(ws.dRim, ws.w, ws.hub, ws.tol, ws.hubIn, ws.spokes, ws.seats); }), t); }, out,
-      rotX(w.side > 0 ? -90 : 90), "พิมพ์หน้าล้อคว่ำลง");
+  Part& rp = add(p, w.rimRole, w.idx, "ล้อ" + w.title + " " + sideName(w.side), w.rimMat, true,
+                 [ws, t, key] { return xf(memo(key, [ws] { return rim(ws.dRim, ws.w, ws.hub, ws.tol, ws.hubIn, ws.spokes, ws.seats, ws.design); }), t); }, out,
+                 rotX(w.side > 0 ? -90 : 90), w.design == 1 || w.design == 4 ? "พิมพ์หน้าล้อคว่ำลง ก้านล้อพิมพ์แบบสะพาน (bridge) ไม่ต้องซัพพอร์ต" : "พิมพ์หน้าล้อคว่ำลง");
+  rp.it.slot = "rim";
   JointSpec& j = joint(p, w.rimRole, w.idx, Joint::Revolute, w.c, gp::DY());
   j.baseRole = w.baseRole;
   j.baseI = w.baseI;
@@ -185,8 +59,6 @@ void addWheel(Plan& p, const WheelSpec& w, int& tireIdx) {
   }
 }
 
-
-}  // namespace
 
 // the shell's glass: a thin skin just inside the walls where the windows are cut
 Sh glassOf(const Outline& o, double wall, const QVector<Sh>& windows) {
@@ -308,6 +180,8 @@ void car(Plan& p) {
     w.tol = tol;
     w.drive = true;
     w.s = s;
+    w.design = 4;  // five spokes, like a real car's alloy wheel
+    w.rimMat = "pla_silver";
     addWheel(p, w, tires);
   }
   int ft = 0;
@@ -330,6 +204,8 @@ void car(Plan& p) {
     w.baseI = k;
     w.followRole = "rimR";
     w.s = s;
+    w.design = 4;
+    w.rimMat = "pla_silver";
     addWheel(p, w, ft);
   }
   buy(p, "สกรู M3×35 (แกนล้อหน้า)", 2);
@@ -526,6 +402,8 @@ void truck(Plan& p) {
       w.tol = tol;
       w.drive = true;
       w.s = s;
+      w.design = 3;  // steel truck wheel: a disc with holes, hub ring and nuts
+      w.rimMat = "pla_silver";
       addWheel(p, w, tiresR);
     }
   int tiresF = 0;
@@ -550,6 +428,8 @@ void truck(Plan& p) {
     w.baseI = k;
     w.followRole = "rimR";
     w.s = s;
+    w.design = 3;
+    w.rimMat = "pla_silver";
     addWheel(p, w, tiresF);
   }
   buy(p, "สกรู M3×30 (แกนล้อหน้า)", 2);

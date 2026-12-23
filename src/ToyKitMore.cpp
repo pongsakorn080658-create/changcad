@@ -7,7 +7,6 @@
 namespace Kit {
 namespace {
 
-const char* sideName(int side) { return side > 0 ? "ซ้าย" : "ขวา"; }
 
 // a bar along a bent centre line in the XZ plane (half heights per point), across y0..y1
 Sh beam(const QVector<QPointF>& cl, const QVector<double>& hs, double y0, double y1, double r = 3) {
