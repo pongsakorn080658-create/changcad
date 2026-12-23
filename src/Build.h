@@ -363,6 +363,16 @@ bool curtainOpenCell(Feature& f, const Model& m, double s, double z, bool sillTo
 // the top / bottom brackets clamp the mullion to the beam above / below it: the beams found in the model (over the
 // mullion tops, or standing behind them), the mullions run on to touch a beam over / under them
 bool curtainClampEnds(Feature& f, const Model& m, QString* what);
+// the distance along a ray to the parts of the model (reach when none): glass 1 only glass, -1 none of it, 0 any;
+// farthest: the last face hit within reach, not the first
+double modelRay(const Model& m, const gp_Pnt& p, const gp_Dir& d, double reach, int glass, bool farthest);
+// a true stretch of a solid: cut across at P (square to D), the far side moved d along D and the gap filled with
+// the section there (d < 0: a slice d thick taken out); its proportions kept, not scaled
+TopoDS_Shape stretchShape(const TopoDS_Shape& s, const gp_Pnt& P, const gp_Dir& D, double d);
+// the face of a part at P (its outward normal D, as seen) pulled d mm: the step that made the part changed so it is
+// made that much longer (a panel's width / height / length or a run of its section, a wall's end or height, a
+// piece's solid stretched); idx = that step in m.feats
+bool stretchByFace(const Model& m, int body, gp_Pnt P, gp_Dir D, double d, int& idx, Feature& nf, QString* what);
 // put, change or take out (kind 0) the window of a cell
 void curtainSetVent(Feature& f, const CwLayout::Vent& v);
 // the glass of one cell taken out (on = false) or put back; side -1: every pane back

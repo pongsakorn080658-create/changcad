@@ -148,6 +148,7 @@ signals:
   void pickMany(QVector<int> ids, int mode);   // parts picked by a box or a click with Ctrl / Shift: 0 replace, 1 add, 2 toggle
   void contextAt(int body, QPoint global);    // right click (no drag) on a part or on empty space
   void stretchMember(int body, int end, double len);
+  void stretchFace(int body, gp_Pnt p, gp_Dir d, double dist);  // a face of a panel / wall / piece pulled dist mm
   void sectionChanged(int axis, int percent);  // the cut moved by the section tool (for the bottom bar)
   void planMoved(int planId, gp_Vec by);  // a CAD drawing moved by two points  // stretch / shorten a member at one end to a new length
   void divideAt(int feat, double x, double y);  // a click on a door / window frame with the divide tool (mm from its bottom left)

@@ -459,6 +459,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   });
   connect(view, &Viewer::transomPicked, this, [this] { fillProps(); });
   connect(view, &Viewer::stretchMember, this, &MainWindow::onStretch);
+  connect(view, &Viewer::stretchFace, this, [this](int body, gp_Pnt p, gp_Dir d, double dist) {
+    int idx = -1;
+    Feature nf;
+    QString what;
+    if (!Build::stretchByFace(model, body, p, d, dist, idx, nf, &what)) {
+      toast(what, true);
+      return;
+    }
+    pushUndo();
+    model.feats[idx] = nf;
+    rebuild();
+    const Feature* f = model.feat(nf.id);
+    if (f && !f->err.isEmpty()) toast(f->err, true);
+    else toast(what + " · Ctrl+Z ย้อนได้");
+  });
   connect(view, &Viewer::planMoved, this, &MainWindow::onPlanMoved);
   connect(view, &Viewer::addDim, this, [this](Dim d) {
     pushUndo();

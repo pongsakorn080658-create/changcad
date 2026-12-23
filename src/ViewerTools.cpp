@@ -1185,14 +1185,48 @@ bool Viewer::panelFinish(Feature& f, bool quiet) {
   gp_Dir eye(0, 0, -1);
   ray(rect().center(), o, eye);
   double W = 0, H = 0;
-  if (!Build::panelInFrame(bpath, bplane.n, eye, std::max(0.0, tp.value(pre + "gap", 2)), tp.value(pre + "in", 0), f.pl, W, H)) {
+  const double gap = std::max(0.0, tp.value(pre + "gap", 2)), t = f.p("t");
+  if (!Build::panelInFrame(bpath, bplane.n, eye, gap, 0, f.pl, W, H)) {
     if (!quiet) setStatus("กรอบเล็กเกินไป · คลิกมุมในของกรอบ 4 จุด (หรือ 2 มุมตรงข้ามแล้ว Enter)");
     return false;
   }
+  // how deep behind the frame's corners: as typed, a distance behind the glass, or on the beam / slab face
+  const int at = int(std::lround(tp.value(pre + "at")));
+  double D = tp.value(pre + "in", 0);
+  QString where;
+  if (at > 0) {
+    const gp_Pnt c = f.pl.o.Translated(gp_Vec(f.pl.x) * (W / 2) + gp_Vec(f.pl.y()) * (H / 2));
+    const gp_Dir back = f.pl.n.Reversed();
+    if (at == 1) {
+      // the back of the glass in the frame (the farthest glass face within reach)
+      const double g = Build::modelRay(*model, c.Translated(gp_Vec(f.pl.n) * 400), back, 1400, 1, true);
+      if (g < 1400) D = g - 400 + tp.value(pre + "gd", 50), where = QString(" · ห่างหลังกระจก %1 มม.").arg(fmt(tp.value(pre + "gd", 50)));
+      else where = " · ไม่พบกระจกในกรอบ (ใช้ระยะถอยแทน)";
+    } else {
+      const double b = Build::modelRay(*model, c.Translated(gp_Vec(back) * 1), back, 3000, -1, false);
+      if (b < 3000) D = 1 + b - t, where = QString(" · ชิดหน้าคาน (ลึกจากกรอบ %1 มม.)").arg(fmt(1 + b));
+      else where = " · ไม่พบคาน / พื้นหลังกรอบ (ใช้ระยะถอยแทน)";
+    }
+  }
+  f.pl.o.Translate(gp_Vec(f.pl.n) * -D);
+  // the edges fold back to the frame: 90° (a tray) or 45° (the flat smaller, the returns slanting out to the frame)
+  int rf = int(std::lround(tp.value(pre + "rf", 3)));
+  const double back = D;  // from the sheet's face to the frame
+  if (rf == 3) rf = back <= 5 ? 0 : back <= 150 ? 1 : 2;
+  QString e = tp.value(pre + "fold4", 0) > 0.5 ? ts.value(pre + "e", acp ? "25" : "20, 10") : QString("0");
+  if (rf == 1 && back > 5) e = QString("%1@-90").arg(fmt(back));
+  if (rf == 2 && back > 5 && W > 2 * back + 20 && H > 2 * back + 20) {
+    e = QString("%1@-45").arg(fmt(back * std::sqrt(2.0)));
+    f.pl.o.Translate(gp_Vec(f.pl.x) * back + gp_Vec(f.pl.y()) * back);
+    W -= 2 * back, H -= 2 * back;
+  } else if (rf == 2 && back > 5) {
+    e = QString("%1@-90").arg(fmt(back));
+    rf = 1;
+  }
   f.P["w"] = W;
   f.P["h"] = H;
-  QString e = tp.value(pre + "fold4", 0) > 0.5 ? ts.value(pre + "e", acp ? "25" : "20, 10") : QString("0");
   for (int i = 0; i < 4; ++i) f.S[QString("e%1").arg(i)] = e;
+  if (!quiet) setStatus(QString("แผ่น %1 × %2%3%4").arg(fmt(W), fmt(H), where, rf == 1 ? QString(" · ขอบพับ 90° กลับมาชนกรอบ") : rf == 2 ? QString(" · ขอบพับ 45° กลับมาชนกรอบ") : QString()));
   return true;
 }
 
@@ -1244,7 +1278,7 @@ QString Viewer::toolHintBuild() const {
   switch (cur) {
     case Tool::Move:
       return "คลิกชิ้นงาน แล้วคลิกจุดจับ (จุดสแนป) แล้วคลิกจุดที่จะวาง · พิมพ์ระยะ เช่น 1500 หรือ 1000,500,0 แล้ว Enter · "
-             "พิมพ์ r90 = หมุน 90° รอบแกน Z · rx90 / ry90 = รอบแกน X / Y · กด Ctrl = สลับเป็นคัดลอก (กดอีกครั้งกลับเป็นย้าย) · ลากชิ้นงานด้วยเมาส์ซ้ายในโหมดเลือกก็ย้ายได้";
+             "พิมพ์ r90 = หมุน 90° รอบแกน Z · rx90 / ry90 = รอบแกน X / Y · กด Ctrl = สลับเป็นคัดลอก (กดอีกครั้งกลับเป็นย้าย)";
     case Tool::Copy:
       return "คลิกชิ้นงาน แล้วคลิกจุดจับ แล้วคลิกจุดที่จะวางสำเนา · พิมพ์ 3000*4 = สำเนา 4 ชิ้นห่างกันชิ้นละ 3000 มม.";
     case Tool::Rotate:
@@ -1640,7 +1674,11 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
         }
         SnapPt s;
         gp_Pnt p = toolPoint(pos, bplane, &s);
-        if (mode == 1 && s.k != SnapPt::None && s.k != SnapPt::Grid && s.k != SnapPt::Free) p = s.p;  // a corner as it is
+        if (mode == 1) {
+          // the frame's corners as they are: no axis lock from the corner before (corners of a frame seen at an angle)
+          s = snapAt(pos, &bplane, nullptr);
+          if (s.k != SnapPt::None && s.k != SnapPt::Grid && s.k != SnapPt::Free) p = s.p;
+        }
         if (mode == 2 && bpath.size() >= 3) {
           Standard_Integer sx, sy;
           view->Convert(bpath[0].X(), bpath[0].Y(), bpath[0].Z(), sx, sy);
@@ -1923,14 +1961,15 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
       setStatus("คลิกใกล้ปลายชิ้นที่จะยืด/หดก่อน แล้วพิมพ์ความยาวใหม่");
       return true;
     }
-    // a plain number is the new length; +200 / -150 is how much longer / shorter
-    const double len = low.startsWith('+') || low.startsWith('-') ? strLen0 + n[0] : n[0];
+    // a plain number is the new length; +200 / -150 is how much longer / shorter (a face: always how far)
+    const double len = strEnd == 2 || low.startsWith('+') || low.startsWith('-') ? strLen0 + n[0] : n[0];
     const int b = strBody, e = strEnd;
     strBody = 0;
     strEnd = -1;
     clearPreview();
     clearPicks();
-    emit stretchMember(b, e, len);
+    if (e == 2) emit stretchFace(b, strP, strD, len - strLen0);
+    else emit stretchMember(b, e, len);
     return true;
   }
   // move / copy: distance, vector, array, rotation

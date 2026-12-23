@@ -1063,6 +1063,65 @@ static int selftest(const QString& outDir) {
                                             .arg(ok).arg(w).arg(me1).arg(c.me1).arg(reach).arg(hung).arg(moved));
       }
       {
+        // stretch by a face: a panel wider (its flanges as they were), a line-drawn panel's end run longer, a piece
+        // (solid of its own) truly stretched and shrunk, not scaled; the end of an open line has no flange folded in
+        Model sm;
+        Feature p;
+        p.type = FT::Panel;
+        p.S["kind"] = "sheet";
+        p.P["w"] = 600, p.P["h"] = 1000, p.P["t"] = 1.5;
+        for (int i = 0; i < 4; ++i) p.S[QString("e%1").arg(i)] = "20";
+        p.pl.n = gp_Dir(0, -1, 0), p.pl.x = gp_Dir(1, 0, 0);
+        p.body = sm.addBody("sheet", "alu_white");
+        p.id = sm.newId();
+        sm.feats.push_back(p);
+        Feature l;
+        l.type = FT::Panel;
+        l.S["kind"] = "acp";
+        l.S["sec"] = "0,0; 1000,0; 1000,500";
+        l.P["t"] = 4, l.P["len"] = 1200, l.P["fe"] = 25, l.P["pw"] = 0;
+        l.body = sm.addBody("acp", "acp_silver");
+        l.id = sm.newId();
+        sm.feats.push_back(l);
+        Feature b;
+        b.type = FT::Import;
+        b.body = sm.addBody("piece", "steel");
+        b.data = Model::shapeToText(BRepPrimAPI_MakeBox(gp_Pnt(5000, 0, 0), gp_Pnt(5100, 50, 1000)).Shape());
+        b.id = sm.newId();
+        sm.feats.push_back(b);
+        sm.rebuild();
+        auto vol = [&](int body) {
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(sm.shape.value(body), g);
+          return g.Mass();
+        };
+        int idx = -1;
+        Feature nf;
+        QString w;
+        const bool wide = Build::stretchByFace(sm, p.body, gp_Pnt(600, 0, 500), gp_Dir(1, 0, 0), 300, idx, nf, &w) && std::abs(nf.p("w") - 900) < 1e-6;
+        const bool left = Build::stretchByFace(sm, p.body, gp_Pnt(0, 0, 500), gp_Dir(-1, 0, 0), 100, idx, nf, &w) && std::abs(nf.p("w") - 700) < 1e-6 &&
+                          std::abs(nf.pl.o.X() + 100) < 1e-6;
+        const bool run = Build::stretchByFace(sm, l.body, gp_Pnt(0, 0, 600), gp_Dir(-1, 0, 0), 200, idx, nf, &w) &&
+                         Build::panelSection(nf).first().x() < -199;
+        // the flat of the line panel: flanges top and bottom only (its two ends follow the line)
+        const QVector<Build::Flat> fl = Build::flatPieces(sm.feats[1], &sm);
+        const bool ends = !fl.isEmpty() && fl[0].box.width() < 1500 + 1 && fl[0].box.height() > 1200;
+        const double v0 = vol(b.body);
+        const bool longer = Build::stretchByFace(sm, b.body, gp_Pnt(5050, 25, 1000), gp_Dir(0, 0, 1), 500, idx, nf, &w);
+        const TopoDS_Shape s1 = Model::textToShape(nf.data);
+        GProp_GProps g1;
+        BRepGProp::VolumeProperties(s1, g1);
+        const bool shorter = Build::stretchByFace(sm, b.body, gp_Pnt(5050, 25, 500), gp_Dir(0, 0, 1), -300, idx, nf, &w);
+        GProp_GProps g2;
+        BRepGProp::VolumeProperties(Model::textToShape(nf.data), g2);
+        const bool solid = std::abs(g1.Mass() - v0 * 1.5) < 1 && std::abs(g2.Mass() - v0 * 0.7) < 1;
+        check(wide && left && run && ends && longer && shorter && solid,
+              QString("stretch by a face: panel wider %1, from its left %2, line panel's end run %3, open ends unflanged %4 (flat %5 x %6), "
+                      "piece longer %7 shorter %8 volumes %9 / %10 / %11")
+                  .arg(wide).arg(left).arg(run).arg(ends).arg(fl.isEmpty() ? 0 : fl[0].box.width()).arg(fl.isEmpty() ? 0 : fl[0].box.height())
+                  .arg(longer).arg(shorter).arg(v0).arg(g1.Mass()).arg(g2.Mass()));
+      }
+      {
         // a copy that cannot repeat its original's steps (the glass of a wall alone) is still a part of its own
         Model qm;
         Feature f = cwF(qm, 0, 0);
@@ -1425,7 +1484,7 @@ static int selftest(const QString& outDir) {
           for (const QPointF& q : fl1[1].holes[0]) hp << q;
           holeW = hp.boundingRect().width();
         }
-        check(pcs.size() == 10 && fl0.size() == 10 && std::abs(fl0[0].box.width() - 1042) < 0.6 && std::abs(fl0[0].box.height() - 1545) < 0.6 &&
+        check(pcs.size() == 10 && fl0.size() == 10 && std::abs(fl0[0].box.width() - 1017) < 0.6 && std::abs(fl0[0].box.height() - 1545) < 0.6 &&
                   ups == 6 && rails == 15 && listed == 21 && frameShape && pm.shape.contains(col.body) && g1.Mass() < g0.Mass() - 1000 &&
                   holes == 2 && std::abs(holeW - 320) < 1 && pm.feats[0].err.isEmpty() && pm.feats[2].err.isEmpty(),
               QString("composite along a line: %1 panels, flat %2 x %3 · frame %4 uprights %5 rails, cut list %6 · cut around column: "

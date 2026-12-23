@@ -2859,6 +2859,211 @@ bool curtainOpenCell(Feature& f, const Model& m, double s, double z, bool sillTo
   return true;
 }
 
+double modelRay(const Model& m, const gp_Pnt& p, const gp_Dir& d, double reach, int glass, bool farthest) {
+  Bnd_Box rb;
+  rb.Add(p);
+  rb.Add(p.Translated(gp_Vec(d) * reach));
+  const gp_Lin L(p, d);
+  double best = farthest ? -1 : reach;
+  for (auto it = m.shape.constBegin(); it != m.shape.constEnd(); ++it) {
+    if (it.value().IsNull()) continue;
+    const Body* bd = nullptr;
+    for (const Body& q : m.bodies)
+      if (q.id == it.key()) bd = &q;
+    if (bd && !bd->visible) continue;
+    const bool isGlass = bd && bd->mat.contains("glass");
+    if ((glass > 0 && !isGlass) || (glass < 0 && isGlass)) continue;
+    TopoDS_Shape s = it.value();
+    if (bd && bd->place.Form() != gp_Identity) s = s.Moved(TopLoc_Location(bd->place));
+    Bnd_Box b;
+    BRepBndLib::Add(s, b);
+    if (b.IsVoid() || b.IsOut(rb)) continue;
+    IntCurvesFace_ShapeIntersector x;
+    x.Load(s, 0.01);
+    x.Perform(L, 0.0, reach);
+    if (!x.IsDone()) continue;
+    for (int i = 1; i <= x.NbPnt(); ++i) best = farthest ? std::max(best, x.WParameter(i)) : std::min(best, x.WParameter(i));
+  }
+  return farthest ? (best < 0 ? reach : best) : best;
+}
+
+TopoDS_Shape stretchShape(const TopoDS_Shape& s, const gp_Pnt& P, const gp_Dir& D, double d) {
+  if (s.IsNull() || std::abs(d) < 1e-6) return s;
+  Bnd_Box bb;
+  BRepBndLib::Add(s, bb);
+  if (bb.IsVoid()) return s;
+  const double R = std::sqrt(bb.SquareExtent()) + std::abs(d) + 100;
+  gp_Dir u = perp(D), v = D.Crossed(u);
+  // everything beyond the plane through q along D (or before it)
+  auto half = [&](const gp_Pnt& q, bool beyond) {
+    const gp_Pnt c = q.Translated(gp_Vec(u) * -R + gp_Vec(v) * -R + (beyond ? gp_Vec(0, 0, 0) : gp_Vec(D) * -2 * R));
+    return block(c, u, v, D, 2 * R, 2 * R, 2 * R);
+  };
+  auto common = [](const TopoDS_Shape& a, const TopoDS_Shape& b) {
+    BRepAlgoAPI_Common op(a, b);
+    return op.HasErrors() ? TopoDS_Shape() : op.Shape();
+  };
+  const TopoDS_Shape far = common(s, half(P, true));
+  if (far.IsNull()) return s;
+  QVector<TopoDS_Shape> parts;
+  if (d > 0) {
+    const TopoDS_Shape near = common(s, half(P, false));
+    if (near.IsNull()) return s;
+    parts << near << far;
+    gp_Trsf t;
+    t.SetTranslation(gp_Vec(D) * d);
+    parts.last() = far.Moved(TopLoc_Location(t));
+    // the filling: the far part's faces on the cut, pushed back over the gap
+    const gp_Pln pl(P, D);
+    for (TopExp_Explorer e(far, TopAbs_FACE); e.More(); e.Next()) {
+      const TopoDS_Face fc = TopoDS::Face(e.Current());
+      Plane3 fp;
+      if (!Model::facePlane(fc, fp) || std::abs(fp.n.Dot(D)) < 0.999 || pl.Distance(fp.o) > 1e-3) continue;
+      parts << BRepPrimAPI_MakePrism(fc, gp_Vec(D) * d).Shape();
+    }
+  } else {
+    const double e = -d;
+    const TopoDS_Shape near = common(s, half(P.Translated(gp_Vec(D) * -e), false));
+    if (near.IsNull()) return s;
+    gp_Trsf t;
+    t.SetTranslation(gp_Vec(D) * -e);
+    parts << near << far.Moved(TopLoc_Location(t));
+  }
+  // one solid where they fuse, else kept side by side
+  TopoDS_Shape out = parts[0];
+  for (int i = 1; i < parts.size(); ++i) {
+    BRepAlgoAPI_Fuse op(out, parts[i]);
+    if (op.HasErrors()) return compound(parts);
+    out = op.Shape();
+  }
+  return out;
+}
+
+bool stretchByFace(const Model& m, int body, gp_Pnt P, gp_Dir D, double d, int& idx, Feature& nf, QString* what) {
+  auto fail = [&](const QString& w) {
+    if (what) *what = w;
+    return false;
+  };
+  if (std::abs(d) < 0.05) return fail("ระยะเท่าเดิม");
+  for (const Body& b : m.bodies)
+    if (b.id == body && b.place.Form() != gp_Identity) {
+      const gp_Trsf inv = b.place.Inverted();
+      P.Transform(inv);
+      D.Transform(inv);
+    }
+  idx = -1;
+  for (int i = 0; i < m.feats.size() && idx < 0; ++i)
+    if (!m.feats[i].off && m.feats[i].body == body && m.feats[i].type != FT::Cut && m.feats[i].type != FT::Move) idx = i;
+  if (idx < 0) return fail("หาขั้นตอนที่สร้างชิ้นนี้ไม่พบ");
+  nf = m.feats[idx];
+  Feature& f = nf;
+  const QString by = d > 0 ? QString("ยืด %1 มม.").arg(d, 0, 'f', 0) : QString("หด %1 มม.").arg(-d, 0, 'f', 0);
+  switch (f.type) {
+    case FT::Panel: {
+      if (f.S.contains("sec")) {
+        const gp_Vec E = gp_Vec(f.pl.n) * (f.p("dir", 1) >= 0 ? 1 : -1);
+        const double de = gp_Vec(D).Dot(E);
+        if (std::abs(de) > 0.9) {
+          const double len = f.p("len", 3000) + d;
+          if (len < 5) return fail("หดจนไม่เหลือความยาว");
+          f.P["len"] = len;
+          if (de < 0) f.pl.o.Translate(E * -d);
+          if (what) *what = QString("แผ่น%1 ยาว %2 มม.").arg(by).arg(len, 0, 'f', 0);
+          return true;
+        }
+        // a run of the section at an end of the line: that end moved along its run
+        QVector<QPointF> pts = panelSection(f);
+        if (pts.size() < 2 || f.p("closed") > 0.5) return fail("หน้าตัดปิดรอบ: แก้ความยาวแต่ละช่วงในแผงค่า");
+        const QPointF uv = f.pl.uv(P);
+        const bool first = QLineF(uv, pts.first()).length() < QLineF(uv, pts.last()).length();
+        const QPointF a = first ? pts[0] : pts.last(), b = first ? pts[1] : pts[pts.size() - 2];
+        QPointF run = a - b;
+        const double rl = std::hypot(run.x(), run.y());
+        if (rl < 1e-6) return fail("ช่วงปลายสั้นเกินไป");
+        run /= rl;
+        const gp_Vec run3 = gp_Vec(f.pl.x) * run.x() + gp_Vec(f.pl.y()) * run.y();
+        if (std::abs(run3.Dot(gp_Vec(D))) < 0.7) return fail("คลิกหน้าที่ปลายแผ่น (ตามแนวเส้น) หรือขอบบน / ล่าง (ตามความยาว)");
+        if (rl + d < 5) return fail("หดจนช่วงปลายไม่เหลือ");
+        (first ? pts[0] : pts.last()) = a + run * d;
+        f.S["sec"] = panelSectionText(pts);
+        if (what) *what = QString("แผ่น%1 (ช่วงปลายยาว %2 มม.)").arg(by).arg(rl + d, 0, 'f', 0);
+        return true;
+      }
+      const double dx = gp_Vec(D).Dot(gp_Vec(f.pl.x)), dy = gp_Vec(D).Dot(gp_Vec(f.pl.y()));
+      if (std::abs(dx) > 0.9) {
+        const double w = f.p("w", 600) + d;
+        if (w < 5) return fail("หดจนไม่เหลือความกว้าง");
+        f.P["w"] = w;
+        if (dx < 0) f.pl.o.Translate(gp_Vec(f.pl.x) * -d);
+        if (what) *what = QString("แผ่น%1 กว้าง %2 มม. (ปีกพับเท่าเดิม)").arg(by).arg(w, 0, 'f', 0);
+        return true;
+      }
+      if (std::abs(dy) > 0.9) {
+        const double h = f.p("h", 1200) + d;
+        if (h < 5) return fail("หดจนไม่เหลือความสูง");
+        f.P["h"] = h;
+        if (dy < 0) f.pl.o.Translate(gp_Vec(f.pl.y()) * -d);
+        if (what) *what = QString("แผ่น%1 สูง %2 มม. (ปีกพับเท่าเดิม)").arg(by).arg(h, 0, 'f', 0);
+        return true;
+      }
+      return fail("หน้าแผ่น: เปลี่ยนความหนาในแผงค่า · คลิกขอบแผ่นเพื่อยืด");
+    }
+    case FT::Curtain:
+    case FT::Wall: {
+      if (f.pts.size() < 2) return fail("ไม่มีแนว");
+      if (std::abs(D.Dot(f.pl.n)) > 0.9) {
+        if (D.Dot(f.pl.n) < 0) return fail("ยืดลง: แก้ระดับฐานในแผงค่า · ยืดขึ้นคลิกหน้าบน");
+        f.h = std::max(10.0, f.h + d);
+        if (what) *what = QString("%1 สูง %2 มม.").arg(by).arg(f.h, 0, 'f', 0);
+        return true;
+      }
+      const QPointF uv = f.pl.uv(P);
+      const bool first = QLineF(uv, f.pts.first()).length() < QLineF(uv, f.pts.last()).length();
+      const QPointF a = first ? f.pts[0] : f.pts.last(), b = first ? f.pts[1] : f.pts[f.pts.size() - 2];
+      QPointF run = a - b;
+      const double rl = std::hypot(run.x(), run.y());
+      if (rl < 1e-6) return fail("ช่วงปลายสั้นเกินไป");
+      run /= rl;
+      const gp_Vec run3 = gp_Vec(f.pl.x) * run.x() + gp_Vec(f.pl.y()) * run.y();
+      if (std::abs(run3.Dot(gp_Vec(D))) < 0.7) return fail("คลิกหน้าที่ปลายแนว (ยืดตามแนว) หรือหน้าบน (ยืดขึ้น)");
+      if (rl + d < 50) return fail("หดจนช่วงปลายไม่เหลือ");
+      (first ? f.pts[0] : f.pts.last()) = a + run * d;
+      if (what) *what = QString("%1 (ช่วงปลายยาว %2 มม.)").arg(by).arg(rl + d, 0, 'f', 0);
+      return true;
+    }
+    case FT::Import: {
+      TopoDS_Shape s = Model::textToShape(f.data);
+      if (s.IsNull()) return fail("อ่านชิ้นนี้ไม่ได้");
+      if (f.trsf.Form() != gp_Identity) {
+        const gp_Trsf inv = f.trsf.Inverted();
+        P.Transform(inv);
+        D.Transform(inv);
+      }
+      // cut across its middle (what is near either end stays as far from that end)
+      {
+        Bnd_Box bb;
+        BRepBndLib::Add(s, bb);
+        double x0, y0, z0, x1, y1, z1, lo = 1e300, hi = -1e300;
+        bb.Get(x0, y0, z0, x1, y1, z1);
+        for (double x : {x0, x1})
+          for (double y : {y0, y1})
+            for (double z : {z0, z1}) {
+              const double q = gp_Vec(gp_Pnt(0, 0, 0), gp_Pnt(x, y, z)).Dot(gp_Vec(D));
+              lo = std::min(lo, q), hi = std::max(hi, q);
+            }
+        const double at = gp_Vec(gp_Pnt(0, 0, 0), P).Dot(gp_Vec(D));
+        P.Translate(gp_Vec(D) * ((lo + hi) / 2 - at));
+      }
+      const TopoDS_Shape out = stretchShape(s, P, D, d);
+      if (out.IsNull() || out.IsSame(s)) return fail("ยืดชิ้นนี้ไม่สำเร็จ");
+      f.data = Model::shapeToText(out);
+      if (what) *what = QString("ชิ้นงาน%1 (ยืดจริง ไม่ขยายสัดส่วน)").arg(by);
+      return true;
+    }
+    default: return fail("ชิ้นนี้ยืด/หดด้วยค่าในแผงค่า (ความยาว / ขนาด)");
+  }
+}
+
 bool curtainClampEnds(Feature& f, const Model& m, QString* what) {
   const CwLayout c = curtainLayout(f, m);
   if (c.unit || c.sides.isEmpty()) {
@@ -4456,9 +4661,21 @@ static Parts sectionPanel(const Feature& f) {
         all.push_back(prism(band(sub, 0, t * side), pc.z0, pc.z1 - pc.z0));
         continue;
       }
-      // one solid per panel: a tray as deep as the flange, its inside taken out
+      // one solid per panel: a tray as deep as the flange, its inside taken out; at the two ends of an open line no
+      // flange unless asked (the line drawn does not turn there)
+      const bool endFl = f.p("fend") > 0.5 || l.closed;
+      const bool atStart = !endFl && pc.s0 < 1e-6, atEnd = !endFl && pc.s1 > l.L - 1e-6;
       const TopoDS_Shape tray = prism(band(sub, 0, fe * side), pc.z0, pc.z1 - pc.z0);
-      const TopoDS_Shape in = prism(band(l.sub(pc.s0 + t, pc.s1 - t), t * side, (fe + 1) * side), pc.z0 + t, pc.z1 - pc.z0 - 2 * t);
+      QVector<QPointF> inl = l.sub(pc.s0 + (atStart ? 0 : t), pc.s1 - (atEnd ? 0 : t));
+      auto stretchEnd = [](QVector<QPointF>& q, bool first) {
+        if (q.size() < 2) return;
+        const QPointF a = first ? q[0] : q.last(), b = first ? q[1] : q[q.size() - 2];
+        const double d = QLineF(a, b).length();
+        if (d > 1e-9) (first ? q[0] : q.last()) = a + (a - b) / d * 2;
+      };
+      if (atStart) stretchEnd(inl, true);
+      if (atEnd) stretchEnd(inl, false);
+      const TopoDS_Shape in = prism(band(inl, t * side, (fe + 1) * side), pc.z0 + t, pc.z1 - pc.z0 - 2 * t);
       if (tray.IsNull()) continue;
       TopoDS_Shape one = tray;
       if (!in.IsNull()) {
@@ -4938,6 +5155,10 @@ QVector<Flat> flatPieces(const Feature& f, const Model* m) {
   for (const SecPiece& pc : ps) {
     Flat fl;
     fl.skipped = skipped;
+    // no flange at the two ends of an open line (unless asked): the face runs to the end there
+    const bool endFl = f.p("fend") > 0.5 || l.closed;
+    const bool noL = !endFl && pc.s0 < 1e-6, noR = !endFl && pc.s1 > l.L - 1e-6;
+    const double offL = noL ? 0 : BD / 2;
     // folds inside this panel, with what each takes off the flat width
     QVector<double> foldAt;
     double cut = 0;
@@ -4945,15 +5166,18 @@ QVector<Flat> flatPieces(const Feature& f, const Model* m) {
       const double sAt = i < l.at.size() ? l.at[i] : l.L;
       if (sAt <= pc.s0 + 1e-6 || sAt >= pc.s1 - 1e-6) continue;
       const double dd = (i - 1) < turns.size() ? deduct(turns[i - 1]) : 0;
-      foldAt << (sAt - pc.s0) - BD / 2 - cut - dd / 2;
+      foldAt << (sAt - pc.s0) - offL - cut - dd / 2;
       cut += dd;
     }
-    const double w = pc.s1 - pc.s0 - cut - BD, h = pc.z1 - pc.z0 - BD;
+    const double w = pc.s1 - pc.s0 - cut - BD + (noL ? BD / 2 : 0) + (noR ? BD / 2 : 0), h = pc.z1 - pc.z0 - BD;
     // the face from (0,0) to (w,h), flanges fb wide round it, corners left open
     if (fb > 0) {
-      fl.outline = {{0, -fb}, {w, -fb}, {w, 0}, {w + fb, 0}, {w + fb, h}, {w, h}, {w, h + fb}, {0, h + fb}, {0, h}, {-fb, h}, {-fb, 0}, {0, 0}};
-      fl.bends << QLineF(0, 0, w, 0) << QLineF(w, 0, w, h) << QLineF(0, h, w, h) << QLineF(0, 0, 0, h);
-      fl.box = QRectF(-fb, -fb, w + 2 * fb, h + 2 * fb);
+      const double fl0 = noL ? 0 : fb, fr = noR ? 0 : fb;
+      fl.outline = {{0, -fb}, {w, -fb}, {w, 0}, {w + fr, 0}, {w + fr, h}, {w, h}, {w, h + fb}, {0, h + fb}, {0, h}, {-fl0, h}, {-fl0, 0}, {0, 0}};
+      fl.bends << QLineF(0, 0, w, 0) << QLineF(0, h, w, h);
+      if (!noR) fl.bends << QLineF(w, 0, w, h);
+      if (!noL) fl.bends << QLineF(0, 0, 0, h);
+      fl.box = QRectF(-fl0, -fb, w + fl0 + fr, h + 2 * fb);
     } else {
       fl.outline = {{0, 0}, {w, 0}, {w, h}, {0, h}};
       fl.box = QRectF(0, 0, w, h);
@@ -4969,12 +5193,12 @@ QVector<Flat> flatPieces(const Feature& f, const Model* m) {
       const QPolygonF clipped = poly.intersected(QPolygonF(area));
       if (clipped.size() < 3) continue;
       QVector<QPointF> loc;
-      for (const QPointF& q : clipped) loc.push_back(QPointF(q.x() - pc.s0 - BD / 2, q.y() - pc.z0 - BD / 2));
+      for (const QPointF& q : clipped) loc.push_back(QPointF(q.x() - pc.s0 - offL, q.y() - pc.z0 - BD / 2));
       if (loc.size() > 3 && QLineF(loc.first(), loc.last()).length() < 1e-6) loc.pop_back();
       fl.holes.push_back(loc);
     }
     for (const auto& c : circles)
-      if (area.contains(c.first)) fl.circles.push_back({QPointF(c.first.x() - pc.s0 - BD / 2, c.first.y() - pc.z0 - BD / 2), c.second});
+      if (area.contains(c.first)) fl.circles.push_back({QPointF(c.first.x() - pc.s0 - offL, c.first.y() - pc.z0 - BD / 2), c.second});
     out.push_back(fl);
   }
   return out;

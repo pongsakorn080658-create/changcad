@@ -357,13 +357,35 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
           setStatus("ความยาวเท่าเดิม · คลิกใกล้ปลายชิ้นอื่นได้");
           return true;
         }
-        emit stretchMember(b, e, len);
+        if (e == 2) emit stretchFace(b, strP, strD, len - strLen0);
+        else emit stretchMember(b, e, len);
         return true;
       }
       if (!h.body) return false;
       const Alu::Axis a = Alu::axisOf(*model, h.body);
       if (!a.ok || a.closed) {
-        setStatus(a.ok ? QString("กรอบที่ปิดรอบยืด/หดไม่ได้") : QString("ยืด/หดได้เฉพาะชิ้นที่วางเป็นท่อน (โปรไฟล์อลูมิเนียม เหล็ก เสา คาน)"));
+        // a panel / sheet / wall / piece: the face clicked is pulled out (longer) or pushed in (shorter), the part
+        // made again that size (flanges, folds, holes kept as they are, not scaled)
+        Plane3 fp;
+        if (h.k == Hit::Face && Model::facePlane(h.face, fp)) {
+          gp_Pnt o;
+          gp_Dir eye(0, 0, -1);
+          ray(pos, o, eye);
+          gp_Dir n = fp.n;
+          if (n.Dot(eye) > 0) n.Reverse();
+          strEnd = 2;
+          strBody = h.body;
+          strP = h.hasP ? h.p : fp.o;
+          strD = n;
+          strX = gp_Dir(n.Crossed(std::abs(n.Z()) < 0.9 ? gp_Dir(0, 0, 1) : gp_Dir(1, 0, 0)));
+          strY = n.Crossed(strX);
+          strEnv = QRectF(-40, -40, 80, 80);
+          strLen0 = strLen = 0;
+          showAsmPick(model->shape.value(h.body));
+          setStatus("ดึงหน้านี้: เลื่อนเมาส์ออก = ยืด เข้า = หด แล้วคลิก (สแนปได้) · หรือพิมพ์ระยะ เช่น 200 / -150 แล้ว Enter · ชิ้นยืดจริง ไม่เสียสัดส่วน");
+          return true;
+        }
+        setStatus(a.ok ? QString("กรอบที่ปิดรอบยืด/หดไม่ได้") : QString("คลิกที่หน้า / ขอบของชิ้นที่จะยืด"));
         return true;
       }
       const gp_Pnt at = h.hasP ? h.p : a.path.first();
@@ -970,7 +992,7 @@ void Viewer::stretchMove(const QPoint& pos) {
     if (den < 1e-9) return;
     t = (ab * b.Dot(w0) - a.Dot(w0)) / den;
   }
-  const double minT = 1 - strLen0;
+  const double minT = strEnd == 2 ? -1e9 : 1 - strLen0;
   t = std::max(t, minT);
   if (tp.value("stretch.round", 1) > 0.5) t = std::round(t);
   strLen = strLen0 + t;
@@ -990,8 +1012,11 @@ void Viewer::stretchMove(const QPoint& pos) {
   if (std::abs(t) > 0.5)
     for (const QPointF& c : cs) bb.Add(cc, BRepBuilderAPI_MakeEdge(corner(strP, c.x(), c.y()), corner(q, c.x(), c.y())).Edge());
   showPreview(cc, false, t >= 0 ? rgb(BLUE) : rgb(CUTC));
-  setStatus(QString("ยาว %1 มม. (เดิม %2 · %3%4) · คลิกเพื่อยืนยัน หรือพิมพ์ความยาว Enter · Esc ยกเลิก")
-                .arg(n0(strLen), n0(strLen0), t >= 0 ? "+" : "", n0(t)));
+  if (strEnd == 2)
+    setStatus(QString("%1 %2 มม. · คลิกเพื่อยืนยัน หรือพิมพ์ระยะ Enter · Esc ยกเลิก").arg(t >= 0 ? "ยืด" : "หด", n0(std::abs(t))));
+  else
+    setStatus(QString("ยาว %1 มม. (เดิม %2 · %3%4) · คลิกเพื่อยืนยัน หรือพิมพ์ความยาว Enter · Esc ยกเลิก")
+                  .arg(n0(strLen), n0(strLen0), t >= 0 ? "+" : "", n0(t)));
   redraw(false);
 }
 
