@@ -50,6 +50,7 @@ struct Plan {
 Plan plan(const Feature& kit);
 void car(Plan& p);
 void pickup(Plan& p);
+void bike(Plan& p);
 void truck(Plan& p);
 void moto(Plan& p);
 void digger(Plan& p);

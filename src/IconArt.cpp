@@ -786,6 +786,14 @@ const QHash<QString, Maker>& makers() {
                      "<circle cx='5.5' cy='16.5' r='3' fill='#2d3440'/><circle cx='5.5' cy='16.5' r='1.2' fill='#c6cfd8'/>"
                      "<circle cx='18' cy='16.5' r='3' fill='#2d3440'/><circle cx='18' cy='16.5' r='1.2' fill='#c6cfd8'/>");
        }},
+      {"rc_bike", [] {
+         return wrap("<circle cx='5.5' cy='16.5' r='3.6' fill='#2d3440'/><circle cx='5.5' cy='16.5' r='1.8' fill='#c6cfd8'/>"
+                     "<circle cx='18.5' cy='16.5' r='3.6' fill='#2d3440'/><circle cx='18.5' cy='16.5' r='1.8' fill='#c6cfd8'/>"
+                     "<path d='M8 15l3.5-4.5 4 4.5Z' fill='none' stroke='#3bb54a' stroke-width='1.1' stroke-linejoin='round'/>"
+                     "<path d='M3.5 11.5 9 9.5h7.5l5 2.5-3.5 1.5-4-2.5-5 .3Z' fill='#4b5563' stroke='#1f2937' stroke-width='.6' stroke-linejoin='round'/>"
+                     "<path d='M16.5 9.5 19 6.5' stroke='#9fc3df' stroke-width='1.6' stroke-linecap='round'/>"
+                     "<path d='M4.5 16.5h-2.5' stroke='#c6cfd8' stroke-width='1.4' stroke-linecap='round'/>");
+       }},
       {"rc_digger", [] {
          return wrap("<path d='M11.5 9.5 16 3.5l5 5.5' fill='none' stroke='#ffc82e' stroke-width='2.2' stroke-linejoin='round' stroke-linecap='round'/>"
                      "<path d='M19.3 8.2l3 1.5-.8 3.3-3.2-.6Z' fill='#8a9099' stroke='#4b5058' stroke-width='.6'/>"

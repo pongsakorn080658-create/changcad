@@ -623,11 +623,12 @@ static bool memoHas(const QString& key) {
 
 // ================================================================== kit settings
 
-QStringList vehicleIds() { return {"car", "pickup", "truck", "moto", "digger"}; }
+QStringList vehicleIds() { return {"car", "pickup", "truck", "bike", "moto", "digger"}; }
 
 QString vehicleName(const QString& id) {
   if (id == "pickup") return "รถกระบะ 4 ประตู";
   if (id == "truck") return "รถบรรทุกสิบล้อ";
+  if (id == "bike") return "บิ๊กไบค์สปอร์ต";
   if (id == "moto") return "รถมอเตอร์ไซค์ (สกูตเตอร์)";
   if (id == "digger") return "รถแมคโคร (รถขุด)";
   return "รถยนต์";
@@ -636,6 +637,7 @@ QString vehicleName(const QString& id) {
 QString mainMat(const QString& veh) {
   if (veh == "truck" || veh == "digger") return "abs_yellow";
   if (veh == "pickup") return "pla_bronze";
+  if (veh == "bike") return "pla_gunmetal";
   return "abs_red";
 }
 
@@ -727,6 +729,7 @@ Plan plan(const Feature& kit) {
   if (p.c.veh == "pickup") pickup(p);
   else if (p.c.veh == "truck") truck(p);
   else if (p.c.veh == "moto") moto(p);
+  else if (p.c.veh == "bike") bike(p);
   else if (p.c.veh == "digger") digger(p);
   else car(p);
   return p;

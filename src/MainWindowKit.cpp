@@ -317,7 +317,7 @@ void MainWindow::fillKitProps(const Feature& f, QFormLayout*& form) {
           [](Feature& g, int v) { g.P["style"] = v; },
           "ซิ่ง: ซุ้มล้อโป่ง ล้อก้านถี่ลึก ยางแก้มเตี้ย · เดิม: ล้อ 5 ก้าน · ยกสูง: ยางดอกบั้งใหญ่ ล้อ 6 ก้าน ตัวรถยกสูง");
   if (veh == "truck") check("กระบะดั๊ม (ยกเทได้)", "dump", "ปิด = กระบะคอกไม้ข้างสูง");
-  if (veh == "moto") check("ล้อพยุงข้าง", "trainer", "รถสองล้อตั้งเองไม่ได้ ใส่ล้อพยุงให้วิ่งได้จริง");
+  if (veh == "moto" || veh == "bike") check("ล้อพยุงข้าง", "trainer", "รถสองล้อตั้งเองไม่ได้ ใส่ล้อพยุงให้วิ่งได้จริง" + QString(veh == "bike" ? " · ปิด = ได้ขาตั้งยกล้อหลังไว้ตั้งโชว์" : ""));
   {
     QCheckBox* c = new QCheckBox("แยกชิ้นให้ดู (ภาพระเบิด)");
     c->setChecked(f.p("exp") > 0.5);
