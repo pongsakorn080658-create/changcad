@@ -959,7 +959,7 @@ static int selftest(const QString& outDir) {
               QString("transom clicked into one bay: %1, only there %2, level from ±0.00 %3 (%4) · sloped in one bay %5").arg(one).arg(onlyThere).arg(lv).arg(what).arg(sloped));
       }
       {
-        // groups: a wall's frame, glass and brackets move together until ungrouped; a group made by hand
+        // groups: only made by hand (a wall's frame, glass and brackets each move on their own unless grouped)
         Model gm;
         Feature f = cwF(gm, 0, 0);
         f.id = gm.newId();
@@ -970,14 +970,89 @@ static int selftest(const QString& outDir) {
         gm.feats.push_back(f2);
         const int lone = f2.body;
         gm.rebuild();
-        const bool wall = gm.groupKey(f.body2) == QString("f%1").arg(f.id) && gm.groupKey(lone).isEmpty();
-        gm.feats[0].P["loose"] = 1;
-        const bool loose = gm.groupKey(f.body2).isEmpty() && gm.partSet(f.body2).size() == 1;
+        // a wall's frame, glass and brackets: made together (stepSet) but not a group - each moves on its own
+        const bool wall = gm.groupKey(f.body2).isEmpty() && gm.stepSet(f.body2).size() >= 2 && gm.groupKey(lone).isEmpty();
+        const bool loose = gm.partSet(f.body2).size() == 1;
         const int sid = gm.newSetId();
         if (Body* b = gm.body(lone)) b->set = sid;
         if (Body* b = gm.body(f.body)) b->set = sid;
         const bool made = gm.groupKey(lone) == QString("s%1").arg(sid) && gm.partSet(lone).size() == 2 && gm.newSetId() == sid + 1;
         check(wall && loose && made, QString("groups: a wall's parts %1, ungrouped %2, made by hand %3").arg(wall).arg(loose).arg(made));
+      }
+      {
+        // a cell split left / right, a mullion added full height and one taken out, a cell opened down to the floor
+        Model um;
+        Feature f = cwF(um, 0, 0);
+        const Build::CwLayout c0 = Build::curtainLayout(f, um);
+        const int panes0 = c0.panes().size();
+        QString w;
+        Feature a = f;
+        const bool split = Build::curtainAddUpright(a, um, 700, 600, true, 0, 0, 0, &w);
+        const int panes1 = Build::curtainLayout(a, um).panes().size();
+        Feature b = a;
+        const bool full = Build::curtainAddUpright(b, um, 2250, 2000, false, 0, 0, 0, &w);
+        const Build::CwLayout c2 = Build::curtainLayout(b, um);
+        const int bays2 = c2.sides[0].pos.size() - 1, panes2 = c2.panes().size();
+        Feature d = b;
+        const bool gone = Build::curtainRemoveUpright(d, um, 1500, 2000, &w);
+        const Build::CwLayout c3 = Build::curtainLayout(d, um);
+        const int bays3 = c3.sides[0].pos.size() - 1;
+        Feature e = d;
+        const bool endNo = !Build::curtainRemoveUpright(e, um, 2, 2000, &w);
+        Feature sub = a;
+        const bool subGone = Build::curtainRemoveUpright(sub, um, 750, 600, &w) && Build::curtainLayout(sub, um).panes().size() == panes0;
+        Feature o = f;
+        const bool open = Build::curtainOpenCell(o, um, 700, 600, true, &w);
+        const Build::CwLayout co = Build::curtainLayout(o, um);
+        const QVector<Build::CwCut> cc = co.cuts(0, 0, -1);
+        const bool sillGone = !cc.isEmpty() && cc.first().gone && !co.cuts(0, 1, -1).first().gone;
+        const int panesO = co.panes().size();
+        // built: the split cell's upright is a frame piece of its own, the opened sill is not made
+        o.id = um.newId();
+        um.feats.push_back(o);
+        um.rebuild();
+        const int nO = count(um, o.body);
+        Model um2;
+        Feature f2 = cwF(um2, 0, 0);
+        f2.id = um2.newId();
+        um2.feats.push_back(f2);
+        um2.rebuild();
+        const int n0 = count(um2, f2.body);
+        check(split && panes1 == panes0 + 1 && full && bays2 == 3 && panes2 == panes1 + 2 && gone && bays3 == 2 && endNo && subGone && open &&
+                  sillGone && panesO == panes0 - 1 && nO == n0 - 1,
+              QString("curtain wall: split a cell %1 (panes %2 -> %3), mullion added %4 (bays %5, panes %6), taken out %7 (bays %8), end kept %9, "
+                      "short upright out %10, cell opened %11 sill gone %12 panes %13, frame pieces %14 -> %15")
+                  .arg(split).arg(panes0).arg(panes1).arg(full).arg(bays2).arg(panes2).arg(gone).arg(bays3).arg(endNo).arg(subGone).arg(open)
+                  .arg(sillGone).arg(panesO).arg(n0).arg(nO));
+      }
+      {
+        // a copy that cannot repeat its original's steps (the glass of a wall alone) is still a part of its own
+        Model qm;
+        Feature f = cwF(qm, 0, 0);
+        f.id = qm.newId();
+        qm.feats.push_back(f);
+        Feature c;
+        c.type = FT::Copy;
+        c.src = f.body2;
+        c.body = qm.addBody("copy", "glass_clear");
+        c.trsf.SetTranslation(gp_Vec(0, -5000, 0));
+        c.id = qm.newId();
+        qm.feats.push_back(c);
+        QString why;
+        const bool linked = !qm.unlinkCopies({c.id}, &why, false);
+        qm.rebuild();
+        const double v0 = [&] {
+          GProp_GProps g;
+          BRepGProp::VolumeProperties(qm.shape.value(c.body), g);
+          return g.Mass();
+        }();
+        const bool frozen = qm.freezeCopies({c.id}) == 1 && qm.feat(c.id)->type == FT::Import;
+        qm.feats[0].P["gt"] = 20;  // the original's glass thicker: the copy stays as it was
+        qm.rebuild();
+        GProp_GProps g1;
+        BRepGProp::VolumeProperties(qm.shape.value(c.body), g1);
+        const bool alone = std::abs(g1.Mass() - v0) < 1 && v0 > 1;
+        check(linked && frozen && alone, QString("copy of part of a set made its own part: linked %1 (%2), frozen %3, alone %4").arg(linked).arg(why).arg(frozen).arg(alone));
       }
       {
         // one piece of the wall's frame taken out into a part of its own: the frame leaves it out, also after the wall
@@ -995,7 +1070,7 @@ static int selftest(const QString& outDir) {
         const int n1 = Model::solidCount(pm.shape.value(f.body)), np = Model::solidCount(pm.shape.value(nb));
         gp_Trsf t;
         t.SetTranslation(gp_Vec(1000, 500, 0));
-        const bool moved = pm.movePlacement(pm.partSet(f.body), t);
+        const bool moved = pm.movePlacement(pm.stepSet(f.body), t);
         pm.rebuild();
         const int n2 = Model::solidCount(pm.shape.value(f.body));
         Model rt;
@@ -1467,7 +1542,7 @@ static int selftest(const QString& outDir) {
         rot.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), M_PI / 2);
         mov.SetTranslation(gp_Vec(10000, 2000, 0));
         const gp_Trsf T = mov * rot;
-        const QVector<int> set = mv.partSet(f.body);
+        const QVector<int> set = mv.stepSet(f.body);
         gp_Trsf mir;
         mir.SetMirror(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)));
         QString why;

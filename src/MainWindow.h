@@ -130,6 +130,7 @@ private:
   QVector<int> bodiesOfLayer(const QString& layer) const;
   QVector<int> bodiesOfKind(const QString& kind) const;
   bool copyOwn(const QVector<int>& copyFeats, QString* why = nullptr);
+  QVector<int> freezeLater;  // copy steps to make parts of their own (solids) once built
   void onCommitMany(QVector<Feature> fs, QString what);
   bool assignParts(Feature& f);                 // bodies, materials and layers of a new step
   void fillToolSettings();                       // side panel while a building tool is on

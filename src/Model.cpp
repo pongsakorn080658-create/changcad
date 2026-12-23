@@ -571,6 +571,22 @@ const ProfileDef* Model::profile(const QString& name) const {
   return nullptr;
 }
 
+int Model::freezeCopies(const QVector<int>& copyFeats) {
+  int n = 0;
+  for (int fid : copyFeats) {
+    Feature* f = feat(fid);
+    if (!f || f->type != FT::Copy || !shape.contains(f->body) || shape[f->body].IsNull()) continue;
+    f->type = FT::Import;
+    f->data = shapeToText(shape[f->body]);
+    f->S["copyOf"] = QString::number(f->src);
+    f->mode = M_NEW;
+    f->src = 0;
+    f->trsf = gp_Trsf();
+    ++n;
+  }
+  return n;
+}
+
 void Model::deleteBody(int id) {
   // copies of this part keep their shape: turn them into plain imported parts first
   for (Feature& f : feats) {
@@ -1475,9 +1491,16 @@ QVector<int> Model::partSet(int id) const {
     if (!out.contains(id)) out.push_back(id);
     return out;
   }
+  // parts made by one step (a curtain wall's frame, glass and brackets) are not a group: each moves on its own
+  // until the user groups them (right click > group, Ctrl+G)
+  out.push_back(id);
+  return out;
+}
+
+QVector<int> Model::stepSet(int id) const {
+  QVector<int> out;
   for (const Feature& f : feats) {
     if (!(f.body2 || f.body3) || (f.body != id && f.body2 != id && f.body3 != id)) continue;
-    if (f.p("loose") > 0.5) break;  // ungrouped: each part on its own
     for (int x : {f.body, f.body2, f.body3})
       if (x && shape.contains(x) && !out.contains(x)) out.push_back(x);
     break;
@@ -1489,11 +1512,6 @@ QVector<int> Model::partSet(int id) const {
 QString Model::groupKey(int id) const {
   for (const Body& b : bodies)
     if (b.id == id && b.set) return QString("s%1").arg(b.set);
-  for (const Feature& f : feats) {
-    if (!(f.body2 || f.body3) || (f.body != id && f.body2 != id && f.body3 != id)) continue;
-    if (f.p("loose") > 0.5) return QString();
-    return QString("f%1").arg(f.id);
-  }
   return QString();
 }
 

@@ -168,6 +168,15 @@ struct CwLayout {
   QVector<CwSide> sides;
   QVector<QVector<double>> lines;  // drawn transoms: s0, z0, s1, z1 along the whole wall
   QVector<QVector<double>> noGlass;  // panes taken out: side, bay, the cell's bottom transom (its level as made)
+  // a cell split left / right by a short upright (the transom's section) standing between its bottom and top transoms:
+  // side, s from the side's start, the cell's bottom transom (its level as made)
+  struct SubM {
+    int side = 0;
+    double s = 0, org = 0;
+  };
+  QVector<SubM> subs;
+  // the uprights splitting the cell of bay `bay` over the transom at org (s from the side's start, sorted)
+  QVector<double> subsIn(int side, int bay, double org) const;
   GlassSpec glass;                 // the wall's glass (gt its whole thickness)
   struct PaneGlass { int side = 0, bay = 0; double org = 0; GlassSpec g; };
   QVector<PaneGlass> paneGlass;    // panes given another glass by hand
@@ -341,6 +350,16 @@ bool removeTransomNear(Feature& f, const Model& m, double s, double z, double to
 bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, double ang, bool bayOnly, double snap, double line[4], QString* what);
 // the cell of a bay at a point of the wall (s along the whole wall, z up): its bottom and top transoms
 bool curtainCellAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& bottom, CwCut& top);
+// upright lines on a curtain wall (s along the whole wall). A mullion added full height (a bay split in two) or a cell
+// split by a short upright between its transoms (cellOnly); at s, or the middle of the bay / cell when mid
+// how: 0 the middle of the bay / cell, 1 where clicked (rounded to `snap`), 2 `typed` mm from the left mullion / upright
+bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cellOnly, int how, double typed, double snap, QString* what,
+                       double* at = nullptr);
+// the mullion or short upright nearest s (within reach) taken out: the bays either side become one (the end mullions and
+// corners stay). Returns false when there is none near
+bool curtainRemoveUpright(Feature& f, const Model& m, double s, double z, QString* what, double* at = nullptr);
+// a cell made an opening: its glass out, and its bottom transom too when that is the wall's sill (a way through)
+bool curtainOpenCell(Feature& f, const Model& m, double s, double z, bool sillToo, QString* what);
 // put, change or take out (kind 0) the window of a cell
 void curtainSetVent(Feature& f, const CwLayout::Vent& v);
 // the glass of one cell taken out (on = false) or put back; side -1: every pane back

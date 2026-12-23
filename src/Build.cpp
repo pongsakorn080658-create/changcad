@@ -1113,6 +1113,10 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     const QStringList q = part.split('|');
     if (q.size() >= 3) c.noGlass.push_back({q[0].toDouble(), q[1].toDouble(), q[2].toDouble()});
   }
+  for (const QString& part : f.s("sm").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() >= 3) c.subs.push_back({q[0].toInt(), q[1].toDouble(), q[2].toDouble()});
+  }
   for (const QString& part : f.s("to").split(';', Qt::SkipEmptyParts)) {
     const QStringList q = part.split('|');
     if (q.size() < 4) continue;
@@ -1300,6 +1304,23 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     S.pos.push_back(S0);
     for (double w : bayWidths(Le, spi, want, lay, f.p("last." + si, f.p("last", 0)))) S.pos.push_back(S.pos.last() + w);
     S.pos.last() = S0 + Le;
+    // mullions added by hand (a bay split in two) and taken out (two bays made one), s from the side's start
+    for (const QString& part : f.s("ma").split(';', Qt::SkipEmptyParts)) {
+      const QStringList q = part.split('|');
+      if (q.size() < 2 || q[0].toInt() != i) continue;
+      const double x = q[1].toDouble();
+      if (x <= S.pos.first() + c.wM + 20 || x >= S.pos.last() - c.wM - 20) continue;
+      bool near = false;
+      for (double p : S.pos) near = near || std::abs(p - x) < c.wM + 20;
+      if (!near) S.pos.insert(std::upper_bound(S.pos.begin(), S.pos.end(), x), x);
+    }
+    for (const QString& part : f.s("mx").split(';', Qt::SkipEmptyParts)) {
+      const QStringList q = part.split('|');
+      if (q.size() < 2 || q[0].toInt() != i) continue;
+      const double x = q[1].toDouble();
+      for (int k = S.pos.size() - 2; k >= 1; --k)
+        if (std::abs(S.pos[k] - x) < 3) S.pos.remove(k);
+    }
     S.mull.fill(true, S.pos.size());
     if (S.c0 && c.corner != 1) S.mull[0] = false;                 // made by the side before, or a corner post
     if (S.c1 && c.corner == 2) S.mull[S.pos.size() - 1] = false;  // the corner post holds the glass
@@ -1531,6 +1552,17 @@ int CwLayout::posts() const {
   return n;
 }
 
+QVector<double> CwLayout::subsIn(int side, int bay, double org) const {
+  QVector<double> out;
+  if (side < 0 || side >= sides.size()) return out;
+  const CwSide& S = sides[side];
+  if (bay < 0 || bay + 1 >= S.pos.size()) return out;
+  for (const SubM& q : subs)
+    if (q.side == side && std::abs(q.org - org) < 1 && q.s > S.pos[bay] + wM / 2 + 20 && q.s < S.pos[bay + 1] - wM / 2 - 20) out.push_back(q.s);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
 QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
   QVector<CwCut> out;
   if (side < 0 || side >= sides.size()) return out;
@@ -1598,7 +1630,8 @@ QVector<CwCut> CwLayout::cuts(int side, int bay, int band) const {
     c.gone = best->prof == "-";
   }
   std::sort(out.begin(), out.end(), [](const CwCut& a, const CwCut& b) { return a.zL + a.zR < b.zL + b.zR; });
-  // taken out in this bay (or the whole level): never the sill or the head
+  // taken out in this bay (or the whole level): the cells either side become one. The sill and the head taken out
+  // stay in the list (gone: not made, not listed) so the cell still ends there - an opening down to the floor
   for (int j = out.size() - 2; j >= 1; --j)
     if (out[j].gone) out.remove(j);
   for (int j = 0; j + 1 < out.size(); ++j)
@@ -2451,14 +2484,23 @@ QVector<CwLayout::Pane> CwLayout::panes(bool all) const {
           while (!unit && t + 1 < cc.size() && cc[t].opt.gl == 1 && !cc[t].byVent) ++t;
           // the glass stops the set gap short of the members' middle web (held at the front), or as the transom's own
           // section says
-          auto eOf = [&](const CwCut& q) { return unit ? 10.0 : q.ge >= 0 ? q.ge : e; };
+          auto eOf = [&](const CwCut& q) { return unit ? 10.0 : q.gone ? gc - q.half : q.ge >= 0 ? q.ge : e; };
           const double bl = zAt(cc[j], g0) + eOf(cc[j]), br = zAt(cc[j], g1) + eOf(cc[j]);
           const double tl = zAt(cc[t], g0) - eOf(cc[t]), tr = zAt(cc[t], g1) - eOf(cc[t]);
           const int j0 = j;
           j = t - 1;
           if (tl - bl < 20 || tr - br < 20) continue;
           if (!all && !unit && paneGone(i, k, cc[j0].org)) continue;  // taken out by hand
-          out.push_back({i, {{g0, bl}, {g1, br}, {g1, tr}, {g0, tl}}, k, cc[j0].org, glassAt(i, k, cc[j0].org)});
+          // split left / right by short uprights: a pane each side, the set gap from each upright's middle web
+          QVector<double> cutsAt{g0};
+          for (double x : unit ? QVector<double>() : subsIn(i, k, cc[j0].org)) cutsAt << x - e << x + e;
+          cutsAt << g1;
+          for (int q = 0; q + 1 < cutsAt.size(); q += 2) {
+            const double a = cutsAt[q], b = cutsAt[q + 1];
+            if (b - a < 20) continue;
+            auto lin = [&](double v0, double v1, double x) { return v0 + (v1 - v0) * (x - g0) / (g1 - g0); };
+            out.push_back({i, {{a, lin(bl, br, a)}, {b, lin(bl, br, b)}, {b, lin(tl, tr, b)}, {a, lin(tl, tr, a)}}, k, cc[j0].org, glassAt(i, k, cc[j0].org)});
+          }
         }
       }
     }
@@ -2565,6 +2607,26 @@ bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, doubl
     if (what) *what = t;
   };
   if (mode == 3) {
+    // on a mullion / short upright (not on a transom): that upright goes, the cells either side become one
+    {
+      int sd = -1, bay = -1;
+      CwCut cut;
+      if (!curtainTransomAt(f, m, s, z, sd, bay, cut)) {
+        Feature g = f;
+        QString w;
+        double at = 0;
+        if (curtainRemoveUpright(g, m, s, z, &w, &at)) {
+          f = g;
+          line[0] = line[2] = at, line[1] = 0, line[3] = c.H;
+          say(w);
+          return true;
+        }
+        if (!w.isEmpty()) {
+          say(w);
+          return false;
+        }
+      }
+    }
     if (!removeTransomNear(f, m, s, z, std::max(60.0, c.wT), line)) {
       say("ไม่มีทรานซัมตรงนี้ · ชี้ที่ทรานซัมที่จะลบ");
       return false;
@@ -2613,6 +2675,186 @@ bool curtainEdit(Feature& f, const Model& m, int mode, double s, double z, doubl
   }
   if (!addTransomLine(f, s0, z0, s1, z1)) return false;
   say((bayOnly ? "เพิ่มทรานซัมช่องนี้" : "เพิ่มทรานซัมทั้งแนว") + sl + at);
+  return true;
+}
+
+// per-bay settings of one side when a bay line is added inside bay k (both halves keep bay k's transoms and glass, a
+// window stays in the left half) or line k is taken out (bay k's own settings go, bay k-1 spans both); the brackets
+// are kept by mullion line
+static void remapBays(Feature& f, int side, int k, bool added) {
+  for (const char* key : {"to", "ng", "gsp", "vent"}) {
+    QStringList out;
+    for (const QString& part : f.s(key).split(';', Qt::SkipEmptyParts)) {
+      QStringList q = part.split('|');
+      if (q.size() < 2 || q[0].trimmed().toInt() != side || q[1].trimmed().toInt() < 0) {
+        out << part;
+        continue;
+      }
+      const int b = q[1].trimmed().toInt();
+      QVector<int> to;
+      if (added) to = b < k ? QVector<int>{b} : b == k ? QVector<int>{k, k + 1} : QVector<int>{b + 1};
+      else if (b < k) to = {b};
+      else if (b > k) to = {b - 1};
+      for (int nb : to) {
+        if (QString(key) == "vent" && added && nb == k + 1) continue;
+        q[1] = QString::number(nb);
+        out << q.join('|');
+      }
+    }
+    if (out.isEmpty()) f.S.remove(key);
+    else f.S[key] = out.join(';');
+  }
+  QStringList out;
+  for (const QString& part : f.s("brk").split(';', Qt::SkipEmptyParts)) {
+    QStringList q = part.split('|');
+    if (q.size() < 2 || q[0].trimmed().toInt() != side || q[1].trimmed().toInt() < 0) {
+      out << part;
+      continue;
+    }
+    int l = q[1].trimmed().toInt();
+    if (added) {
+      if (l > k) ++l;
+    } else {
+      if (l == k) continue;
+      if (l > k) --l;
+    }
+    q[1] = QString::number(l);
+    out << q.join('|');
+  }
+  if (out.isEmpty()) f.S.remove("brk");
+  else f.S["brk"] = out.join(';');
+}
+
+bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cellOnly, int how, double typed, double snap, QString* what, double* at) {
+  auto say = [&](const QString& t) {
+    if (what) *what = t;
+  };
+  const CwLayout c = curtainLayout(f, m);
+  if (c.unit) {
+    say("ผนังยูนิไทซ์: แบ่งช่องด้วยระยะเสา / จำนวนช่องในแผงค่าของผนัง");
+    return false;
+  }
+  int sd = -1, bay = -1;
+  CwCut bot, top;
+  if (!curtainCellAt(f, m, s, z, sd, bay, bot, top)) {
+    say("ชี้ในช่องของผนังกระจก ตรงที่จะแบ่งซ้าย-ขวา");
+    return false;
+  }
+  const CwSide& S = c.sides[sd];
+  const double a = S.pos[bay], b = S.pos[bay + 1];
+  double lo = a, hi = b;
+  double x = s - S.s;
+  if (cellOnly)
+    for (double q : c.subsIn(sd, bay, bot.org)) (q < x ? lo : hi) = q < x ? std::max(lo, q) : std::min(hi, q);
+  if (how == 0) x = (lo + hi) / 2;
+  else if (how == 2) x = lo + typed;
+  else if (snap > 0.5) x = lo + std::round((x - lo) / snap) * snap;
+  const double clear = cellOnly ? c.wM / 2 + c.wT / 2 + 40 : c.wM + 40;
+  if (x - lo < clear || hi - x < clear) {
+    say(QString("ห่างเสาข้างๆ น้อยเกินไป (ช่องกว้าง %1 มม.)").arg(hi - lo, 0, 'f', 0));
+    return false;
+  }
+  if (at) *at = S.s + x;
+  if (cellOnly) {
+    QStringList parts = f.s("sm").split(';', Qt::SkipEmptyParts);
+    parts << QString("%1|%2|%3").arg(sd).arg(x, 0, 'f', 1).arg(bot.org, 0, 'f', 1);
+    f.S["sm"] = parts.join(';');
+    say(QString("แบ่งช่องนี้ซ้าย-ขวา (เสาย่อย %1 ห่างเสาซ้าย %2 มม.) · กระจกแยกเป็น 2 บาน").arg(f.s("t", "TR 65x100x2.2")).arg(x - lo, 0, 'f', 0));
+    return true;
+  }
+  // a line taken out here before comes back; else a new one
+  QStringList mx = f.s("mx").split(';', Qt::SkipEmptyParts), keep;
+  bool back = false;
+  for (const QString& part : mx) {
+    const QStringList q = part.split('|');
+    if (q.size() >= 2 && q[0].toInt() == sd && std::abs(q[1].toDouble() - x) < c.wM) back = true;
+    else keep << part;
+  }
+  if (back) {
+    if (keep.isEmpty()) f.S.remove("mx");
+    else f.S["mx"] = keep.join(';');
+  } else {
+    QStringList ma = f.s("ma").split(';', Qt::SkipEmptyParts);
+    ma << QString("%1|%2").arg(sd).arg(x, 0, 'f', 1);
+    f.S["ma"] = ma.join(';');
+  }
+  remapBays(f, sd, bay, true);
+  say(back ? QString("ใส่เสาคืนแล้ว") : QString("เพิ่มเสาเต็มความสูง ห่างเสาซ้าย %1 มม. · ช่องนี้แบ่งเป็น 2 ช่อง").arg(x - a, 0, 'f', 0));
+  return true;
+}
+
+bool curtainRemoveUpright(Feature& f, const Model& m, double s, double z, QString* what, double* at) {
+  auto say = [&](const QString& t) {
+    if (what) *what = t;
+  };
+  const CwLayout c = curtainLayout(f, m);
+  int sd = -1, bay = -1;
+  CwCut bot, top;
+  if (!curtainCellAt(f, m, s, z, sd, bay, bot, top)) {
+    // on a mullion the point may be just outside both cells: try a little to each side
+    for (double d : {c.wM / 2 + 5, -(c.wM / 2 + 5)})
+      if (curtainCellAt(f, m, s + d, z, sd, bay, bot, top)) break;
+    if (sd < 0) return false;
+  }
+  const CwSide& S = c.sides[sd];
+  const double x = s - S.s;
+  // a short upright in this cell
+  QStringList sm = f.s("sm").split(';', Qt::SkipEmptyParts);
+  for (int i = 0; i < sm.size(); ++i) {
+    const QStringList q = sm[i].split('|');
+    if (q.size() < 3 || q[0].toInt() != sd || std::abs(q[2].toDouble() - bot.org) > 1) continue;
+    if (std::abs(q[1].toDouble() - x) > c.wT / 2 + 30) continue;
+    if (at) *at = S.s + q[1].toDouble();
+    sm.removeAt(i);
+    if (sm.isEmpty()) f.S.remove("sm");
+    else f.S["sm"] = sm.join(';');
+    say("ลบเสาย่อยแล้ว · กระจกช่องนี้กลับเป็นบานเดียว");
+    return true;
+  }
+  // a mullion: the nearest line
+  int k = -1;
+  for (int q = 0; q < S.pos.size(); ++q)
+    if (std::abs(S.pos[q] - x) < c.wM / 2 + 30 && (k < 0 || std::abs(S.pos[q] - x) < std::abs(S.pos[k] - x))) k = q;
+  if (k < 0) return false;
+  if (at) *at = S.s + S.pos[k];
+  if (k == 0 || k + 1 == S.pos.size()) {
+    say("เสาริม / เสามุม ลบไม่ได้ (แก้แนวผนังแทน) · ลบได้เฉพาะเสากลาง");
+    return false;
+  }
+  QStringList ma = f.s("ma").split(';', Qt::SkipEmptyParts), keep;
+  bool mine = false;
+  for (const QString& part : ma) {
+    const QStringList q = part.split('|');
+    if (q.size() >= 2 && q[0].toInt() == sd && std::abs(q[1].toDouble() - S.pos[k]) < 3) mine = true;
+    else keep << part;
+  }
+  if (mine) {
+    if (keep.isEmpty()) f.S.remove("ma");
+    else f.S["ma"] = keep.join(';');
+  } else {
+    QStringList mx = f.s("mx").split(';', Qt::SkipEmptyParts);
+    mx << QString("%1|%2").arg(sd).arg(S.pos[k], 0, 'f', 3);
+    f.S["mx"] = mx.join(';');
+  }
+  remapBays(f, sd, k, false);
+  say(QString("ลบเสาแล้ว · ช่องซ้ายและขวารวมเป็นช่องเดียว กว้าง %1 มม.").arg(S.pos[k + 1] - S.pos[k - 1], 0, 'f', 0));
+  return true;
+}
+
+bool curtainOpenCell(Feature& f, const Model& m, double s, double z, bool sillToo, QString* what) {
+  int sd = -1, bay = -1;
+  CwCut bot, top;
+  if (!curtainCellAt(f, m, s, z, sd, bay, bot, top)) {
+    if (what) *what = "ชี้ในช่องที่จะเปิด";
+    return false;
+  }
+  curtainSetPane(f, sd, bay, bot.org, false);
+  const CwLayout c = curtainLayout(f, m);
+  const QVector<CwCut> cc = c.cuts(sd, bay, -1);
+  const bool sill = !cc.isEmpty() && std::abs(cc.first().org - bot.org) < 1;
+  if (sillToo && sill) curtainSetTransom(f, sd, bay, bot.org, bot.org, "-");
+  if (what)
+    *what = sillToo && sill ? QString("เปิดช่องโล่งแล้ว (ไม่มีกระจก ไม่มีคานล่าง เดินผ่านได้)") : QString("เปิดช่องโล่งแล้ว (เอากระจกออก โครงอยู่ครบ)");
   return true;
 }
 
@@ -3142,7 +3384,7 @@ static Parts curtain(const Feature& f, const Model& m) {
       if (this_m1 - this_m0 < 1) continue;
       // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
       auto member = [&](const CwCut& cut) {
-        if (cut.byVent) return;  // the window's outer frame is there
+        if (cut.byVent || cut.gone) return;  // the window's outer frame is there / taken out (an opening)
         const bool turned = std::abs(cut.opt.rot) > 0.01 || cut.opt.flip;
         const CwSec& cs = cut.prof.isEmpty() && !turned ? ct : secOf(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, cut.opt.rot, cut.opt.flip);
         const QVector<SkShape>& sec = cs.loops;
@@ -3176,8 +3418,11 @@ static Parts curtain(const Feature& f, const Model& m) {
         pl.x = gp_Dir(xv);
         // made once for every bay alike (same section, length, slope and notches), placed in each
         const double nE0 = mt0 ? m0 : c.noseFrom(S, k), nE1 = mt1 ? m1 : c.noseTo(S, k);
+        // the glass runs on past it (in front): the bar is its profile only, mullion side to mullion side - nothing
+        // added, no nose run on (the glass is not held on it)
+        const bool behind = cut.opt.gl == 1 && !c.unit;
         const QByteArray key = "tr:" + loopsKey(sec) +
-                               numKey({cs.nose, cs.d, cs.w, c.nose, c.gb, side, slope, m1 - m0, nE0 - m0, nE1 - m0, xT.Z(), ax.Z()});
+                               numKey({cs.nose, cs.d, cs.w, c.nose, c.gb, side, slope, m1 - m0, nE0 - m0, nE1 - m0, xT.Z(), ax.Z(), behind ? 1.0 : 0.0});
         QElapsedTimer bt;
         bt.start();
         ++nBar;
@@ -3185,6 +3430,7 @@ static Parts curtain(const Feature& f, const Model& m) {
         TopoDS_Shape face = sectionFace(sec, pl);
         if (face.IsNull()) return TopoDS_Shape();
         TopoDS_Shape bar = BRepPrimAPI_MakePrism(face, run).Shape();
+        if (behind) return bar;
         if (cs.nose > 0.5) {
           // its own nose (drawn in the profile), notched: the bar runs on to the mullions' noses and its body is cut
           // back at each end to the mullion's side, so the nose meets the mullion's nose
@@ -3294,6 +3540,23 @@ static Parts curtain(const Feature& f, const Model& m) {
         tCuts += cu.restart();
         for (const CwCut& cut : cs) member(cut);
         cu.restart();
+      }
+      // short uprights splitting a cell left / right: the transom's section standing between the cell's transoms
+      if (!unit) {
+        const QVector<CwCut> cs = c.cuts(i, k, -1);
+        for (int j = 0; j + 1 < cs.size(); ++j)
+          for (double x : c.subsIn(i, k, cs[j].org)) {
+            auto zAt = [&](const CwCut& q) { return q.zL + (q.zR - q.zL) * (x - s0) / (s1 - s0); };
+            const double z0 = zAt(cs[j]) + (cs[j].gone ? -cs[j].half : cs[j].half);
+            const double z1 = zAt(cs[j + 1]) - (cs[j + 1].gone ? -cs[j + 1].half : cs[j + 1].half);
+            if (z1 - z0 < 20) continue;
+            Plane3 pu;
+            pu.o = A.Translated(gp_Vec(dd) * x + gp_Vec(Z) * z0);
+            pu.n = Z;
+            pu.x = xM;
+            TopoDS_Shape face = sectionFace(ct.loops, pu);
+            if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (z1 - z0)).Shape());
+          }
       }
     }
   }

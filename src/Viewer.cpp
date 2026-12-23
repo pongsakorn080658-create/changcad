@@ -1229,7 +1229,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
           pendingMods = Qt::NoModifier;
         } else {
           // a stick wall: the transom (or a window in a cell) under the click is picked too, for its own panel section
-          cwSelF = 0, cwBrkK = -1, cwSelVent = false, cwSelPane = false;
+          cwSelF = 0, cwBrkK = -1, cwSelVent = false, cwSelPane = false, cwSelUp = false;
           if (hasP)
             for (const Feature& cf : model->feats)
               if (cf.type == FT::Curtain && !cf.off && (cf.body == b || cf.body2 == b || cf.body3 == b)) {
@@ -1240,10 +1240,17 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
                 // the glass clicked: that one pane (Delete takes only it out)
                 if (b == cf.body2 && Build::curtainCellAt(cf, *model, cs, cz, sd, bay, cut, top) &&
                     !Build::curtainLayout(cf, *model).ventAt(sd, bay, cut.org)) {
-                  cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelPane = true;
+                  cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelPane = true, cwSelUp = false;
                   break;
                 }
                 if (Build::curtainTransomAt(cf, *model, cs, cz, sd, bay, cut)) cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org;
+                else if (b == cf.body && [&] {
+                           // a mullion / short upright: Delete takes it out (the cells either side become one)
+                           Feature probe = cf;
+                           QString w;
+                           return Build::curtainRemoveUpright(probe, *model, cs, cz, &w) || !w.isEmpty();
+                         }())
+                  cwSelF = cf.id, cwSelUp = true, cwUpS = cs, cwUpZ = cz, cwSelSide = -1;
                 else if (Build::curtainCellAt(cf, *model, cs, cz, sd, bay, cut, top) && Build::curtainLayout(cf, *model).ventAt(sd, bay, cut.org))
                   cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelVent = true;
                 break;
@@ -1251,8 +1258,8 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
           showCwSel();
           emit bodyPicked(b);
         }
-        // ready to drag the part: grab it by the nearest corner / middle / centre, else where it was clicked
-        dragArmed = true;
+        // a click only selects: parts are moved with the Move (M) / Copy commands, never by dragging them
+        dragArmed = false;
         dragOn = false;
         dragBody = b;
         SnapPt s = snapAt(pos, nullptr, nullptr);

@@ -440,6 +440,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   connect(view, &Viewer::pickMany, this, &MainWindow::onPickMany);
   connect(view, &Viewer::contextAt, this, &MainWindow::viewMenu);
   view->onDetach = [this](int body, const TopoDS_Shape& piece) { return detachPiece(body, piece); };
+  // Move / Rotate: the piece clicked goes on its own (a mullion, one bracket, one ACP sheet); the whole part goes when
+  // it was selected first (or grouped)
+  view->tp["mv.piece"] = 1;
   connect(view, &Viewer::divideAt, this, &MainWindow::onDivide);
   connect(view, &Viewer::editFeature, this, [this](Feature g, QString what) {
     if (!model.feat(g.id)) return;
@@ -2149,7 +2152,10 @@ void MainWindow::onCommit(Feature f) {
       return;
     }
     if (!linkWhy.isEmpty()) {
-      toast("คัดลอกแล้ว (แบบตามต้นแบบ เพราะ" + linkWhy + ") · Ctrl+Z ย้อน");
+      // still a part of its own (not tied to the original), kept as it is now
+      freezeLater.clear();
+      if (model.freezeCopies({f.id})) rebuild();
+      toast("คัดลอกเป็นชิ้นใหม่แล้ว (เป็นชิ้นแยก ไม่ผูกกับต้นแบบ แก้/ย้าย/ลบ ได้อิสระ) · คลิกวางต่อได้อีก · Esc จบ");
       return;
     }
     const Feature* nf = model.feat(f.id);

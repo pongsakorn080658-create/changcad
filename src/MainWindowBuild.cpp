@@ -297,6 +297,7 @@ bool MainWindow::copyOwn(const QVector<int>& copyFeats, QString* why) {
   QString w;
   if (model.unlinkCopies(copyFeats, &w)) return true;
   if (why) *why = w;
+  freezeLater += copyFeats;  // made a part of its own all the same once built (not tied to the original)
   return false;
 }
 
@@ -358,8 +359,12 @@ void MainWindow::onCommitMany(QVector<Feature> fs, QString what) {
   }
   selFeature = 0;
   rebuild();
-  if (!linkWhy.isEmpty()) what += " (บางชิ้นคัดลอกแบบตามต้นแบบ เพราะ" + linkWhy + ")";
-  else if (own) what += " เป็นชิ้นใหม่ แก้ได้อิสระ";
+  if (!freezeLater.isEmpty()) {
+    if (model.freezeCopies(freezeLater)) rebuild();
+    freezeLater.clear();
+    own = true;
+  }
+  if (own) what += " เป็นชิ้นใหม่ แก้ได้อิสระ ไม่ผูกกับต้นแบบ";
   toast(what + " · Ctrl+Z ย้อนได้ทีเดียว");
 }
 
@@ -397,13 +402,28 @@ void MainWindow::deleteBodies(QVector<int> ids, const QString& what) {
 }
 
 void MainWindow::deleteSelection() {
+  // a mullion / short upright picked on a curtain wall: it goes, the cells either side become one
+  if (view->cwSelF && view->cwSelUp && view->cwBrkK < 0 && selMany.size() <= 1) {
+    if (const Feature* cw = model.feat(view->cwSelF)) {
+      Feature g = *cw;
+      QString w;
+      if (Build::curtainRemoveUpright(g, model, view->cwUpS, view->cwUpZ, &w)) {
+        view->cwSelF = 0;
+        view->cwSelUp = false;
+        emit view->editFeature(g, w);
+      } else {
+        toast(w.isEmpty() ? QString("ลบเสานี้ไม่ได้") : w, true);
+      }
+      return;
+    }
+  }
   // the glass of one cell picked on a curtain wall: only that pane goes
   if (view->cwSelF && view->cwSelPane && view->cwBrkK < 0 && selMany.size() <= 1) {
     if (const Feature* cw = model.feat(view->cwSelF); cw && selBody && selBody == cw->body2) {
       Feature g = *cw;
       Build::curtainSetPane(g, view->cwSelSide, view->cwSelBay, view->cwSelOrg, false);
       view->cwSelF = 0;
-      view->cwSelPane = false;
+      view->cwSelPane = false, view->cwSelUp = false;
       emit view->editFeature(g, "ลบกระจกบานนี้ (ลบทั้งผนัง: แผงค่า > กระจก > ไม่ใส่)");
       return;
     }
@@ -604,7 +624,21 @@ void MainWindow::viewMenu(int body, const QPoint& global) {
         m.addAction(QString("ลบทั้งกลุ่ม (%1 ชิ้น)").arg(set.size()), this, [this, set] { deleteBodies(set); });
       }
     }
-    if (sel.size() > 1) m.addAction(QString("รวมเป็นกลุ่ม (%1 ชิ้น)\tCtrl+G").arg(sel.size()), this, [this] { groupSelection(); });
+    if (sel.size() > 1) m.addAction(QString("รวมเป็นกลุ่ม (%1 ชิ้น) · ย้ายไปด้วยกัน\tCtrl+G").arg(sel.size()), this, [this] { groupSelection(); });
+    if (body && sel.size() == 1 && model.groupKey(body).isEmpty()) {
+      // the parts one step made (a curtain wall's frame, glass and brackets): not grouped until asked
+      const QVector<int> made = model.stepSet(body);
+      if (made.size() > 1) {
+        m.addAction(QString("เลือกทั้งชุดที่สร้างมาด้วยกัน (%1 ชิ้น)").arg(made.size()), this, [this, made] { setSelection(made); });
+        m.addAction(QString("รวมเป็นกลุ่ม: ทั้งชุด (%1 ชิ้น) · ย้ายไปด้วยกัน").arg(made.size()), this, [this, made] {
+          setSelection(made);
+          groupSelection();
+        });
+      } else {
+        m.addAction("รวมเป็นกลุ่ม… (Ctrl+คลิกชิ้นอื่นเพิ่ม แล้วคลิกขวาอีกครั้ง)", this,
+                    [this] { toast("Ctrl+คลิกเลือกชิ้นที่จะรวมเพิ่ม (หรือลากกรอบ) แล้วคลิกขวา > รวมเป็นกลุ่ม หรือกด Ctrl+G"); });
+      }
+    }
     bool inGroup = false;
     for (int id : sel) inGroup = inGroup || !model.groupKey(id).isEmpty();
     if (inGroup) m.addAction("แยกกลุ่ม (ย้ายทีละชิ้น)\tCtrl+Shift+G", this, [this] { ungroupSelection(); });
@@ -1366,8 +1400,8 @@ void MainWindow::fillToolSettings() {
         tcheck("เฉพาะท่อนที่คลิก (แยกออกจากแผง)", "mv.piece");
         propsLay->addLayout(form);
         form = nullptr;
-        QLabel* w = new QLabel("ผนังกระจก แผ่น ACP โครงหลังคา ฯลฯ สร้างทั้งแผงเป็นชุดเดียว (โครงทั้งหมด = 1 ชิ้น กระจก = 1 ชิ้น "
-                               "เหล็กยึด = 1 ชิ้น) คลิกท่อนไหนก็ย้ายทั้งแผง · ติ๊กช่องนี้แล้วคลิกท่อนที่ต้องการ ท่อนนั้นจะแยกออกมาเป็นชิ้นใหม่แล้วย้ายได้ท่อนเดียว · "
+        QLabel* w = new QLabel("ติ๊กไว้ (ค่าเริ่มต้น): คลิกท่อนไหน ย้ายเฉพาะท่อนนั้น (เสา 1 ต้น เหล็กฉาก 1 ตัว แผ่น ACP 1 แผ่น) แยกออกมาเป็นชิ้นของมันเอง · "
+                               "ย้ายทั้งแผง/ทั้งชุด: เลือกก่อน (คลิก หรือลากกรอบ หรือคลิกขวา > เลือกทั้งชุด) แล้วกด M · ชิ้นที่รวมกลุ่มไว้ (คลิกขวา > รวมเป็นกลุ่ม) ไปด้วยกัน · "
                                "ถ้าจะเลื่อนเหล็กยึดหรือทรานซัมแต่ยังให้แก้ตามผนัง ใช้ แบ่งช่อง > เหล็กยึด / เลือกทรานซัม ดีกว่า");
         w->setObjectName("muted");
         w->setWordWrap(true);
@@ -2022,8 +2056,8 @@ void MainWindow::fillToolSettings() {
       if (dm == 2) {
         tchoice("ชนิดช่อง (กรอบประตูหน้าต่าง)", "div.cell", Alu::cellNames(), {0, 1, 2, 3, 4});
         const QVector<Build::VentFamily> fams = Build::ventFamilies();
-        QStringList fn{"ช่องแสงติดตาย (เอาบาน / ประตูออก)"};
-        QVector<double> fv{0};
+        QStringList fn{"ช่องเปิดโล่ง (เอากระจกออก โครงอยู่ครบ)", "ช่องเปิดโล่ง + เอาคานล่างออก (เดินผ่านได้)", "ช่องแสงติดตาย (เอาบาน / ประตูออก)"};
+        QVector<double> fv{-1, -2, 0};
         for (int k = 0; k < fams.size(); ++k) fn << fams[k].name + (fams[k].own ? "  · ของฉัน" : ""), fv << k + 1;
         tchoice("ชุดที่ใส่ในผนังกระจก", "div.fam", fn, fv, true);
         const int fi = int(std::lround(view->tp.value("div.fam", 1)));
@@ -2031,6 +2065,12 @@ void MainWindow::fillToolSettings() {
       }
       if (dm == 2 && view->cwSelF && model.feat(view->cwSelF)) ventEditor(view->cwSelF, view->cwSelSide, view->cwSelBay, view->cwSelOrg, form);
       if (dm < 2) tcheck("แบ่งช่องเท่ากันทั้งแถว (ประตูหน้าต่าง)", "div.equal");
+      if (dm == 0) {
+        tchoice("ผนังกระจก: แบ่งซ้าย-ขวา", "div.vfull", {"เฉพาะช่องที่คลิก (เสาย่อยระหว่างทรานซัม)", "ทั้งแนวตั้ง (เพิ่มเสาเต็มความสูง)"}, {0, 1});
+        tchoice("ตำแหน่งเสา", "div.vpos", {"กึ่งกลางช่อง", "ตามที่คลิก (ปัดระยะ)", "ระยะจากเสาซ้ายที่พิมพ์"}, {0, 1, 2}, true);
+        if (std::lround(view->tp.value("div.vpos")) == 2) tnum("ห่างจากเสาซ้าย", "div.vx", 50, 20000, 0, " มม.");
+        if (!view->tp.contains("div.vx")) view->tp["div.vx"] = 600;
+      }
       if (dm == 1) {
         tchoice("ทรานซัมผนังกระจก", "div.bay", {"ยาวทั้งแนว", "เฉพาะช่องที่คลิก (ทีละตัว)"}, {0, 1});
         tchoice("ระดับที่ใส่", "div.zm", {"ตามจุดที่คลิก", "ตามระดับที่พิมพ์"}, {0, 1}, true);
@@ -2502,9 +2542,9 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   QPushButton* ap = new QPushButton("ใช้");
   ap->setObjectName("primary");
   QPushButton* rs = new QPushButton("คืนค่าเดิม");
-  QPushButton* del = new QPushButton("ลบทรานซัมนี้");
-  del->setEnabled(!end);
-  del->setToolTip(end ? "คานล่าง / คานบนของผนังลบไม่ได้" : "ลบเฉพาะช่องนี้ หรือทั้งแนว ตาม \"ใช้กับ\" · กระจกต่อเป็นแผ่นเดียว");
+  QPushButton* del = new QPushButton(end ? "ลบคานล่าง / คานบนนี้ (ช่องเปิดถึงพื้น)" : "ลบทรานซัมนี้");
+  del->setToolTip(end ? "เอาคานล่าง / คานบนของช่องนี้ออก (เช่น ทางเดินผ่าน) กระจกช่องนี้ลงไปถึงขอบผนัง · คืนได้ด้วย คืนค่าเดิม"
+                      : "ลบเฉพาะช่องนี้ หรือทั้งแนว ตาม \"ใช้กับ\" · กระจกต่อเป็นแผ่นเดียว");
   bl->addWidget(ap);
   bl->addWidget(rs);
   form->addRow(bw);
@@ -3038,11 +3078,52 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       };
 
       // ---- the pane / transom clicked with Select (or picked by the divide tool)
+      if (view->cwSelF == f.id && view->cwBrkK < 0 && view->cwSelUp) {
+        head("เสาที่คลิก", "cw.picku");
+        info("Delete = ลบเสานี้ (ช่องซ้ายและขวารวมเป็นช่องเดียว กระจกต่อเป็นแผ่นเดียว) · เสาริม / เสามุมลบไม่ได้ · Ctrl+Z ย้อน");
+        const double us = view->cwUpS, uz = view->cwUpZ;
+        toolRow({{"ลบเสานี้", [this, setDirect, us, uz] {
+                    QString w;
+                    Feature probe = *model.feat(view->cwSelF);
+                    if (!Build::curtainRemoveUpright(probe, model, us, uz, &w)) {
+                      toast(w.isEmpty() ? QString("ลบเสานี้ไม่ได้") : w, true);
+                      return;
+                    }
+                    view->cwSelF = 0, view->cwSelUp = false;
+                    setDirect([us, uz, this](Feature& g) { Build::curtainRemoveUpright(g, model, us, uz, nullptr); }, w);
+                  }}});
+      }
       if (view->cwSelF == f.id && view->cwBrkK < 0 && view->cwSelPane) {
         head("กระจกที่คลิก", "cw.pickg");
         const int sd = view->cwSelSide, bay = view->cwSelBay;
         const double org = view->cwSelOrg;
         info(QString("ด้าน %1 ช่องที่ %2 · ล่างบานที่ %3 · Delete = ลบกระจกบานนี้").arg(sd + 1).arg(bay + 1).arg(Build::levelText(org + Build::curtainBase(f))));
+        {
+          // a point in the middle of this cell (for the split / open buttons)
+          const Build::CwLayout L = Build::curtainLayout(f, model);
+          double ms = 0, mz = org + 100;
+          if (sd >= 0 && sd < L.sides.size() && bay + 1 < L.sides[sd].pos.size()) {
+            const Build::CwSide& S = L.sides[sd];
+            ms = S.s + (S.pos[bay] + S.pos[bay + 1]) / 2;
+            const QVector<Build::CwCut> cc = L.cuts(sd, bay, -1);
+            for (int j = 0; j + 1 < cc.size(); ++j)
+              if (std::abs(cc[j].org - org) < 1) mz = (cc[j].zL + cc[j].zR + cc[j + 1].zL + cc[j + 1].zR) / 4;
+          }
+          toolRow({{"แบ่งช่องนี้ซ้าย-ขวา", [this, setDirect, ms, mz] {
+                      Feature probe = *model.feat(view->cwSelF);
+                      QString w;
+                      if (!Build::curtainAddUpright(probe, model, ms, mz, true, 0, 0, 0, &w)) {
+                        toast(w, true);
+                        return;
+                      }
+                      view->cwSelF = 0, view->cwSelPane = false;
+                      setDirect([this, ms, mz](Feature& g) { Build::curtainAddUpright(g, model, ms, mz, true, 0, 0, 0, nullptr); }, w);
+                    }},
+                   {"เปิดช่องโล่ง (เอาคานล่างออกด้วย)", [this, setDirect, ms, mz] {
+                      view->cwSelF = 0, view->cwSelPane = false;
+                      setDirect([this, ms, mz](Feature& g) { Build::curtainOpenCell(g, model, ms, mz, true, nullptr); }, "เปิดช่องโล่งแล้ว");
+                    }}});
+        }
         {
           // this pane's own glass (or the wall's)
           const Build::CwLayout pl = Build::curtainLayout(f, model);
@@ -3500,7 +3581,7 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           const double z = g.v->z;
           connect(b, &QPushButton::clicked, this, [this, id, sd, bay, z] {
             QTimer::singleShot(0, this, [this, id, sd, bay, z] {
-              view->cwSelF = id, view->cwSelSide = sd, view->cwSelBay = bay, view->cwSelOrg = z, view->cwSelVent = true, view->cwSelPane = false, view->cwBrkK = -1;
+              view->cwSelF = id, view->cwSelSide = sd, view->cwSelBay = bay, view->cwSelOrg = z, view->cwSelVent = true, view->cwSelPane = false, view->cwSelUp = false, view->cwBrkK = -1;
               view->showCwSel();
               fillProps();
             });

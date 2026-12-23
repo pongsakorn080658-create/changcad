@@ -1647,6 +1647,21 @@ QVector<Piece> pieces(const Model& m) {
           }
       }
       // horizontal members bay by bay: transoms (sloped ones longer, cut at an angle), unit sills and gutters
+      // short uprights splitting a cell left / right (the wall's transom section): from transom to transom
+      if (!unit)
+        for (int i = 0; i < c.sides.size(); ++i) {
+          const Build::CwSide& S = c.sides[i];
+          for (int k = 0; k + 1 < S.pos.size(); ++k) {
+            const QVector<Build::CwCut> cc = c.cuts(i, k, -1);
+            const double s0 = S.pos[k], s1 = S.pos[k + 1];
+            for (int j = 0; j + 1 < cc.size(); ++j)
+              for (double x : c.subsIn(i, k, cc[j].org)) {
+                auto zAt = [&](const Build::CwCut& q) { return q.zL + (q.zR - q.zL) * (x - s0) / (s1 - s0); };
+                const double len = zAt(cc[j + 1]) - (cc[j + 1].gone ? -cc[j + 1].half : cc[j + 1].half) - zAt(cc[j]) - (cc[j].gone ? -cc[j].half : cc[j].half);
+                if (len > 20) piece("เสาย่อยแบ่งช่อง", ts, pt.kgm, len, 1);
+              }
+          }
+        }
       const QString sill = QString("ALU %1x%2x2.5").arg(n0(c.sillH), n0(std::round(c.dM * 0.8)));
       const QString gut = QString("ALU %1x%2x2.5").arg(n0(c.gutH), n0(std::round(c.dM * 0.8)));
       const SecProps ps = unit ? secProps(sill, m) : SecProps(), pg = unit ? secProps(gut, m) : SecProps();
@@ -1657,7 +1672,7 @@ QVector<Piece> pieces(const Model& m) {
           if (span < 1) continue;
           for (int b = 0; b < c.bands(); ++b)
             for (const Build::CwCut& cut : c.cuts(i, k, unit ? b : -1)) {
-              if (cut.byVent) continue;  // a window's outer frame stands there
+              if (cut.byVent || cut.gone) continue;  // a window's outer frame stands there / taken out (an opening)
               if (cut.kind == 2) {
                 piece("ซิลยูนิต (คานล่าง)", sill, ps.kgm, span, 1);
               } else if (cut.kind == 3) {
@@ -1672,7 +1687,7 @@ QVector<Piece> pieces(const Model& m) {
                   Build::CwSec cs;
                   own = Build::cwSection(cut.prof, m, f, f.p("trot"), f.p("tflip") > 0.5, f.p("nauto", 1) > 0.5, true, cs) && cs.nose > 0.5;
                 }
-                const bool nosed = own || c.nose > 0.5;
+                const bool nosed = (own || c.nose > 0.5) && cut.opt.gl != 1;  // glass past it: the bar alone
                 double e0 = nosed ? c.noseFrom(S, k) : c.transomFrom(S, k), e1 = nosed ? c.noseTo(S, k) : c.transomTo(S, k);
                 const double nA = c.transomFrom(S, k) - e0, nB = e1 - c.transomTo(S, k);
                 // ending on a corner post with the mitre: to the corner line at its longest (nose or back)

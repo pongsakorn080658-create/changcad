@@ -434,6 +434,17 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
           // a cell of a stick wall gets a window / door set (or fixed glass again)
           const QVector<Build::VentFamily> fams = Build::ventFamilies();
           const int fi = int(std::lround(tp.value("div.fam", 1)));
+          if (fi < 0) {
+            // an opening: the glass out (and the sill too: a way through)
+            Feature g = *f;
+            QString what;
+            if (!Build::curtainOpenCell(g, *model, cs, cz, fi == -2, &what)) {
+              setStatus(what);
+              return true;
+            }
+            emit editFeature(g, what);
+            return true;
+          }
           const QString fam = fi >= 1 && fi <= fams.size() ? fams[fi - 1].name : QString();
           Feature g = *f;
           QString what;
@@ -444,7 +455,7 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
             setStatus(what);
             return true;
           }
-          if (!fam.isEmpty()) cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = org, cwSelVent = true, cwSelPane = false;
+          if (!fam.isEmpty()) cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = org, cwSelVent = true, cwSelPane = false, cwSelUp = false;
           emit editFeature(g, what);
           return true;
         }
@@ -468,7 +479,7 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
           const bool on = leftOne ? b.left > 0 : b.right > 0;
           Feature g = *f;
           Build::curtainSetBracket(g, b);
-          cwSelF = cf, cwSelSide = sd, cwBrkK = k, cwBrkLv = lv, cwBrkSd = leftOne ? -1 : 1;
+          cwSelF = cf, cwSelSide = sd, cwBrkK = k, cwBrkLv = lv, cwBrkSd = leftOne ? -1 : 1, cwSelUp = false;
           emit editFeature(g, on ? QString("ใส่เหล็กยึดคืนแล้ว") : QString("เอาเหล็กยึดตัวนี้ออกแล้ว · คลิกที่เดิมเพื่อใส่คืน"));
           return true;
         }
@@ -480,7 +491,7 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
             setStatus("ชี้ที่ทรานซัม (หรือคานบน / คานล่าง) ของช่องที่จะแก้ แล้วคลิก");
             return true;
           }
-          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelVent = false, cwSelPane = false;
+          cwSelF = cf, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelVent = false, cwSelPane = false, cwSelUp = false;
           showCwSel();
           setStatus(QString("เลือกทรานซัมช่องนี้ที่ %1 แล้ว · เปลี่ยนโปรไฟล์ / ระดับในแผงค่าทางขวา").arg(Build::levelText((cut.zL + cut.zR) / 2 + Build::curtainBase(*f))));
           emit transomPicked();
@@ -534,8 +545,17 @@ bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, dou
   const int mode = int(std::lround(tp.value("div.mode")));
   g = f;
   what.clear();
-  if (mode == 0 || mode == 2) {
-    what = mode == 0 ? "ผนังกระจก: ตั้งระยะเสา / จำนวนช่องในแผงค่าของผนัง · คลิกผนังเพื่อแก้" : "ผนังกระจก: เลือกโหมด เพิ่มคานกลาง ลบเส้นแบ่ง หรือ ลากทรานซัม 2 จุด";
+  if (mode == 0) {
+    // split left / right: a short upright in this cell, or a mullion the full height (the bay made two)
+    double at = 0;
+    if (!Build::curtainAddUpright(g, *model, s, z, tp.value("div.vfull") < 0.5, int(std::lround(tp.value("div.vpos"))), tp.value("div.vx", 600),
+                                  tp.value("div.snap"), &what, &at))
+      return false;
+    line[0] = line[2] = at, line[1] = 0, line[3] = 0;
+    return true;
+  }
+  if (mode == 2) {
+    what = "ผนังกระจก: เลือกโหมด เพิ่มคานกลาง ลบเส้นแบ่ง หรือ ลากทรานซัม 2 จุด";
     return false;
   }
   if (mode == 4) {
@@ -692,8 +712,8 @@ void Viewer::divideHover(const QPoint& pos) {
     // the hover must not start a two-point line: only modes 1 and 3 change the step here
     if (mode != 1 && mode != 3) {
       clearPreview();
-      curtainDivide(probe, cs, cz, g, line, what);
-      setStatus(what);
+      const bool ok = curtainDivide(probe, cs, cz, g, line, what);
+      setStatus(ok && mode == 0 ? what + " · คลิกเพื่อทำ" : what);
       return;
     }
     const bool typed = mode == 1 && tp.value("div.zm") > 0.5;

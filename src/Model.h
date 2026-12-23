@@ -231,6 +231,11 @@ public:
   // the parts that move with this one: made by the same step (curtain wall frame + glass + brackets,
   // plate + bolts) or copied together
   QVector<int> partSet(int id) const;
+  // the parts one step made together (a curtain wall's frame, glass and brackets; a plate and its bolts)
+  QVector<int> stepSet(int id) const;
+  // copies that cannot repeat the steps of their original (a mirror, a piece of a set, a part cut by another part):
+  // made parts of their own as they are now (a solid), so editing, moving or deleting one never touches the other
+  int freezeCopies(const QVector<int>& copyFeats);
   // the group a part moves with: "s<n>" a group made by the user (Body.set), "f<id>" the parts one step made together
   // (a curtain wall's frame, glass and brackets) unless that step was ungrouped, "" on its own
   QString groupKey(int id) const;
