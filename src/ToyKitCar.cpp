@@ -1,6 +1,8 @@
 // ChangCAD - toy vehicle kits: the car and the 10-wheel truck (steering axle, TT motor drive, body shells).
 #include "ToyKitIn.h"
 
+#include <gp_Ax2.hxx>
+
 #include <algorithm>
 #include <cmath>
 
@@ -211,51 +213,138 @@ void car(Plan& p) {
   buy(p, "สกรู M3×35 (แกนล้อหน้า)", 2);
   if (c.ctl > 0) buy(p, "สกรู M2×8 (ล็อกล้อกับแกนมอเตอร์)", 2);
 
-  // ---- body shell
-  Outline o;
-  o.side = scaled({{-103, 20, 3}, {103, 20, 3}, {105, 30, 4}, {105, 56, 6}, {98, 68, 10}, {40, 78, 8}, {8, 108, 10},
-                   {-62, 112, 12}, {-96, 106, 8}, {-105, 76, 6}, {-105, 30, 4}}, s);
-  o.front = scaled({{-55, 18, 0}, {55, 18, 0}, {55, 78, 4}, {44, 112, 6}, {-44, 112, 6}, {-55, 78, 4}}, s);
-  o.plan = scaled({{-105, -55, 12}, {105, -55, 18}, {105, 55, 18}, {-105, 55, 12}}, s);
-  auto windows = [o, s, W] {
+  // ---- body: a smooth hatchback lofted through cross-sections (drawn at 100 %, scaled with the kit)
+  const double zCut = 20 * s;  // the body's open bottom edge, around the chassis plate
+  auto X = [s](double v) { return v * s; };
+  auto xz = [s](QVector<P2> v) {
+    for (P2& q : v) {
+      q.x *= s;
+      q.y *= s;
+      q.r *= s;
+    }
+    return v;
+  };
+  const QVector<Sec> lower = scaledSecs({sec(105, 40, 46, 42, 16, 40, 61, 5, 7),  sec(102, 48, 52, 48.5, 14, 42, 67, 5, 8),
+                                         sec(94, 51, 54.5, 51, 14, 44, 71.5, 5, 8), sec(60, 52, 55, 52, 14, 46, 76, 5, 8),
+                                         sec(40, 52, 55, 52.5, 14, 47, 79, 5, 8),  sec(0, 52, 55, 52.5, 14, 47, 80, 5, 8),
+                                         sec(-60, 52, 55, 52.5, 14, 47, 80, 5, 8), sec(-95, 51, 54.5, 51, 14, 46, 79, 5, 8),
+                                         sec(-102, 48, 52, 48, 14, 45, 77, 5, 8),  sec(-105, 42, 47, 43, 16, 44, 73, 5, 7)},
+                                        s, 0);
+  const QVector<Sec> cabin = scaledSecs({sec(42, 49, 49, 46, 72, 75, 77, 1, 3),     sec(36, 49.5, 49.5, 45, 72, 75, 84, 1, 5),
+                                         sec(28, 49.5, 49.5, 44, 72, 75, 92, 1, 6), sec(20, 49.5, 49.5, 43, 72, 75, 100, 1, 7),
+                                         sec(10, 49.5, 49.5, 42.5, 72, 75, 106, 1, 8), sec(0, 49.5, 49.5, 42.5, 72, 75, 109, 1, 8),
+                                         sec(-20, 49.5, 49.5, 42.5, 72, 75, 111.5, 1, 8), sec(-50, 49.5, 49.5, 42.5, 72, 75, 112, 1, 8),
+                                         sec(-72, 49.5, 49.5, 42.5, 72, 75, 110.5, 1, 8), sec(-86, 49, 49, 42, 72, 75, 106, 1, 7),
+                                         sec(-96, 48.5, 48.5, 41, 72, 75, 98, 1, 6), sec(-102, 47.5, 47.5, 40, 72, 75, 82, 1, 4)},
+                                        s, 0);
+  const QString gk = QString("carbody|%1|%2").arg(s, 0, 'f', 4).arg(tol, 0, 'f', 3);
+  auto G = [gk](const QString& part, std::function<Sh()> f) { return [gk, part, f] { return memo(gk + "|" + part, f); }; };
+  auto outer = [gk, lower, cabin] { return memo(gk + "|outer", [&] { return fuse({loftOf(lower, 0), loftOf(cabin, 0)}); }); };
+  auto inner = [gk, lower, cabin, wall] {
+    return memo(gk + "|inner", [&] { return fuse({loftOf(lower, wall), loftOf(cabin, wall)}); });
+  };
+  auto windows = [=] {
     QVector<Sh> w;
-    w << prism(scaled({{30, 81, 2}, {8, 102, 3}, {-20, 105, 3}, {-20, 81, 2}}, s), 0, -W, W);
-    w << prism(scaled({{-27, 81, 2}, {-27, 106, 3}, {-60, 108.5, 4}, {-92, 103.5, 4}, {-99, 81, 2}}, s), 0, -W, W);
-    w << prism(scaled({{-38, 82, 3}, {38, 82, 3}, {34, 105, 4}, {-34, 105, 4}}, s), 1, 5 * s, 45 * s);
-    w << prism(scaled({{-38, 82, 3}, {38, 82, 3}, {35, 101, 4}, {-35, 101, 4}}, s), 1, -112 * s, -86 * s);
+    w << prism(xz({{35, 81.5, 1}, {13, 102.5, 2.5}, {7, 104, 2.5}, {-8, 104, 2}, {-8, 81.5, 1}}), 0, -W, W);
+    w << prism(xz({{-13, 81.5, 1}, {-13, 104, 2}, {-60, 105, 3}, {-77, 102, 3}, {-86, 94, 2}, {-90, 81.5, 1}}), 0, -W, W);
+    w << prism(scaled({{-41, 81, 2}, {41, 81, 2}, {35, 104, 4}, {-35, 104, 4}}, s), 1, X(6), X(46));
+    w << prism(scaled({{-37, 85, 2}, {37, 85, 2}, {33, 103, 4}, {-33, 103, 4}}, s), 1, X(-110), X(-88));
     return w;
   };
-  auto headHole = [s](int sd, double g) { return box(94 * s, sd * (26 * s + g), 57 * s + g, 112 * s, sd * (44 * s - g), 64 * s - g); };
-  auto tailHole = [s](int sd, double g) { return box(-112 * s, sd * (30 * s + g), 62 * s + g, -99 * s, sd * (46 * s - g), 70 * s - g); };
-  add(p, "shell", 0, "บอดี้รถ", "abs_red", true, [=] {
-    QVector<Sh> tabs;
+  auto mirY = [](const Sh& sh) {
+    gp_Trsf t;
+    t.SetMirror(gp_Ax2(gp::Origin(), gp::DY()));
+    return xf(sh, t);
+  };
+  // lamps for the +y side; the other side is the mirror image
+  auto headHole = [=](double g) {
+    return prism(scaled({{112, 25 + g, 0}, {112, 52 - g, 0}, {100, 55 - g, 1}, {95 + g, 55 - g, 1}, {95 + g, 49, 1}, {101, 41, 2}, {104, 25 + g, 0}}, s),
+                 2, X(59) + g, X(68.5) - g);
+  };
+  auto tailHole = [=](double g) { return box(X(-110), X(32) + g, X(63) + g, X(-99), X(60), X(75) - g); };
+  auto grilleHole = [=](double g) {
+    return prism(scaled({{-27 + g, 44 + g, 2}, {27 - g, 44 + g, 2}, {30 - g, 53, 3}, {24 - g, 59 - g, 2}, {-24 + g, 59 - g, 2}, {-30 + g, 53, 3}}, s),
+                 1, X(96), X(112));
+  };
+  auto intakeHole = [=](double g) { return prism(scaled({{-33 + g, 28 + g, 1}, {33 - g, 28 + g, 1}, {35 - g, 36 - g, 2}, {-35 + g, 36 - g, 2}}, s), 1, X(96), X(112)); };
+  auto mirrorPeg = [=](double g) { return cylY(X(38.5), X(82.5), X(1.4) + g, X(44), X(51.5)); };
+  auto gapSlabs = [=] {
+    QVector<Sh> v;
+    const double g = 0.3 * s;
+    for (int sd : {1, -1}) {
+      const double ya = sd * X(45), yb = sd * X(70);
+      for (double x : {40.5, -10.5}) v << box(X(x) - g, ya, X(26), X(x) + g, yb, X(80));
+      v << box(X(-62) - g, ya, X(26), X(-62) + g, yb, X(79));         // back door
+      v << box(X(-62), ya, X(26) - g, X(40.5), yb, X(26) + g);         // door bottoms
+      v << box(X(43), sd * X(44.7), X(64), X(102), sd * X(45.3), X(84));  // bonnet sides
+    }
+    v << box(X(42.7), -X(45), X(70), X(43.3), X(45), X(84)) << box(X(101.7), -X(45), X(58), X(102.3), X(45), X(74));
+    return v;
+  };
+  auto gaps = [=] { return memo(gk + "|gaps", [&] { return grooves(loftOf(lower, 0.6 * s), gapSlabs()); }); };
+  const double yb2 = W / 2 - wall - 6 * s;
+  add(p, "shell", 0, "บอดี้รถ", mainMat("car"), true, G("shell", [=] {
+    Sh b = cut(common(outer(), box(-500, -500, zCut, 500, 500, 500)), {inner()});
+    QVector<Sh> add_ = {b};
     for (double x : xbs)
-      for (int sd : {1, -1}) {
-        const double y0 = sd * (W / 2 - wall - 11 * s), y1 = sd * (W / 2 - wall + 0.5);
-        tabs << box(x - 5 * s, y0, pt, x + 5 * s, y1, pt + 6 * s);
-      }
-    Sh sh = fuse({shellOf(o, wall, 20 * s), fuse(tabs)});
+      for (int sd : {1, -1}) add_ << box(x - 5 * s, sd * (W / 2 - wall - 11 * s), pt, x + 5 * s, sd * (W / 2 - 3.5 * s), zCut + 6 * s);
+    for (int sd : {1, -1})
+      for (double x : {14.0, -36.0}) add_ << box(X(x), sd * X(52.5), X(72.5), X(x + 6), sd * X(55.2), X(74.3));  // door handles
+    b = fuse(add_);
     QVector<Sh> h = windows();
-    h << cylY(xr, zc, D / 2 + 4 * s, -W, W) << cylY(xa, zc, D / 2 + 6 * s, -W, W);
-    for (int k = 0; k < 4; ++k) h << box(100 * s, -22 * s, (36 + 4 * k) * s, 112 * s, 22 * s, (38 + 4 * k) * s);
-    for (int sd : {1, -1}) h << headHole(sd, 0) << tailHole(sd, 0);
+    for (int sd : {1, -1})  // arches only through the sides, so the bonnet and the floor of the boot stay whole
+      h << cylY(xr, zc, D / 2 + 3 * s, sd * (yin - 1), sd * W) << cylY(xa, zc, D / 2 + 4.5 * s, sd * (yin - 1), sd * W);
+    for (const Sh& t : {headHole(0), tailHole(0), mirrorPeg(tol / 2)}) h << t << mirY(t);
+    h << grilleHole(0) << intakeHole(0) << gaps();
     for (double x : xbs)
-      for (int sd : {1, -1}) h << cylZ(x, sd * yb, 1.3, pt - 1, pt + 7 * s);
-    return cut(sh, h);
-  }, gp_Vec(0, 0, 100 * s), gp_Trsf(), "พิมพ์คว่ำปากลง เปิดซัพพอร์ตเฉพาะหลังคา");
-  add(p, "glass", 0, "กระจก (แผ่นใสตัดตามแบบ)", "smoke_clear", false, [o, wall, windows] { return glassOf(o, wall, windows()); },
-      gp_Vec(0, 0, 100 * s));
+      for (int sd : {1, -1}) h << cylZ(x, sd * yb2, 1.3, pt - 1, pt + 7 * s);
+    return cut(b, h);
+  }), gp_Vec(0, 0, 100 * s), gp_Trsf(), "พิมพ์ตั้งตามรูป (ขอบล่างลงฐาน) เปิดซัพพอร์ตใต้ซุ้มล้อและขอบหน้าต่าง");
+  add(p, "glass", 0, "กระจก (แผ่นใสสีชาตัดตามแบบ)", "acrylic_tint", false, G("glass", [=] {
+    Sh skin = cut(inner(), {fuse({loftOf(lower, wall + 1), loftOf(cabin, wall + 1)})});
+    return common(skin, fuse(windows()));
+  }), gp_Vec(0, 0, 100 * s));
   fixTo(p, "glass", 0, "shell", 0);
   for (int k = 0; k < 2; ++k) {
     const int sd = k == 0 ? 1 : -1;
-    add(p, "lampF", k, QString("ไฟหน้า ") + sideName(sd), "abs_white", true, [=] {
-      return lampOf(outlineSolid(o, 0), headHole(sd, tol / 2), cylX(sd * 35 * s, 60.5 * s, 2.6, 90 * s, 99 * s));
-    }, gp_Vec(25 * s, 0, 100 * s));
-    add(p, "lampR", k, QString("ไฟท้าย ") + sideName(sd), "abs_red", true, [=] {
-      return lampOf(outlineSolid(o, 0), tailHole(sd, tol / 2), cylX(sd * 38 * s, 66 * s, 2.6, -103 * s, -99 * s));
-    }, gp_Vec(-25 * s, 0, 100 * s));
+    auto side = [sd, mirY](const Sh& sh) { return sd > 0 ? sh : mirY(sh); };
+    add(p, "lampF", k, QString("ไฟหน้า ") + sideName(sd), "lamp_clear", true, G(QString("lampF%1").arg(k), [=] {
+      return side(common(lampOf(outer(), headHole(tol / 2), cylX(X(40), X(64), 2.6, X(94), X(104))), box(X(97), -500, -50, 500, 500, 500)));
+    }), gp_Vec(25 * s, 0, 100 * s), gp_Trsf(), "PETG ใส ใส่ LED 5 มม. ด้านหลังได้");
+    fixTo(p, "lampF", k, "shell", 0);
+    add(p, "lampR", k, QString("ไฟท้าย ") + sideName(sd), "lamp_red", true, G(QString("lampR%1").arg(k), [=] {
+      Sh l = common(lampOf(loftOf(lower, 0), tailHole(tol / 2), cylX(X(42), X(69), 2.6, X(-104), X(-99))), box(-500, -500, -50, X(-99.5), 500, 500));
+      return side(cut(l, {loftOf(lower, wall)}));
+    }), gp_Vec(-25 * s, 0, 100 * s), gp_Trsf(), "PETG ใสแดง");
+    fixTo(p, "lampR", k, "shell", 0);
+    Part& mp = add(p, "mirror", k, QString("กระจกมองข้าง ") + sideName(sd), "pla_matte_black", true, G(QString("mirror%1").arg(k), [=] {
+      Sh housing = common(prism(scaled({{36, 55.5, 1}, {41.5, 55, 2}, {41.5, 64, 2.5}, {36, 64, 1.2}}, s), 2, X(82), X(89.5)),
+                          prism(xz({{36, 82, 1.2}, {41.5, 82, 2.5}, {41.5, 89.5, 2.5}, {36, 89.5, 1.2}}), 0, X(52), X(66)));
+      Sh arm = box(X(37), X(51), X(81.3), X(40), X(56), X(83.5));
+      Sh m = cut(fuse({housing, arm, mirrorPeg(0)}), {box(X(35), X(56.5), X(82.8), X(36.8), X(63.2), X(88.7))});
+      return side(m);
+    }), gp_Vec(0, sd * 30 * s, 100 * s), gp_Trsf(), "เสียบหมุดเข้ารูข้างประตู ทากาว");
+    mp.it.slot = "trim";
+    fixTo(p, "mirror", k, "shell", 0);
   }
+  Part& gr = add(p, "grille", 0, "กระจังหน้า", "pla_matte_black", true, G("grille", [=] {
+    Sh g = common(common(outer(), grilleHole(tol / 2)), box(X(98), -500, -50, 500, 500, 500));
+    QVector<Sh> vents;
+    for (int k = 0; k < 3; ++k) vents << box(X(103), -X(25), X(46.5 + 4 * k), X(120), X(25), X(48.5 + 4 * k));
+    return cut(g, vents);
+  }), gp_Vec(30 * s, 0, 60 * s), gp_Trsf(), "ดันเข้าจากด้านใน ทากาว");
+  gr.it.slot = "trim";
+  fixTo(p, "grille", 0, "shell", 0);
+  Part& ip = add(p, "grille", 1, "ช่องลมกันชนล่าง", "pla_matte_black", true, G("intake", [=] {
+    Sh g = common(common(outer(), intakeHole(tol / 2)), box(X(98), -500, -50, 500, 500, 500));
+    QVector<Sh> vents;
+    for (int k = 0; k < 2; ++k) vents << box(X(104), -X(31), X(29.8 + 2.8 * k), X(120), X(31), X(31.4 + 2.8 * k));
+    return cut(g, vents);
+  }), gp_Vec(30 * s, 0, 40 * s));
+  ip.it.slot = "trim";
+  fixTo(p, "grille", 1, "shell", 0);
   buy(p, "สกรู M3×8 (ยึดบอดี้จากใต้รถ)", 4);
+  buy(p, "กาวร้อน หรือ กาว E6000 (ติดไฟ กระจัง กระจกมองข้าง)", 1);
   if (c.ctl > 0) buy(p, "LED 5 มม. ขาว 2 ดวง แดง 2 ดวง + ตัวต้านทาน 330Ω (ถ้าต้องการไฟ)", 1);
 
   // ---- electronics
@@ -290,7 +379,7 @@ void car(Plan& p) {
     p.steps << "ใส่สวิตช์ในช่องใต้แชสซี แล้วต่อสายตามหัวข้อ \"ต่อสายไฟ\"";
     p.steps << "ทดลองวิ่งก่อนใส่บอดี้: ล้อหมุนถูกทาง เลี้ยวซ้าย-ขวาเท่ากัน";
   }
-  p.steps << "ดันไฟหน้า-ไฟท้ายเข้าช่องบอดี้จากด้านใน (ทากาวเล็กน้อย) ติดแผ่นใสด้านในหน้าต่าง";
+  p.steps << "ดันไฟหน้า ไฟท้าย กระจังหน้า ช่องลมล่าง เข้าช่องบอดี้จากด้านใน (ทากาวบางๆ) ติดแผ่นใสสีชาด้านในหน้าต่าง เสียบกระจกมองข้าง";
   p.steps << "ครอบบอดี้ ขันสกรู M3×8 สี่ตัวจากใต้แชสซีเข้าหูบอดี้";
 }
 
@@ -457,53 +546,111 @@ void truck(Plan& p) {
   }, gp_Vec(0, 0, 85 * s), gp_Trsf(), "พิมพ์คว่ำปากลง");
   buy(p, "สกรู M3×8 (กล่องวงจร)", 4);
 
-  // ---- cab (cab-over)
-  Outline o;
-  o.side = {{80 * s, pt, 0}, {150 * s, pt, 2}, {152 * s, pt + 5 * s, 2}, {152 * s, 98 * s, 4}, {149 * s, 104 * s, 4},
-            {143 * s, 136 * s, 6}, {84 * s, 138 * s, 6}, {80 * s, 132 * s, 3}};
-  o.front = {{-60 * s, pt - 1, 0}, {60 * s, pt - 1, 0}, {60 * s, 104 * s, 3}, {57 * s, 138 * s, 6}, {-57 * s, 138 * s, 6}, {-60 * s, 104 * s, 3}};
-  o.plan = {{80 * s, -60 * s, 4}, {152 * s, -60 * s, 10}, {152 * s, 60 * s, 10}, {80 * s, 60 * s, 4}};
-  auto windows = [s, W] {
+  // ---- cab (cab-over): a smooth cab lofted through cross-sections, a sloped windscreen and a roof visor
+  auto X = [s](double v) { return v * s; };
+  // a cab section at x (sizes at 100 %), open underneath below the chassis top
+  auto cs = [=](double x, double hb, double hm, double ht, double zt, double rt) {
+    return sec(X(x), X(hb), X(hm), X(ht), pt - X(10), X(60), X(zt), X(5), X(rt));
+  };
+  const QVector<Sec> cab = {cs(153, 55, 56, 52.5, 104, 5),      cs(152, 57.5, 58.5, 55, 107, 6),  cs(150, 59, 59.8, 56.2, 115, 7),
+                            cs(147, 59.6, 60, 56.8, 125, 8),    cs(143, 59.8, 60, 57, 133, 9),    cs(138, 59.8, 60, 57, 137.5, 10),
+                            cs(120, 59.8, 60, 57, 139, 10),     cs(92, 59.8, 60, 57, 138.5, 10),  cs(84, 59.6, 59.8, 56.8, 136, 9),
+                            cs(80, 58.5, 59, 56, 132, 7)};
+  const QString gk = QString("truckcab|%1|%2").arg(s, 0, 'f', 4).arg(tol, 0, 'f', 3);
+  auto G = [gk](const QString& part, std::function<Sh()> f) { return [gk, part, f] { return memo(gk + "|" + part, f); }; };
+  auto outer = [cab] { return loftOf(cab, 0); };
+  auto windows = [=] {
     QVector<Sh> w;
-    w << prism(scaled({{-52, 107, 3}, {52, 107, 3}, {49, 133, 4}, {-49, 133, 4}}, s), 1, 138 * s, 160 * s);
-    w << prism(scaled({{139, 106, 2}, {135, 131, 3}, {108, 133, 3}, {108, 106, 2}}, s), 0, -W, W);
-    w << prism(scaled({{-30, 108, 3}, {30, 108, 3}, {30, 126, 3}, {-30, 126, 3}}, s), 1, 74 * s, 90 * s);
+    w << prism(scaled({{-51, 108, 3}, {51, 108, 3}, {49, 131.5, 5}, {-49, 131.5, 5}}, s), 1, X(140), X(160));
+    w << prism(scaled({{146, 108, 2}, {139.5, 131, 3}, {106, 132.5, 3}, {106, 108, 2}}, s), 0, -X(80), X(80));
+    w << prism(scaled({{-30, 108, 3}, {30, 108, 3}, {30, 126, 3}, {-30, 126, 3}}, s), 1, X(74), X(90));
     return w;
   };
-  auto headHole = [s, pt](int sd, double g) { return box(144 * s, sd * (36 * s + g), pt + 10 * s + g, 160 * s, sd * (52 * s - g), pt + 20 * s - g); };
-  add(p, "shell", 0, "หัวเก๋ง", "abs_yellow", true, [=] {
-    QVector<Sh> v = {shellOf(o, wall, pt)};
+  auto mirY = [](const Sh& sh) {
+    gp_Trsf t;
+    t.SetMirror(gp_Ax2(gp::Origin(), gp::DY()));
+    return xf(sh, t);
+  };
+  // +y side; the other side is its mirror
+  auto headHole = [=](double g) { return prism(scaled({{33 + g, 40 + g, 2}, {55 - g, 40 + g, 3}, {55 - g, 54 - g, 3}, {33 + g, 54 - g, 2}}, s), 1, X(146), X(160)); };
+  auto turnHole = [=](double g) { return prism(scaled({{40 + g, 56 + g, 1}, {55 - g, 56 + g, 2}, {55 - g, 61 - g, 2}, {40 + g, 61 - g, 1}}, s), 1, X(146), X(160)); };
+  auto grilleHole = [=](double g) { return prism(scaled({{-40 + g, 64 + g, 3}, {40 - g, 64 + g, 3}, {40 - g, 97 - g, 4}, {-40 + g, 97 - g, 4}}, s), 1, X(146), X(160)); };
+  auto mirrorPeg = [=](double g) { return cylY(X(146.5), X(100.5), X(1.4) + g, X(54), X(61)); };
+  const double xbF = 153.2 * s, zbT = pt + 17 * s;  // bumper
+  auto gaps = [=] {
+    return memo(gk + "|gaps", [&] {
+      QVector<Sh> v;
+      const double g = 0.3 * s;
+      for (int sd : {1, -1}) {
+        const double ya = sd * X(50), yb = sd * X(70);
+        for (double x : {104.0, 149.0}) v << box(X(x) - g, ya, X(58), X(x) + g, yb, X(133));
+        v << box(X(104), ya, X(58) - g, X(149), yb, X(58) + g);
+      }
+      v << box(X(140), -X(50), X(101) - g, X(170), X(50), X(101) + g);  // front lid under the windscreen
+      return grooves(loftOf(cab, 0.6 * s), v);
+    });
+  };
+  add(p, "shell", 0, "หัวเก๋ง", mainMat("truck"), true, G("shell", [=] {
+    Sh b = common(cut(outer(), {loftOf(cab, wall)}), box(-500, -500, pt, 500, 500, 500));
+    QVector<Sh> v = {b};
     for (const QPointF& q : cabTabs) {
       const double x0 = q.x() > 100 * s ? 141 * s : 81 * s, x1 = q.x() > 100 * s ? 150.5 * s : 88 * s;
       v << box(x0, q.y() - 5 * s, pt, x1, q.y() + 5 * s, pt + 6);
     }
-    v << box(150 * s, -58 * s, pt, 154.5 * s, 58 * s, pt + 10 * s);                 // bumper
-    v << box(143 * s, -56 * s, 135 * s, 151 * s, 56 * s, 139 * s);                  // sun visor
-    for (int sd : {1, -1}) {
-      v << box(145 * s, sd * 59 * s, 100 * s, 149 * s, sd * 69 * s, 103 * s);         // mirror arm
-      v << box(143 * s, sd * 67 * s, 78 * s, 149 * s, sd * 72 * s, 104 * s);          // mirror
-    }
-    Sh sh = fuse(v);
+    v << prism(scaled({{140, 134.5, 1}, {154, 135.5, 1}, {155, 137, 1}, {140, 139.5, 1}}, s), 0, -X(55), X(55));  // roof visor
+    for (int sd : {1, -1}) v << box(X(108), sd * X(57.5), X(97), X(115), sd * X(60.6), X(99));  // door handles
+    b = fuse(v);
     QVector<Sh> h = windows();
     for (int sd : {1, -1}) h << cylY(xa, zc, D / 2 + 6 * s, sd * (yinF - 5 * s), sd * 80 * s);
-    for (int k = 0; k < 5; ++k) h << box(146 * s, -32 * s, (58 + 6 * k) * s, 160 * s, 32 * s, (60.5 + 6 * k) * s);
-    for (int sd : {1, -1}) h << headHole(sd, 0);
+    for (const Sh& t : {headHole(0), turnHole(0), mirrorPeg(tol / 2)}) h << t << mirY(t);
+    h << grilleHole(0) << gaps();
     for (const QPointF& q : cabTabs) h << cylZ(q.x(), q.y(), 1.3, pt - 1, pt + 7);
-    return cut(sh, h);
-  }, gp_Vec(0, 0, 120 * s), gp_Trsf(), "พิมพ์คว่ำปากลง เปิดซัพพอร์ต");
-  add(p, "glass", 0, "กระจก (แผ่นใสตัดตามแบบ)", "smoke_clear", false, [o, wall, windows] { return glassOf(o, wall, windows()); },
-      gp_Vec(0, 0, 120 * s));
+    return cut(b, h);
+  }), gp_Vec(0, 0, 120 * s), gp_Trsf(), "พิมพ์คว่ำปากลง เปิดซัพพอร์ตใต้กระบังแดดและซุ้มล้อ");
+  add(p, "glass", 0, "กระจก (แผ่นใสสีชาตัดตามแบบ)", "acrylic_tint", false, G("glass", [=] {
+    return common(cut(loftOf(cab, wall), {loftOf(cab, wall + 1)}), fuse(windows()));
+  }), gp_Vec(0, 0, 120 * s));
   fixTo(p, "glass", 0, "shell", 0);
+  Part& gr = add(p, "grille", 0, "กระจังหน้า", "pla_matte_black", true, G("grille", [=] {
+    Sh g = common(common(outer(), grilleHole(tol / 2)), box(X(149), -500, -50, 500, 500, 500));
+    QVector<Sh> vents;
+    for (int k = 0; k < 6; ++k) vents << box(X(151.5), -X(37), X(67 + 5 * k), X(170), X(37), X(69.5 + 5 * k));
+    return cut(g, vents);
+  }), gp_Vec(30 * s, 0, 120 * s), gp_Trsf(), "ดันเข้าจากด้านใน ทากาว");
+  gr.it.slot = "trim";
+  fixTo(p, "grille", 0, "shell", 0);
+  add(p, "bumper", 0, "กันชนหน้า", "pla_silver", true, G("bumper", [=] {
+    Sh bm = prism(scaled({{153.2, -57, 0}, {159, -56, 3}, {161, -50, 3}, {161, 50, 3}, {159, 56, 3}, {153.2, 57, 0}}, s), 2, pt, zbT);
+    QVector<Sh> h;
+    for (int sd : {1, -1}) h << cylX(sd * X(44), pt + X(9), X(3.2), X(155), X(170));  // fog lamp holes
+    h << box(xbF - 1, -X(20), pt + X(4), xbF + X(4), X(20), zbT - X(4));  // lighter: hollow behind
+    return cut(bm, h);
+  }), gp_Vec(30 * s, 0, 0), gp_Trsf(), "ทากาวติดหน้าแชสซี/หัวเก๋ง");
+  fixTo(p, "bumper", 0, "shell", 0);
   for (int k = 0; k < 2; ++k) {
     const int sd = k == 0 ? 1 : -1;
-    add(p, "lampF", k, QString("ไฟหน้า ") + sideName(sd), "abs_white", true, [=] {
-      return lampOf(fuse({outlineSolid(o, 0), box(150 * s, -58 * s, pt, 154.5 * s, 58 * s, pt + 10 * s)}), headHole(sd, tol / 2),
-                    cylX(sd * 44 * s, pt + 15 * s, 2.6, 140 * s, 149 * s));
-    }, gp_Vec(25 * s, 0, 120 * s));
-    add(p, "lampR", k, QString("ไฟท้าย ") + sideName(sd), "abs_red", true, [=] {
+    auto side = [sd, mirY](const Sh& sh) { return sd > 0 ? sh : mirY(sh); };
+    add(p, "lampF", k, QString("ไฟหน้า ") + sideName(sd), "lamp_clear", true, G(QString("lampF%1").arg(k), [=] {
+      return side(common(lampOf(outer(), headHole(tol / 2), cylX(X(44), X(47), 2.6, X(140), X(150))), box(X(150), -500, -50, 500, 500, 500)));
+    }), gp_Vec(25 * s, 0, 120 * s), gp_Trsf(), "PETG ใส ใส่ LED 5 มม. ด้านหลังได้");
+    fixTo(p, "lampF", k, "shell", 0);
+    add(p, "lampT", k, QString("ไฟเลี้ยว ") + sideName(sd), "lamp_amber", true, G(QString("lampT%1").arg(k), [=] {
+      return side(common(common(outer(), turnHole(tol / 2)), box(X(150), -500, -50, 500, 500, 500)));
+    }), gp_Vec(25 * s, 0, 120 * s));
+    fixTo(p, "lampT", k, "shell", 0);
+    Part& mp = add(p, "mirror", k, QString("กระจกมองข้าง ") + sideName(sd), "pla_matte_black", true, G(QString("mirror%1").arg(k), [=] {
+      Sh housing = prism(scaled({{143, 76, 2}, {149, 76, 2}, {149, 104, 2}, {143, 104, 2}}, s), 0, X(66), X(71.5));
+      Sh arm = box(X(145), X(60.5), X(99), X(148), X(68), X(102));
+      Sh m = cut(fuse({housing, arm, mirrorPeg(0)}), {box(X(141), X(66.8), X(77.5), X(143.8), X(70.7), X(102.5))});
+      return side(m);
+    }), gp_Vec(0, sd * 30 * s, 120 * s), gp_Trsf(), "เสียบหมุดเข้ารูข้างเสาหน้า ทากาว");
+    mp.it.slot = "trim";
+    fixTo(p, "mirror", k, "shell", 0);
+    add(p, "lampR", k, QString("ไฟท้าย ") + sideName(sd), "lamp_red", true, [=] {
       return lampOf(box(-188 * s, -50 * s, pb, xRear, 50 * s, pt + 10 * s), tailHole(sd, tol / 2), Sh());
     }, gp_Vec(-25 * s, 0, 0));
   }
+  buy(p, "กาวร้อน หรือ กาว E6000 (ติดไฟ กระจัง กันชน กระจกมองข้าง)", 1);
   buy(p, "สกรู M3×8 (ยึดหัวเก๋งจากใต้แชสซี)", 4);
 
   // ---- bed
@@ -562,7 +709,7 @@ void truck(Plan& p) {
   p.steps << "สวมยางคู่เข้ากับล้อคู่หลัง (2 เส้นต่อล้อ) และยางหน้า แล้วใส่ล้อ";
   if (c.ctl > 0) p.steps << "วางรางถ่านขวางรถในช่องหลังเก๋ง วางบอร์ด ต่อสาย ใส่สวิตช์ในช่องใต้แชสซี ทดสอบ";
   p.steps << "ครอบกล่องวงจร ขัน M3×8 สี่ตัวจากใต้แชสซี";
-  p.steps << "ดันไฟหน้าเข้าช่องกันชน ติดแผ่นใสหลังหน้าต่าง ครอบหัวเก๋ง ขัน M3×8 สี่ตัวจากใต้แชสซี";
+  p.steps << "ดันไฟหน้า ไฟเลี้ยว กระจังหน้า เข้าช่องจากด้านในหัวเก๋ง (ทากาวบางๆ) ติดแผ่นใสสีชาหลังหน้าต่าง เสียบกระจกมองข้าง ทากาวติดกันชนใต้หน้าเก๋ง ครอบหัวเก๋ง ขัน M3×8 สี่ตัวจากใต้แชสซี";
   p.steps << (dump ? "วางกระบะบนเสารองหน้า สอดสกรู M3×12 ที่บานพับท้ายทั้งสองข้าง — ยกหัวกระบะขึ้นเพื่อเท"
                    : "วางกระบะบนเสารองหน้า สอดสกรู M3×12 ที่หูท้ายทั้งสองข้าง");
 }

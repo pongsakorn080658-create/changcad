@@ -9,6 +9,8 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRep_Tool.hxx>
+#include <Poly_Triangulation.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopLoc_Location.hxx>
@@ -864,8 +866,24 @@ static Bnd_Box tightBox(const Sh& s) {
   }
   if (!curved) return bb;
   BRepMesh_IncrementalMesh(s, 0.15, Standard_False, 0.5, Standard_False);
+  // box of the mesh nodes themselves: BRepBndLib pads every face by its tolerance, which after
+  // booleans on curved bodies can be a few millimetres
   Bnd_Box m;
-  BRepBndLib::Add(s, m, Standard_True);
+  for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) {
+    TopLoc_Location loc;
+    const Handle(Poly_Triangulation) t = BRep_Tool::Triangulation(TopoDS::Face(e.Current()), loc);
+    if (t.IsNull()) {
+      BRepBndLib::Add(e.Current(), m, Standard_False);
+      continue;
+    }
+    const gp_Trsf tr = loc.Transformation();
+    for (int i = 1; i <= t->NbNodes(); ++i) m.Add(t->Node(i).Transformed(tr));
+  }
+  if (qEnvironmentVariableIsSet("CHANG_KIT_TRACE")) {
+    double tmax = 0;
+    for (TopExp_Explorer e(s, TopAbs_EDGE); e.More(); e.Next()) tmax = std::max(tmax, BRep_Tool::Tolerance(TopoDS::Edge(e.Current())));
+    fprintf(stderr, " [max edge tol %.3f]", tmax);
+  }
   return m.IsVoid() ? bb : m;
 }
 

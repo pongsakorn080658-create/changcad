@@ -94,13 +94,20 @@ Sh loftOf(const QVector<Sec>& secs, double d) {
   if (secs.size() < 2) return Sh();
   return memo(secKey(secs, d), [&]() -> Sh {
     // moved in by d all round: the end sections come in along x too
-    QVector<double> xs;
-    for (const Sec& c : secs) xs << c.x;
-    const double dir = xs.last() > xs.first() ? 1 : -1;
-    xs.first() += dir * d;
-    xs.last() -= dir * d;
+    const double dir = secs.last().x > secs.first().x ? 1 : -1;
+    const double x0 = secs.first().x + dir * d, x1 = secs.last().x - dir * d;
+    // sections the moved ends have passed are left out, or the loft would fold back on itself
+    QVector<Sec> use = {secs.first()};
+    QVector<double> xs = {x0};
+    for (int k = 1; k + 1 < secs.size(); ++k)
+      if ((secs[k].x - x0) * dir > 0.5 && (x1 - secs[k].x) * dir > 0.5) {
+        use << secs[k];
+        xs << secs[k].x;
+      }
+    use << secs.last();
+    xs << x1;
     QVector<QVector<gp_Pnt>> all;
-    for (int k = 0; k < secs.size(); ++k) all << sectionPoints(secs[k], d, xs[k]);
+    for (int k = 0; k < use.size(); ++k) all << sectionPoints(use[k], d, xs[k]);
     const QVector<double> u = sharedParams(all);
     for (int ruled = 0; ruled < 2; ++ruled) {
       try {
