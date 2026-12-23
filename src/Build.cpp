@@ -1311,9 +1311,9 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       if (q.size() < 2 || q[0].toInt() != i) continue;
       const double x = q[1].toDouble();
       if (x <= S.pos.first() + c.wM + 20 || x >= S.pos.last() - c.wM - 20) continue;
-      bool near = false;
-      for (double p : S.pos) near = near || std::abs(p - x) < c.wM + 20;
-      if (!near) S.pos.insert(std::upper_bound(S.pos.begin(), S.pos.end(), x), x);
+      bool hit = false;
+      for (double p : S.pos) hit = hit || std::abs(p - x) < c.wM + 20;
+      if (!hit) S.pos.insert(std::upper_bound(S.pos.begin(), S.pos.end(), x), x);
     }
     for (const QString& part : f.s("mx").split(';', Qt::SkipEmptyParts)) {
       const QStringList q = part.split('|');
@@ -2903,19 +2903,19 @@ TopoDS_Shape stretchShape(const TopoDS_Shape& s, const gp_Pnt& P, const gp_Dir& 
     BRepAlgoAPI_Common op(a, b);
     return op.HasErrors() ? TopoDS_Shape() : op.Shape();
   };
-  const TopoDS_Shape far = common(s, half(P, true));
-  if (far.IsNull()) return s;
+  const TopoDS_Shape farPart = common(s, half(P, true));
+  if (farPart.IsNull()) return s;
   QVector<TopoDS_Shape> parts;
   if (d > 0) {
-    const TopoDS_Shape near = common(s, half(P, false));
-    if (near.IsNull()) return s;
-    parts << near << far;
+    const TopoDS_Shape nearPart = common(s, half(P, false));
+    if (nearPart.IsNull()) return s;
+    parts << nearPart << farPart;
     gp_Trsf t;
     t.SetTranslation(gp_Vec(D) * d);
-    parts.last() = far.Moved(TopLoc_Location(t));
-    // the filling: the far part's faces on the cut, pushed back over the gap
+    parts.last() = farPart.Moved(TopLoc_Location(t));
+    // the filling: the farPart part's faces on the cut, pushed back over the gap
     const gp_Pln pl(P, D);
-    for (TopExp_Explorer e(far, TopAbs_FACE); e.More(); e.Next()) {
+    for (TopExp_Explorer e(farPart, TopAbs_FACE); e.More(); e.Next()) {
       const TopoDS_Face fc = TopoDS::Face(e.Current());
       Plane3 fp;
       if (!Model::facePlane(fc, fp) || std::abs(fp.n.Dot(D)) < 0.999 || pl.Distance(fp.o) > 1e-3) continue;
@@ -2923,11 +2923,11 @@ TopoDS_Shape stretchShape(const TopoDS_Shape& s, const gp_Pnt& P, const gp_Dir& 
     }
   } else {
     const double e = -d;
-    const TopoDS_Shape near = common(s, half(P.Translated(gp_Vec(D) * -e), false));
-    if (near.IsNull()) return s;
+    const TopoDS_Shape nearPart = common(s, half(P.Translated(gp_Vec(D) * -e), false));
+    if (nearPart.IsNull()) return s;
     gp_Trsf t;
     t.SetTranslation(gp_Vec(D) * -e);
-    parts << near << far.Moved(TopLoc_Location(t));
+    parts << nearPart << farPart.Moved(TopLoc_Location(t));
   }
   // one solid where they fuse, else kept side by side
   TopoDS_Shape out = parts[0];
