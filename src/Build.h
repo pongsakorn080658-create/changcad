@@ -383,7 +383,10 @@ void curtainSetPaneGlass(Feature& f, int side, int bay, double org, const GlassS
 TopoDS_Shape curtainPaneShape(const Feature& f, const Model& m, int side, int bay, double org);
 // the widths of the bays along a run of length Le: lay 0 equal (want bays, or by the spacing; the last one `last` wide
 // when given), 1 full bays of the spacing with the rest shared by both ends, 2 the rest in the first bay, 3 in the last
-QVector<double> bayWidths(double Le, double sp, int want, int lay, double last = 0);
+// the bays along a side: lay 0 equal, 1 the rest split between both ends (vary left-right), 2 the rest in the first bay
+// (vary left), 3 in the last (vary right). first / last > 0: that end bay has this width, the rest is divided as set.
+// want = the number of bays (0: by the spacing), the fixed end bays counted
+QVector<double> bayWidths(double Le, double sp, int want, int lay, double last = 0, double first = 0);
 // a bracket changed by hand (lv -1: every level of that mullion); all -1 / 0 takes the change away
 void curtainSetBracket(Feature& f, const CwLayout::BrkSet& b);
 // a box round one bracket's angle (sd -1 / 1: before / after the line), to show it picked

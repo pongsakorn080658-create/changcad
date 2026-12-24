@@ -1759,7 +1759,8 @@ void MainWindow::fillToolSettings() {
       tchoice("แบ่งช่อง", "cw.lay", {"หารเท่ากัน", "ตามระยะเสา · vary ซ้าย-ขวา", "ตามระยะเสา · vary ซ้าย", "ตามระยะเสา · vary ขวา"}, {0, 1, 2, 3}, true);
       tnum("ระยะเสา (มัลเลียน)", "cw.sp", 200, 1e5, 0, mm);
       tnum("จำนวนช่อง (0 = ตามระยะเสา)", "cw.nb", 0, 500, 0, " ช่อง");
-      if (std::lround(view->tp.value("cw.lay")) == 0) tnum("ช่องสุดท้ายกว้าง (0 = หารเท่ากัน)", "cw.last", 0, 1e5, 0, mm);
+      tnum("ช่องซ้ายสุดกว้าง (0 = ไม่กำหนด)", "cw.first", 0, 1e5, 0, mm);
+      tnum("ช่องขวาสุดกว้าง (0 = ไม่กำหนด)", "cw.last", 0, 1e5, 0, mm);
       tnum("ความสูงชั้น (จุดยึด)", "cw.fh", 500, 1e5, 0, mm);
       ttext("ทรานซัมที่ระดับ", "cw.tr", "ระดับทรานซัมนับจากล่างของแต่ละชั้น เช่น 1200 หรือ 900, 2400");
       tnum("กระจกหนา", "cw.gt", 3, 100, 1, mm);
@@ -3289,7 +3290,9 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       choice("แบ่งช่อง", lays, lay, [](Feature& g, int v) { g.P["lay"] = v; });
       pnum("ระยะเสา", "sp", 1500, 200, 1e5, 0, mm);
       pnum("จำนวนช่อง (0 = ตามระยะเสา)", "nb", 0, 0, 500, 0, " ช่อง");
-      if (lay == 0) pnum("ช่องสุดท้ายกว้าง (0 = หารเท่ากัน)", "last", 0, 0, 1e5, 0, mm);
+      // end bays of a set width; the rest goes to the bays that vary (or is divided equally)
+      pnum("ช่องซ้ายสุดกว้าง (0 = ไม่กำหนด)", "first", 0, 0, 1e5, 0, mm);
+      pnum("ช่องขวาสุดกว้าง (0 = ไม่กำหนด)", "last", 0, 0, 1e5, 0, mm);
       {
         // each side's bays as they come out
         QStringList rows;

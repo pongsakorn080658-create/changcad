@@ -1960,6 +1960,9 @@ static int selftest(const QString& outDir) {
         const bool right = same(Build::bayWidths(6100, 1500, 0, 3), {1500, 1500, 1500, 1600});  // a sliver goes with a full bay
         const bool eq = same(Build::bayWidths(6000, 1400, 0, 0), {1200, 1200, 1200, 1200, 1200});
         const bool set = same(Build::bayWidths(7400, 1500, 4, 2), {2900, 1500, 1500, 1500});
+        // a set end bay: vary right, the left bay 1000, the rest 1190 with the rest in the last bay; and both ends set
+        const bool fixL = same(Build::bayWidths(6200, 1190, 0, 3, 0, 1000), {1000, 1190, 1190, 1190, 1190, 440});
+        const bool fixLR = same(Build::bayWidths(6000, 1190, 0, 1, 800, 1000), {1000, 910, 1190, 1190, 910, 800});
         Model bm;
         Feature f = cwF(bm, 2, 0);
         f.P["lay"] = 3;
@@ -1968,9 +1971,13 @@ static int selftest(const QString& outDir) {
         const Build::CwLayout L = Build::curtainLayout(f, bm);
         const bool sides = L.sides.size() == 2 && L.sides[0].pos.size() == 3 && L.sides[1].pos.size() == 4 &&
                            std::abs(L.sides[1].pos[1] - 950) < 0.01 && std::abs(L.sides[1].pos[2] - 2050) < 0.01;
-        check(both && left && right && eq && set && sides,
-              QString("bays: both ends %1, first %2, last %3, equal %4, set number %5, a side of its own %6 (%7 bays)")
-                  .arg(both).arg(left).arg(right).arg(eq).arg(set).arg(sides).arg(L.sides.value(1).pos.size() - 1));
+        QStringList got;
+        for (double x : Build::bayWidths(6000, 1190, 0, 1, 800, 1000)) got << QString::number(x);
+        check(both && left && right && eq && set && sides && fixL && fixLR,
+              QString("bays: both ends %1, first %2, last %3, equal %4, set number %5, a side of its own %6 (%7 bays), set left bay %8, "
+                      "both end bays set %9 (%10)")
+                  .arg(both).arg(left).arg(right).arg(eq).arg(set).arg(sides).arg(L.sides.value(1).pos.size() - 1).arg(fixL).arg(fixLR)
+                  .arg(got.join(" ")));
       }
       {
         // four-sided: transoms cut to the nose and notched to meet the mullion's nose, bonded glass; stick cover: transoms

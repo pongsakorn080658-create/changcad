@@ -874,7 +874,7 @@ static QString transomText(const QVector<QVector<double>>& v) {
 
 // a corner post between side P (ending at the corner) and side S (starting there): on the bisector, its front corner on
 // the corner point; the transoms and glass of both sides end on it, the glass meets glass in front of it
-QVector<double> bayWidths(double Le, double sp, int want, int lay, double last) {
+QVector<double> bayWidths(double Le, double sp, int want, int lay, double last, double first) {
   QVector<double> w;
   sp = std::max(200.0, sp);
   const double minW = 100;
@@ -884,16 +884,16 @@ QVector<double> bayWidths(double Le, double sp, int want, int lay, double last) 
     return w;
   };
   if (Le < 1) return equal(1);
-  if (lay == 0) {
-    // equal bays (the last may have its own width)
-    if (last > 1 && last < Le - 1 && want != 1) {
-      const int nb = want >= 2 ? want : 1 + std::max(1, int(std::ceil((Le - last) / sp - 1e-9)));
-      for (int k = 0; k + 1 < nb; ++k) w.push_back((Le - last) / (nb - 1));
-      w.push_back(last);
-      return w;
-    }
-    return equal(want >= 1 ? want : int(std::ceil(Le / sp - 1e-9)));
+  // end bays of a set width (the first on the left, the last on the right): the rest between them divided as set
+  const double f0 = first > 1 ? first : 0, f1 = last > 1 ? last : 0;
+  const int nfix = (f0 > 0) + (f1 > 0);
+  if (nfix && want != 1 && (want == 0 || want > nfix) && Le - f0 - f1 >= minW) {
+    if (f0 > 0) w.push_back(f0);
+    for (double x : bayWidths(Le - f0 - f1, sp, want > 0 ? want - nfix : 0, lay, 0, 0)) w.push_back(x);
+    if (f1 > 0) w.push_back(f1);
+    return w;
   }
+  if (lay == 0) return equal(want >= 1 ? want : int(std::ceil(Le / sp - 1e-9)));
   // full bays of the spacing, the rest in the bays that vary: both ends, the first or the last
   int full = 0;
   double rest = 0;
@@ -1303,7 +1303,8 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
     const int want = std::max(0, int(std::lround(f.p("nb." + si, -1) >= 0 ? f.p("nb." + si) : f.p("nb", 0))));
     const int lay = std::clamp(int(std::lround(f.p("lay." + si, -1) >= 0 ? f.p("lay." + si) : f.p("lay", 0))), 0, 3);
     S.pos.push_back(S0);
-    for (double w : bayWidths(Le, spi, want, lay, f.p("last." + si, f.p("last", 0)))) S.pos.push_back(S.pos.last() + w);
+    for (double w : bayWidths(Le, spi, want, lay, f.p("last." + si, f.p("last", 0)), f.p("first." + si, f.p("first", 0))))
+      S.pos.push_back(S.pos.last() + w);
     S.pos.last() = S0 + Le;
     // mullions added by hand (a bay split in two) and taken out (two bays made one), s from the side's start
     for (const QString& part : f.s("ma").split(';', Qt::SkipEmptyParts)) {
