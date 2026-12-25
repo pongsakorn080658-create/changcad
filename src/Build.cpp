@@ -1541,15 +1541,15 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
         b.yF = vF - b.dy, b.yB = std::max(vS, vF) + len - b.dy;
         want = (std::max(b.yF, mF) + std::min(b.yB, mB)) / 2;
         // its flat leg's front corners in front of the transoms of either side (or of the glass) at that height: told
-        bool near = false;
+        bool tooClose = false;
         for (int sgn : {-1, 1}) {
           const double u0 = sgn * (S.cpHalf + bp);
           for (double u : {u0, u0 + sgn * b.ba})
             for (const gp_Dir& nF : {S.n, P.n})
-              near = near || gp_Vec(S.px).Dot(gp_Vec(nF)) * u + gp_Vec(S.pb).Dot(gp_Vec(nF)) * b.yF < dT + 3;
+              tooClose = tooClose || gp_Vec(S.px).Dot(gp_Vec(nF)) * u + gp_Vec(S.pb).Dot(gp_Vec(nF)) * b.yF < dT + 3;
         }
         for (const auto& r : busy)
-          if (near && b.zMin < r.second && b.zMax > r.first) b.hitsTr = true;
+          if (tooClose && b.zMin < r.second && b.zMax > r.first) b.hitsTr = true;
       }
       // the bolts one behind the other, into the building, through the member where the leg is over it
       boltsAlong(want, std::max(b.yF, mF) + bd / 2 + 8, std::min(b.yB, mB) - bd / 2 - 8, b.zb);
