@@ -1116,7 +1116,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   }
   for (const QString& part : f.s("sm").split(';', Qt::SkipEmptyParts)) {
     const QStringList q = part.split('|');
-    if (q.size() >= 3) c.subs.push_back({q[0].toInt(), q[1].toDouble(), q[2].toDouble()});
+    if (q.size() >= 3) c.subs.push_back({q[0].toInt(), q[1].toDouble(), q[2].toDouble(), q.size() >= 4 ? std::max(q[2].toDouble(), q[3].toDouble()) : q[2].toDouble()});
   }
   for (const QString& part : f.s("to").split(';', Qt::SkipEmptyParts)) {
     const QStringList q = part.split('|');
@@ -1645,7 +1645,36 @@ QVector<double> CwLayout::subsIn(int side, int bay, double org) const {
   const CwSide& S = sides[side];
   if (bay < 0 || bay + 1 >= S.pos.size()) return out;
   for (const SubM& q : subs)
-    if (q.side == side && std::abs(q.org - org) < 1 && q.s > S.pos[bay] + wM / 2 + 20 && q.s < S.pos[bay + 1] - wM / 2 - 20) out.push_back(q.s);
+    if (q.side == side && org > q.org - 1 && org < q.top + 1 && q.s > S.pos[bay] + wM / 2 + 20 && q.s < S.pos[bay + 1] - wM / 2 - 20) out.push_back(q.s);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+QVector<CwLayout::SubRun> CwLayout::subRuns(int side, int bay, const QVector<CwCut>& cc) const {
+  QVector<SubRun> out;
+  if (side < 0 || side >= sides.size()) return out;
+  const CwSide& S = sides[side];
+  if (bay < 0 || bay + 1 >= S.pos.size()) return out;
+  for (const SubM& q : subs) {
+    if (q.side != side || q.s <= S.pos[bay] + wM / 2 + 20 || q.s >= S.pos[bay + 1] - wM / 2 - 20) continue;
+    int j0 = -1, j1 = -1;
+    for (int j = 0; j + 1 < cc.size(); ++j) {
+      if (std::abs(cc[j].org - q.org) < 1) j0 = j;
+      if (std::abs(cc[j].org - q.top) < 1) j1 = j;
+    }
+    if (j0 < 0) continue;
+    out.push_back({q.s, j0, std::max(j0, j1)});
+  }
+  return out;
+}
+
+QVector<double> CwLayout::subsThrough(int side, int bay, double org) const {
+  QVector<double> out;
+  if (side < 0 || side >= sides.size()) return out;
+  const CwSide& S = sides[side];
+  if (bay < 0 || bay + 1 >= S.pos.size()) return out;
+  for (const SubM& q : subs)
+    if (q.side == side && org > q.org + 1 && org < q.top + 1 && q.s > S.pos[bay] + wM / 2 + 20 && q.s < S.pos[bay + 1] - wM / 2 - 20) out.push_back(q.s);
   std::sort(out.begin(), out.end());
   return out;
 }
@@ -2812,7 +2841,9 @@ static void remapBays(Feature& f, int side, int k, bool added) {
   else f.S["brk"] = out.join(';');
 }
 
-bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cellOnly, int how, double typed, double snap, QString* what, double* at) {
+// an upright in one cell, over cells from the one at z to the one at z2 (span), or a mullion the full height
+static bool addUpright(Feature& f, const Model& m, double s, double z, double z2, bool span, bool cellOnly, int how, double typed, double snap,
+                       QString* what, double* at) {
   auto say = [&](const QString& t) {
     if (what) *what = t;
   };
@@ -2829,10 +2860,39 @@ bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cell
   }
   const CwSide& S = c.sides[sd];
   const double a = S.pos[bay], b = S.pos[bay + 1];
+  // the cells it stands in (one, or from the cell at z to the one at z2)
+  double org0 = bot.org, org1 = bot.org;
+  QVector<double> orgs{bot.org};
+  if (span) {
+    int sd2 = -1, bay2 = -1;
+    CwCut bot2, top2;
+    if (!curtainCellAt(f, m, s, z2, sd2, bay2, bot2, top2) || sd2 != sd || bay2 != bay) {
+      say("ช่องบน-ล่างต้องอยู่ในช่องเสาเดียวกัน (แนวตั้งเดียวกัน)");
+      return false;
+    }
+    const QVector<CwCut> cc = c.cuts(sd, bay, -1);
+    int j0 = -1, j1 = -1;
+    for (int j = 0; j + 1 < cc.size(); ++j) {
+      if (std::abs(cc[j].org - bot.org) < 1) j0 = j;
+      if (std::abs(cc[j].org - bot2.org) < 1) j1 = j;
+    }
+    if (j0 < 0 || j1 < 0) return false;
+    if (j1 < j0) std::swap(j0, j1);
+    orgs.clear();
+    for (int j = j0; j <= j1; ++j) {
+      if (c.ventAt(sd, bay, cc[j].org)) {
+        say("มีหน้าต่าง / ประตูในช่องที่เสาผ่าน · เลือกช่วงอื่น");
+        return false;
+      }
+      orgs << cc[j].org;
+    }
+    org0 = cc[j0].org, org1 = cc[j1].org;
+  }
   double lo = a, hi = b;
   double x = s - S.s;
   if (cellOnly)
-    for (double q : c.subsIn(sd, bay, bot.org)) (q < x ? lo : hi) = q < x ? std::max(lo, q) : std::min(hi, q);
+    for (double o : orgs)
+      for (double q : c.subsIn(sd, bay, o)) (q < x ? lo : hi) = q < x ? std::max(lo, q) : std::min(hi, q);
   if (how == 0) x = (lo + hi) / 2;
   else if (how == 2) x = lo + typed;
   else if (snap > 0.5) x = lo + std::round((x - lo) / snap) * snap;
@@ -2844,9 +2904,16 @@ bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cell
   if (at) *at = S.s + x;
   if (cellOnly) {
     QStringList parts = f.s("sm").split(';', Qt::SkipEmptyParts);
-    parts << QString("%1|%2|%3").arg(sd).arg(x, 0, 'f', 1).arg(bot.org, 0, 'f', 1);
+    if (org1 > org0 + 1) parts << QString("%1|%2|%3|%4").arg(sd).arg(x, 0, 'f', 1).arg(org0, 0, 'f', 1).arg(org1, 0, 'f', 1);
+    else parts << QString("%1|%2|%3").arg(sd).arg(x, 0, 'f', 1).arg(org0, 0, 'f', 1);
     f.S["sm"] = parts.join(';');
-    say(QString("แบ่งช่องนี้ซ้าย-ขวา (เสาย่อย %1 ห่างเสาซ้าย %2 มม.) · กระจกแยกเป็น 2 บาน").arg(f.s("t", "TR 65x100x2.2")).arg(x - lo, 0, 'f', 0));
+    if (orgs.size() > 1)
+      say(QString("เสายืด %1 ผ่าน %2 ช่อง (ทรานซัมระหว่างทางขาดที่เสา) ห่างเสาซ้าย %3 มม. · คลิกเสาด้วยเลือก เพื่อยืด / หด")
+              .arg(f.s("t", "TR 65x100x2.2"))
+              .arg(orgs.size())
+              .arg(x - lo, 0, 'f', 0));
+    else
+      say(QString("แบ่งช่องนี้ซ้าย-ขวา (เสาย่อย %1 ห่างเสาซ้าย %2 มม.) · กระจกแยกเป็น 2 บาน").arg(f.s("t", "TR 65x100x2.2")).arg(x - lo, 0, 'f', 0));
     return true;
   }
   // a line taken out here before comes back; else a new one
@@ -2870,6 +2937,137 @@ bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cell
   return true;
 }
 
+bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cellOnly, int how, double typed, double snap, QString* what, double* at) {
+  return addUpright(f, m, s, z, z, false, cellOnly, how, typed, snap, what, at);
+}
+
+bool curtainAddUprightSpan(Feature& f, const Model& m, double s, double z0, double z1, int how, double typed, double snap, QString* what, double* at) {
+  return addUpright(f, m, s, z0, z1, true, true, how, typed, snap, what, at);
+}
+
+// the short upright entry of "sm" at (s, z): its index, side, cell span and the bay's cuts
+namespace {
+struct SubHit {
+  int idx = -1, side = -1, bay = -1, j0 = 0, j1 = 0;
+  double x = 0;
+  QVector<CwCut> cc;
+};
+}  // namespace
+static SubHit subAt(const Feature& f, const Model& m, const CwLayout& c, double s, double z) {
+  SubHit h;
+  for (int i = 0; i < c.sides.size(); ++i) {
+    const CwSide& S = c.sides[i];
+    const double x = s - S.s;
+    for (int k = 0; k + 1 < S.pos.size(); ++k) {
+      if (x < S.pos[k] || x > S.pos[k + 1]) continue;
+      const QVector<CwCut> cc = c.cuts(i, k, -1);
+      const double t = (x - S.pos[k]) / std::max(1.0, S.pos[k + 1] - S.pos[k]);
+      auto zAt = [&](const CwCut& q) { return q.zL + (q.zR - q.zL) * t; };
+      const QStringList sm = f.s("sm").split(';', Qt::SkipEmptyParts);
+      for (int n = 0; n < sm.size(); ++n) {
+        const QStringList q = sm[n].split('|');
+        if (q.size() < 3 || q[0].toInt() != i || std::abs(q[1].toDouble() - x) > c.wT / 2 + 30) continue;
+        const double o0 = q[2].toDouble(), o1 = q.size() >= 4 ? std::max(o0, q[3].toDouble()) : o0;
+        int j0 = -1, j1 = -1;
+        for (int j = 0; j + 1 < cc.size(); ++j) {
+          if (std::abs(cc[j].org - o0) < 1) j0 = j;
+          if (std::abs(cc[j].org - o1) < 1) j1 = j;
+        }
+        if (j0 < 0) continue;
+        j1 = std::max(j0, j1);
+        // anywhere from its bottom transom to its top one (through the transoms between)
+        if (z < zAt(cc[j0]) - cc[j0].half - 5 || z > zAt(cc[j1 + 1]) + cc[j1 + 1].half + 5) continue;
+        h.idx = n, h.side = i, h.bay = k, h.j0 = j0, h.j1 = j1, h.x = q[1].toDouble(), h.cc = cc;
+        return h;
+      }
+    }
+  }
+  return h;
+}
+
+int curtainUprightCells(const Feature& f, const Model& m, double s, double z, int* cellsInBay) {
+  const CwLayout c = curtainLayout(f, m);
+  const SubHit h = subAt(f, m, c, s, z);
+  if (h.idx < 0) return 0;
+  if (cellsInBay) *cellsInBay = int(h.cc.size()) - 1;
+  return h.j1 - h.j0 + 1;
+}
+
+bool curtainStretchUpright(Feature& f, const Model& m, double s, double z, int down, int up, QString* what) {
+  auto say = [&](const QString& t) {
+    if (what) *what = t;
+  };
+  const CwLayout c = curtainLayout(f, m);
+  const SubHit h = subAt(f, m, c, s, z);
+  if (h.idx < 0) {
+    say("ไม่พบเสาย่อยตรงนี้");
+    return false;
+  }
+  const int n = int(h.cc.size()) - 1;
+  const int j0 = std::max(0, h.j0 - down), j1 = std::min(n - 1, h.j1 + up);
+  if (j0 == h.j0 && j1 == h.j1) {
+    say(down > 0 ? QString("ล่างสุดแล้ว (ถึงคานล่างของผนัง)") : up > 0 ? QString("บนสุดแล้ว (ถึงคานบนของผนัง)") : QString("ไม่มีอะไรเปลี่ยน"));
+    return false;
+  }
+  if (j1 < j0) {
+    say("เหลือช่องเดียวแล้ว หดอีกไม่ได้ (ลบเสาได้ด้วย Delete)");
+    return false;
+  }
+  // nothing else in the cells it now reaches: a window, or another upright too near
+  for (int j = j0; j <= j1; ++j) {
+    if (j >= h.j0 && j <= h.j1) continue;
+    if (c.ventAt(h.side, h.bay, h.cc[j].org)) {
+      say("มีหน้าต่าง / ประตูในช่องที่จะยืดไป");
+      return false;
+    }
+    for (double q : c.subsIn(h.side, h.bay, h.cc[j].org))
+      if (std::abs(q - h.x) < c.wT + 40) {
+        say("มีเสาย่อยอื่นอยู่ใกล้ในช่องที่จะยืดไป");
+        return false;
+      }
+  }
+  QStringList sm = f.s("sm").split(';', Qt::SkipEmptyParts);
+  const double o0 = h.cc[j0].org, o1 = h.cc[j1].org;
+  sm[h.idx] = j1 > j0 ? QString("%1|%2|%3|%4").arg(h.side).arg(h.x, 0, 'f', 1).arg(o0, 0, 'f', 1).arg(o1, 0, 'f', 1)
+                      : QString("%1|%2|%3").arg(h.side).arg(h.x, 0, 'f', 1).arg(o0, 0, 'f', 1);
+  f.S["sm"] = sm.join(';');
+  say(QString("เสาย่อยผ่าน %1 ช่อง%2").arg(j1 - j0 + 1).arg(j1 > j0 ? QString(" (ทรานซัมระหว่างทางขาดที่เสา)") : QString()));
+  return true;
+}
+
+bool curtainUprightFull(Feature& f, const Model& m, double s, double z, QString* what) {
+  const CwLayout c = curtainLayout(f, m);
+  const SubHit h = subAt(f, m, c, s, z);
+  if (h.idx < 0) {
+    if (what) *what = "ไม่พบเสาย่อยตรงนี้";
+    return false;
+  }
+  Feature g = f;
+  QStringList sm = g.s("sm").split(';', Qt::SkipEmptyParts);
+  sm.removeAt(h.idx);
+  if (sm.isEmpty()) g.S.remove("sm");
+  else g.S["sm"] = sm.join(';');
+  // a point in its lowest cell, at the upright
+  const CwSide& S = c.sides[h.side];
+  const double t = (h.x - S.pos[h.bay]) / std::max(1.0, S.pos[h.bay + 1] - S.pos[h.bay]);
+  auto zAt = [&](const CwCut& q) { return q.zL + (q.zR - q.zL) * t; };
+  const double zc = (zAt(h.cc[h.j0]) + zAt(h.cc[h.j0 + 1])) / 2;
+  if (!addUpright(g, m, S.s + h.x, zc, zc, false, false, 1, 0, 0, what, nullptr)) return false;
+  f = g;
+  if (what) *what = "เป็นเสาเต็มความสูงแล้ว · ช่องนี้แบ่งเป็น 2 ช่องตลอดแนว";
+  return true;
+}
+
+bool curtainUprightToCell(Feature& f, const Model& m, double s, double z, QString* what) {
+  Feature g = f;
+  double at = s;
+  if (!curtainRemoveUpright(g, m, s, z, what, &at)) return false;
+  if (!addUpright(g, m, at, z, z, false, true, 1, 0, 0, what, nullptr)) return false;
+  f = g;
+  if (what) *what = "เป็นเสาย่อยเฉพาะช่องนี้แล้ว · ช่องอื่นในแนวนี้รวมเป็นช่องเดียว · คลิกเสาเพื่อยืด / หด";
+  return true;
+}
+
 bool curtainRemoveUpright(Feature& f, const Model& m, double s, double z, QString* what, double* at) {
   auto say = [&](const QString& t) {
     if (what) *what = t;
@@ -2889,7 +3087,9 @@ bool curtainRemoveUpright(Feature& f, const Model& m, double s, double z, QStrin
   QStringList sm = f.s("sm").split(';', Qt::SkipEmptyParts);
   for (int i = 0; i < sm.size(); ++i) {
     const QStringList q = sm[i].split('|');
-    if (q.size() < 3 || q[0].toInt() != sd || std::abs(q[2].toDouble() - bot.org) > 1) continue;
+    if (q.size() < 3 || q[0].toInt() != sd) continue;
+    const double o0 = q[2].toDouble(), o1 = q.size() >= 4 ? std::max(o0, q[3].toDouble()) : o0;
+    if (bot.org < o0 - 1 || bot.org > o1 + 1) continue;
     if (std::abs(q[1].toDouble() - x) > c.wT / 2 + 30) continue;
     if (at) *at = S.s + q[1].toDouble();
     sm.removeAt(i);
@@ -3295,6 +3495,19 @@ TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0
     ++n;
   }
   return n ? TopoDS_Shape(comp) : TopoDS_Shape();
+}
+
+TopoDS_Shape curtainUprightStrip(const Feature& f, const Model& m, double s, double z0, double z1) {
+  const CwLayout c = curtainLayout(f, m);
+  if (z1 < z0) std::swap(z0, z1);
+  if (z1 - z0 < 1) return TopoDS_Shape();
+  const gp_Dir Z = f.pl.n;
+  const double w = std::max(20.0, c.wT), y0 = std::min(0.0, -(c.gy + c.gt)) - 3, y1 = c.dM * 0.7;
+  for (const CwSide& S : c.sides) {
+    if (s < S.s - 1 || s > S.s + S.L + 1) continue;
+    return block(S.A.Translated(gp_Vec(S.d) * (s - S.s - w / 2) + gp_Vec(S.n) * y0 + gp_Vec(Z) * z0), S.d, S.n, Z, w, y1 - y0, z1 - z0);
+  }
+  return TopoDS_Shape();
 }
 
 static TopoDS_Shape angleBracketMade(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t,
@@ -3968,6 +4181,21 @@ static Parts curtain(const Feature& f, const Model& m) {
             });
           }
         }
+        // a stretched upright runs through it here: the bar cut back to the upright's sides
+        if (!unit)
+          if (const QVector<double> xs = c.subsThrough(i, k, cut.org); !xs.isEmpty()) {
+            TopTools_ListOfShape tools, args;
+            for (double x : xs) {
+              const double zc = cut.zL + slope * (x - s0), zr = cs.w + cs.d + 100;
+              tools.Append(boxAt(A, dd, nn, x - c.wT / 2, x + c.wT / 2, ylo - 20, yhi + 20, zc - zr, zc + zr));
+            }
+            args.Append(bar);
+            BRepAlgoAPI_Cut op;
+            op.SetArguments(args);
+            op.SetTools(tools);
+            op.Build();
+            if (op.IsDone() && !op.HasErrors()) bar = op.Shape();
+          }
         frame.push_back(bar);
       };
       QElapsedTimer cu;
@@ -3978,14 +4206,15 @@ static Parts curtain(const Feature& f, const Model& m) {
         for (const CwCut& cut : cs) member(cut);
         cu.restart();
       }
-      // short uprights splitting a cell left / right: the transom's section standing between the cell's transoms
+      // short uprights splitting a cell left / right: the transom's section standing between the cell's transoms (one
+      // stretched over cells from its lowest cell's bottom transom to its highest one's top transom, in one piece)
       if (!unit) {
         const QVector<CwCut> cs = c.cuts(i, k, -1);
-        for (int j = 0; j + 1 < cs.size(); ++j)
-          for (double x : c.subsIn(i, k, cs[j].org)) {
+        for (const CwLayout::SubRun& r : c.subRuns(i, k, cs)) {
+            const double x = r.s;
             auto zAt = [&](const CwCut& q) { return q.zL + (q.zR - q.zL) * (x - s0) / (s1 - s0); };
-            const double z0 = zAt(cs[j]) + (cs[j].gone ? -cs[j].half : cs[j].half);
-            const double z1 = zAt(cs[j + 1]) - (cs[j + 1].gone ? -cs[j + 1].half : cs[j + 1].half);
+            const double z0 = zAt(cs[r.j0]) + (cs[r.j0].gone ? -cs[r.j0].half : cs[r.j0].half);
+            const double z1 = zAt(cs[r.j1 + 1]) - (cs[r.j1 + 1].gone ? -cs[r.j1 + 1].half : cs[r.j1 + 1].half);
             if (z1 - z0 < 20) continue;
             Plane3 pu;
             pu.o = A.Translated(gp_Vec(dd) * x + gp_Vec(Z) * z0);

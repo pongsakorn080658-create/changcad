@@ -617,6 +617,27 @@ bool Viewer::curtainDivide(const Feature& f, double s, double z, Feature& g, dou
   const int mode = int(std::lround(tp.value("div.mode")));
   g = f;
   what.clear();
+  if (mode == 0 && std::lround(tp.value("div.vfull")) == 2) {
+    // an upright stretched over cells: the first click its first cell, the second its last (same bay, up or down)
+    if (cwFid != f.id) {
+      int sd = -1, bay = -1;
+      Build::CwCut b, t;
+      if (!Build::curtainCellAt(f, *model, s, z, sd, bay, b, t)) {
+        what = "ชี้ในช่องของผนังกระจก ช่องแรกของเสายืด";
+        return false;
+      }
+      cwFid = f.id, cwS = s, cwZ = z;
+      setStatus("ช่องแรกแล้ว · คลิกช่องสุดท้าย (บนหรือล่าง แนวเดียวกัน) · คลิกช่องเดิม = ช่องเดียว · Esc ยกเลิก");
+      return true;
+    }
+    cwFid = 0;
+    double at = 0;
+    if (!Build::curtainAddUprightSpan(g, *model, cwS, cwZ, z, int(std::lround(tp.value("div.vpos"))), tp.value("div.vx", 600), tp.value("div.snap"),
+                                      &what, &at))
+      return false;
+    line[0] = line[2] = at, line[1] = 0, line[3] = 0;
+    return true;
+  }
   if (mode == 0) {
     // split left / right: a short upright in this cell, or a mullion the full height (the bay made two)
     double at = 0;
@@ -804,6 +825,30 @@ void Viewer::divideHover(const QPoint& pos) {
     Feature g;
     QString what;
     Feature probe = *f;
+    if (mode == 0 && std::lround(tp.value("div.vfull")) == 2) {
+      // a stretched upright: its cells so far shown (from the first cell to the one under the cursor)
+      if (cwFid != f->id) {
+        clearPreview();
+        setStatus("เสายืด: คลิกช่องแรก แล้วคลิกช่องสุดท้าย (บนหรือล่าง) · ทรานซัมระหว่างทางขาดที่เสา");
+        return;
+      }
+      double at = 0;
+      if (!Build::curtainAddUprightSpan(probe, *model, cwS, cwZ, cz, int(std::lround(tp.value("div.vpos"))), tp.value("div.vx", 600),
+                                        tp.value("div.snap"), &what, &at)) {
+        clearPreview();
+        setStatus(what);
+        return;
+      }
+      TopoDS_Shape st;
+      int sd = -1, bay = -1;
+      Build::CwCut b0, t0, b1, t1;
+      if (Build::curtainCellAt(*f, *model, cwS, std::min(cwZ, cz), sd, bay, b0, t0) && Build::curtainCellAt(*f, *model, cwS, std::max(cwZ, cz), sd, bay, b1, t1))
+        st = Build::curtainUprightStrip(*f, *model, at, b0.zL + (b0.zR - b0.zL) / 2, t1.zL + (t1.zR - t1.zL) / 2);
+      if (!st.IsNull()) showPreview(st, true, rgb(BLUE2));
+      else clearPreview();
+      setStatus(what + " · คลิกเพื่อทำ");
+      return;
+    }
     // the hover must not start a two-point line: only modes 1 and 3 change the step here
     if (mode != 1 && mode != 3) {
       clearPreview();

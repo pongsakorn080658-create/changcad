@@ -1356,7 +1356,9 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
                   cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org, cwSelPane = true, cwSelUp = false;
                   break;
                 }
-                if (Build::curtainTransomAt(cf, *model, cs, cz, sd, bay, cut)) cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org;
+                // where a stretched upright runs through a transom the upright is what is there
+                if (b == cf.body && Build::curtainUprightCells(cf, *model, cs, cz) > 1) cwSelF = cf.id, cwSelUp = true, cwUpS = cs, cwUpZ = cz, cwSelSide = -1;
+                else if (Build::curtainTransomAt(cf, *model, cs, cz, sd, bay, cut)) cwSelF = cf.id, cwSelSide = sd, cwSelBay = bay, cwSelOrg = cut.org;
                 else if (b == cf.body && [&] {
                            // a mullion / short upright: Delete takes it out (the cells either side become one)
                            Feature probe = cf;

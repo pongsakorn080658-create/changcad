@@ -1654,12 +1654,13 @@ QVector<Piece> pieces(const Model& m) {
           for (int k = 0; k + 1 < S.pos.size(); ++k) {
             const QVector<Build::CwCut> cc = c.cuts(i, k, -1);
             const double s0 = S.pos[k], s1 = S.pos[k + 1];
-            for (int j = 0; j + 1 < cc.size(); ++j)
-              for (double x : c.subsIn(i, k, cc[j].org)) {
-                auto zAt = [&](const Build::CwCut& q) { return q.zL + (q.zR - q.zL) * (x - s0) / (s1 - s0); };
-                const double len = zAt(cc[j + 1]) - (cc[j + 1].gone ? -cc[j + 1].half : cc[j + 1].half) - zAt(cc[j]) - (cc[j].gone ? -cc[j].half : cc[j].half);
-                if (len > 20) piece("เสาย่อยแบ่งช่อง", ts, pt.kgm, len, 1);
-              }
+            for (const Build::CwLayout::SubRun& r : c.subRuns(i, k, cc)) {
+              const double x = r.s;
+              auto zAt = [&](const Build::CwCut& q) { return q.zL + (q.zR - q.zL) * (x - s0) / (s1 - s0); };
+              const Build::CwCut &b = cc[r.j0], &t = cc[r.j1 + 1];
+              const double len = zAt(t) - (t.gone ? -t.half : t.half) - zAt(b) - (b.gone ? -b.half : b.half);
+              if (len > 20) piece(r.j1 > r.j0 ? QString("เสายืดผ่าน %1 ช่อง").arg(r.j1 - r.j0 + 1) : QString("เสาย่อยแบ่งช่อง"), ts, pt.kgm, len, 1);
+            }
           }
         }
       const QString sill = QString("ALU %1x%2x2.5").arg(n0(c.sillH), n0(std::round(c.dM * 0.8)));
@@ -1703,9 +1704,24 @@ QVector<Piece> pieces(const Model& m) {
                   if (mt0) e0 = std::min(e0, r0);
                   if (mt1) e1 = std::max(e1, r1);
                 }
-                piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (e1 - e0) * std::sqrt(1 + slope * slope), 1,
-                      std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
-                if (nA > 0.5 || nB > 0.5)
+                // a stretched upright runs through it: cut in pieces at the upright's sides
+                const QVector<double> thr = c.subsThrough(i, k, cut.org);
+                if (!thr.isEmpty()) {
+                  double from = e0;
+                  for (int q = 0; q <= thr.size(); ++q) {
+                    const double to = q < thr.size() ? thr[q] - c.wT / 2 : e1;
+                    if (to - from > 1) {
+                      piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (to - from) * std::sqrt(1 + slope * slope), 1,
+                            std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
+                      raw.last().sec = libLabel(spec) + " (ทรานซัมขาดที่เสายืด)";
+                    }
+                    if (q < thr.size()) from = thr[q] + c.wT / 2;
+                  }
+                } else {
+                  piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (e1 - e0) * std::sqrt(1 + slope * slope), 1,
+                        std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
+                }
+                if (thr.isEmpty() && (nA > 0.5 || nB > 0.5))
                   raw.last().sec = libLabel(spec) + QString(" (บากจมูกชนจมูกเสา: ตัดตัวทรานซัมออกปลายละ %1 เหลือจมูก)").arg(n0(std::max(nA, nB)));
                 if (mt0 || mt1) {
                   if (mt0) raw.last().angA = std::round(aA * 10) / 10;

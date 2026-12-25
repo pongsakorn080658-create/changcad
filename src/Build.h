@@ -170,13 +170,23 @@ struct CwLayout {
   QVector<QVector<double>> noGlass;  // panes taken out: side, bay, the cell's bottom transom (its level as made)
   // a cell split left / right by a short upright (the transom's section) standing between its bottom and top transoms:
   // side, s from the side's start, the cell's bottom transom (its level as made)
+  // one stretched over several cells (top: the bottom transom of its highest cell; = org for one cell) runs through
+  // the transoms between, which are cut at it
   struct SubM {
     int side = 0;
-    double s = 0, org = 0;
+    double s = 0, org = 0, top = 0;
   };
   QVector<SubM> subs;
   // the uprights splitting the cell of bay `bay` over the transom at org (s from the side's start, sorted)
   QVector<double> subsIn(int side, int bay, double org) const;
+  // the uprights of a bay as made: from the cell over cut j0 to the one over cut j1 (cc = cuts(side, bay, -1))
+  struct SubRun {
+    double s = 0;
+    int j0 = 0, j1 = 0;
+  };
+  QVector<SubRun> subRuns(int side, int bay, const QVector<CwCut>& cc) const;
+  // stretched uprights running through the transom at org (s from the side's start): it is cut there
+  QVector<double> subsThrough(int side, int bay, double org) const;
   GlassSpec glass;                 // the wall's glass (gt its whole thickness)
   struct PaneGlass { int side = 0, bay = 0; double org = 0; GlassSpec g; };
   QVector<PaneGlass> paneGlass;    // panes given another glass by hand
@@ -368,6 +378,19 @@ bool curtainAddUpright(Feature& f, const Model& m, double s, double z, bool cell
 // the mullion or short upright nearest s (within reach) taken out: the bays either side become one (the end mullions and
 // corners stay). Returns false when there is none near
 bool curtainRemoveUpright(Feature& f, const Model& m, double s, double z, QString* what, double* at = nullptr);
+// a short upright stretched over cells from the cell at (s, z0) to the one at (s, z1) in the same bay (s placed as
+// curtainAddUpright does): it runs through the transoms between
+bool curtainAddUprightSpan(Feature& f, const Model& m, double s, double z0, double z1, int how, double typed, double snap, QString* what,
+                           double* at = nullptr);
+// the short upright at (s, z): its cells (0 when there is none there), and the bay's cell count
+int curtainUprightCells(const Feature& f, const Model& m, double s, double z, int* cellsInBay = nullptr);
+// the short upright at (s, z) stretched or shrunk: its bottom by `down` cells (+ lower), its top by `up` cells (+ higher);
+// full: made a mullion the full height instead; cell: a mullion (full height) made a short upright in this cell only
+bool curtainStretchUpright(Feature& f, const Model& m, double s, double z, int down, int up, QString* what);
+bool curtainUprightFull(Feature& f, const Model& m, double s, double z, QString* what);
+bool curtainUprightToCell(Feature& f, const Model& m, double s, double z, QString* what);
+// a strip standing at s from z0 to z1 (a preview of an upright)
+TopoDS_Shape curtainUprightStrip(const Feature& f, const Model& m, double s, double z0, double z1);
 // a cell made an opening: its glass out, and its bottom transom too when that is the wall's sill (a way through)
 bool curtainOpenCell(Feature& f, const Model& m, double s, double z, bool sillToo, QString* what);
 // the top / bottom brackets clamp the mullion to the beam above / below it: the beams found in the model (over the

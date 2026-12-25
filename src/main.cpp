@@ -984,6 +984,55 @@ static int selftest(const QString& outDir) {
         check(wall && loose && made, QString("groups: a wall's parts %1, ungrouped %2, made by hand %3").arg(wall).arg(loose).arg(made));
       }
       {
+        // an upright stretched over cells: panes split in each, the transoms between cut at it, stretched / shrunk, made
+        // full height, and a mullion made one in a cell only
+        Model um;
+        Feature f = cwF(um, 0, 0);
+        Build::addTransomLine(f, 0, 2400, 6000, 2400);
+        const Build::CwLayout c0 = Build::curtainLayout(f, um);
+        const QVector<Build::CwCut> cc0 = c0.cuts(0, 0, -1);
+        const int cells = cc0.size() - 1, panes0 = c0.panes().size(), bays0 = c0.sides[0].pos.size() - 1;
+        auto mid = [&](int j) { return (cc0[j].zL + cc0[j + 1].zL) / 2; };
+        QString w;
+        Feature a = f;
+        const bool span = cells >= 3 && Build::curtainAddUprightSpan(a, um, 700, mid(0), mid(cells - 1), 0, 0, 0, &w);
+        const Build::CwLayout c1 = Build::curtainLayout(a, um);
+        const int panes1 = c1.panes().size(), thr = c1.subsThrough(0, 0, cc0[1].org).size(), nc = Build::curtainUprightCells(a, um, 750, mid(1));
+        Feature b = a;
+        const bool shrink = Build::curtainStretchUpright(b, um, 750, mid(1), 0, -1, &w) && Build::curtainUprightCells(b, um, 750, mid(0)) == cells - 1;
+        const bool grow = Build::curtainStretchUpright(b, um, 750, mid(0), 0, 1, &w) && Build::curtainUprightCells(b, um, 750, mid(0)) == cells;
+        const bool topStop = !Build::curtainStretchUpright(b, um, 750, mid(0), 0, 1, &w);
+        Feature d = b;
+        const bool full = Build::curtainUprightFull(d, um, 750, mid(1), &w) && Build::curtainLayout(d, um).sides[0].pos.size() - 1 == bays0 + 1 && !d.S.contains("sm");
+        Feature e = d;
+        const bool toCell = Build::curtainUprightToCell(e, um, 750, mid(1), &w) && Build::curtainLayout(e, um).sides[0].pos.size() - 1 == bays0 &&
+                            Build::curtainUprightCells(e, um, 750, mid(1)) == 1;
+        Feature r = a;
+        const bool rem = Build::curtainRemoveUpright(r, um, 750, mid(cells - 1), &w) && Build::curtainLayout(r, um).panes().size() == panes0;
+        // built: one piece the whole run, each transom between in two; listed so
+        Model bm0;
+        Feature f0 = f;
+        f0.body = bm0.addBody("cw", "alu_white"), f0.body2 = bm0.addBody("g", "glass_clear"), f0.body3 = bm0.addBody("b", "steel");
+        f0.id = bm0.newId();
+        bm0.feats.push_back(f0);
+        bm0.rebuild();
+        a.id = um.newId();
+        um.feats.push_back(a);
+        um.rebuild();
+        const int n0 = count(bm0, f0.body), n1 = count(um, a.body);
+        int listed = 0, split = 0;
+        for (const Alu::Piece& p : Alu::pieces(um)) {
+          if (p.sec.startsWith("เสายืดผ่าน")) listed += p.qty;
+          if (p.sec.contains("ทรานซัมขาดที่เสายืด")) split += p.qty;
+        }
+        check(span && panes1 == panes0 + cells && thr == 1 && nc == cells && shrink && grow && topStop && full && toCell && rem && n1 == n0 + cells &&
+                  listed == 1 && split == 2 * (cells - 1) && um.feats.last().err.isEmpty(),
+              QString("stretched upright: over %1 cells %2 (panes %3 -> %4, through %5, cells %6), shrunk %7 grown %8 stops at the top %9, full height %10, "
+                      "back to one cell %11, taken out %12, frame pieces %13 -> %14, listed %15, transom pieces split %16")
+                  .arg(cells).arg(span).arg(panes0).arg(panes1).arg(thr).arg(nc).arg(shrink).arg(grow).arg(topStop).arg(full).arg(toCell).arg(rem)
+                  .arg(n0).arg(n1).arg(listed).arg(split));
+      }
+      {
         // a cell split left / right, a mullion added full height and one taken out, a cell opened down to the floor
         Model um;
         Feature f = cwF(um, 0, 0);

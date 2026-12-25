@@ -2172,7 +2172,8 @@ void MainWindow::fillToolSettings() {
       if (dm == 2 && view->cwSelF && model.feat(view->cwSelF)) ventEditor(view->cwSelF, view->cwSelSide, view->cwSelBay, view->cwSelOrg, form);
       if (dm < 2) tcheck("แบ่งช่องเท่ากันทั้งแถว (ประตูหน้าต่าง)", "div.equal");
       if (dm == 0) {
-        tchoice("ผนังกระจก: แบ่งซ้าย-ขวา", "div.vfull", {"เฉพาะช่องที่คลิก (เสาย่อยระหว่างทรานซัม)", "ทั้งแนวตั้ง (เพิ่มเสาเต็มความสูง)"}, {0, 1});
+        tchoice("ผนังกระจก: แบ่งซ้าย-ขวา", "div.vfull",
+                {"เฉพาะช่องที่คลิก (เสาย่อยระหว่างทรานซัม)", "ทั้งแนวตั้ง (เพิ่มเสาเต็มความสูง)", "เสายืดหลายช่อง (คลิกช่องแรก แล้วช่องสุดท้าย)"}, {0, 1, 2}, true);
         tchoice("ตำแหน่งเสา", "div.vpos", {"กึ่งกลางช่อง", "ตามที่คลิก (ปัดระยะ)", "ระยะจากเสาซ้ายที่พิมพ์"}, {0, 1, 2}, true);
         if (std::lround(view->tp.value("div.vpos")) == 2) tnum("ห่างจากเสาซ้าย", "div.vx", 50, 20000, 0, " มม.");
         if (!view->tp.contains("div.vx")) view->tp["div.vx"] = 600;
@@ -3196,6 +3197,39 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         head("เสาที่คลิก", "cw.picku");
         info("Delete = ลบเสานี้ (ช่องซ้ายและขวารวมเป็นช่องเดียว กระจกต่อเป็นแผ่นเดียว) · เสาริม / เสามุมลบไม่ได้ · Ctrl+Z ย้อน");
         const double us = view->cwUpS, uz = view->cwUpZ;
+        // a short upright: stretched / shrunk over cells, or made a mullion the full height; a mullion made one in this
+        // cell only
+        int inBay = 0;
+        const int cells = Build::curtainUprightCells(f, model, us, uz, &inBay);
+        auto act = [this, setDirect, us, uz](std::function<bool(Feature&, QString*)> fn) {
+          QString w;
+          Feature probe = *model.feat(view->cwSelF);
+          if (!fn(probe, &w)) {
+            toast(w.isEmpty() ? QString("ทำไม่ได้") : w, true);
+            return;
+          }
+          view->cwSelF = 0, view->cwSelUp = false;
+          setDirect([fn](Feature& g) { fn(g, nullptr); }, w);
+        };
+        if (cells > 0) {
+          info(cells > 1 ? QString("เสายืดผ่าน %1 ช่อง (จาก %2 ช่องในแนวนี้) · ทรานซัมระหว่างทางขาดที่เสา").arg(cells).arg(inBay)
+                         : QString("เสาย่อยในช่องเดียว (แนวนี้มี %1 ช่อง) · ยืดขึ้น / ลงผ่านทรานซัมได้").arg(inBay));
+          auto st = [this, act, us, uz](int down, int up) {
+            return [this, act, us, uz, down, up] {
+              act([this, us, uz, down, up](Feature& g, QString* w) { return Build::curtainStretchUpright(g, model, us, uz, down, up, w); });
+            };
+          };
+          toolRow({{"ยืดขึ้น 1 ช่อง", st(0, 1)}, {"หดบนลง 1 ช่อง", st(0, -1)}});
+          toolRow({{"ยืดลง 1 ช่อง", st(1, 0)}, {"หดล่างขึ้น 1 ช่อง", st(-1, 0)}});
+          toolRow({{"ยืดเต็มแนว (ทุกช่อง ยังเป็นเสาย่อย)", st(inBay, inBay)},
+                   {"ทำเป็นเสาเต็มความสูง", [this, act, us, uz] {
+                      act([this, us, uz](Feature& g, QString* w) { return Build::curtainUprightFull(g, model, us, uz, w); });
+                    }}});
+        } else {
+          toolRow({{"ทำเป็นเสาย่อยเฉพาะช่องนี้ (แล้วยืดได้)", [this, act, us, uz] {
+                      act([this, us, uz](Feature& g, QString* w) { return Build::curtainUprightToCell(g, model, us, uz, w); });
+                    }}});
+        }
         toolRow({{"ลบเสานี้", [this, setDirect, us, uz] {
                     QString w;
                     Feature probe = *model.feat(view->cwSelF);
