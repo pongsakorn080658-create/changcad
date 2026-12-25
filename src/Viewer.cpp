@@ -678,6 +678,17 @@ void Viewer::glideFrom(const Handle(Graphic3d_Camera)& from) {
   a->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
+void Viewer::lookAt(const gp_Pnt& eye, const gp_Pnt& target, double width) {
+  if (view.IsNull()) return;
+  view->Camera()->SetEyeAndCenter(eye, target);
+  const gp_Vec dir(eye, target);
+  view->Camera()->SetUp(dir.Magnitude() > 1e-9 && std::abs(dir.Normalized().Z()) > 0.99 ? gp_Dir(0, 1, 0) : gp_Dir(0, 0, 1));
+  view->Camera()->SetScale(width);
+  view->ZFitAll();
+  view->Redraw();
+  update();
+}
+
 void Viewer::fitAll(bool smooth) {
   if (view.IsNull()) return;
   Handle(Graphic3d_Camera) from;

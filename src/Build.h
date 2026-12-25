@@ -274,6 +274,7 @@ struct CwLayout {
   // building, the flat leg anchored down, the upright leg bolted through the mullion); bly its length on the slab
   int bpose = 0;
   double bly = 120;
+  double bdy = 0;                  // every bracket moved in / out: + out to the mullion / glass, - into the building
   // a lying angle starts behind the transoms (so it never meets one) and its bolt goes through the mullion behind them
   double lyFront() const { return std::max({2.0, dT + 3, std::min(boltY() - std::max(25.0, 2 * bd), gs - 10)}); }
   double lyBolt() const { return std::max(boltY(), lyFront() + bd / 2 + 10); }
@@ -293,12 +294,15 @@ struct CwLayout {
     double ba = -1, bb = -1, bt = -1, bh = -1;  // the angle's legs (on the face / slab, along the mullion), thickness, length
     int na = -1, nt = -1;                      // anchors per angle, through bolts
     int dir = -1;   // 0 down (standing: hung under the floor level; lying: under the slab, the leg down), 1 up
+    double dy = 0;  // moved in / out (+ out towards the glass): lying, the whole angle on the slab; standing, its clamping leg
+    double ly = -1; // lying: its length on the slab (from the slab edge)
     int specific() const { return (side >= 0 ? 4 : 0) + (k >= 0 ? 2 : 0) + (lv >= 0 ? 2 : lv < -1 ? 1 : 0); }
     bool covers(int sd, int kk, int l, int kind) const {
       return (side < 0 || side == sd) && (k < 0 || k == kk) && (lv == -1 || lv == l || (lv <= -2 && -2 - lv == kind));
     }
     bool any() const {
-      return left >= 0 || right >= 0 || std::abs(dz) > 1e-6 || pose >= 0 || ba > 0 || bb > 0 || bt > 0 || bh > 0 || na > 0 || nt > 0 || dir >= 0;
+      return left >= 0 || right >= 0 || std::abs(dz) > 1e-6 || pose >= 0 || ba > 0 || bb > 0 || bt > 0 || bh > 0 || na > 0 || nt > 0 || dir >= 0 ||
+             std::abs(dy) > 1e-6 || ly > 0;
     }
   };
   QVector<BrkSet> brkSets;
@@ -314,8 +318,14 @@ struct CwLayout {
     double zMin = 0, zMax = 0;     // how far it reaches up and down
     double ba = 0, bb = 0, bt = 0, bh = 0;  // its angles: legs, thickness, length (the wall's, or set for it)
     int na = 1, nt = 1;            // anchors per angle, through bolts
-    QVector<QPointF> bolts;        // the through bolts: distance in from the wall line, height
+    QVector<QPointF> bolts;        // the through bolts: distance in from the wall line (a corner post: along its bisector), height
     int kind = 0;                  // its row (as brkKind)
+    // lying: where the angle runs, in from the wall line (a corner post: along the bisector from its front corner), and
+    // where the slab starts under it (the anchors behind that)
+    double yF = 0, yB = 0, ySlab = 0;
+    double dy = 0;                 // moved in / out as set (wall + by hand)
+    bool miss = false;             // its clamping leg does not reach the mullion / post (no bolt through it)
+    bool hitsTr = false;           // lying in front of a transom at that height (it would meet the transom)
   };
   // the brackets on mullion line k of a side (k = 0 at a corner post: the post), every level: clear of the transoms
   // there (unless the mullion runs on past them), only the inside angle on an end mullion; changes by hand applied

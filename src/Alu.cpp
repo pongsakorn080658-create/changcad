@@ -1151,10 +1151,10 @@ QVector<HwRow> hardware(const Model& m) {
               for (const Build::CwLayout::Brk& b : c.bracketsAt(i, k)) {
                 const int n = (b.left ? 1 : 0) + (b.right ? 1 : 0);
                 if (!n) continue;
-                if (post) plate[QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(b.bt), n0(b.ba), n0(b.bb), n0(b.bh))] += n;
-                else if (b.lying) lie[QString("L %1×%2×%3 ยาว %4%5").arg(n0(b.ba), n0(b.bb), n0(b.bt), n0(std::round(c.lyBack() - c.lyFront())), slot)] += n;
+                if (post && !b.lying) plate[QString("หนา %1 ขายึดคาน %2 ขาหนีบเสา %3 สูง %4").arg(n0(b.bt), n0(b.ba), n0(b.bb), n0(b.bh))] += n;
+                else if (b.lying) lie[QString("L %1×%2×%3 ยาว %4%5").arg(n0(b.ba), n0(b.bb), n0(b.bt), n0(std::round(b.yB - b.yF)), slot)] += n;
                 else stand[QString("L %1×%2×%3 ยาว %4%5").arg(n0(b.ba), n0(b.bb), n0(b.bt), n0(b.bh), slot)] += n;
-                bolt[QString("M%1 × %2").arg(n0(c.bd)).arg(n0(std::ceil((c.wM + 2 * (c.bp + b.bt) + 30) / 10) * 10))] += b.nt;
+                bolt[QString("M%1 × %2").arg(n0(c.bd)).arg(n0(std::ceil(((post ? 2 * c.sides[i].cpHalf : c.wM) + 2 * (c.bp + b.bt) + 30) / 10) * 10))] += b.nt;
                 pieces += n;
                 anchors += n * b.na;
               }
@@ -1638,7 +1638,7 @@ QVector<Piece> pieces(const Model& m) {
                 if (zc < zz0 || zc >= zz1) continue;
                 Hole h;
                 h.at = zc - zz0;
-                h.off = S.cpBolt - S.cpDepth / 2;
+                h.off = bp.x() - S.cpDepth / 2;
                 h.dia = c.bd + 2;
                 h.face = "ข้าง (ทะลุซ้าย-ขวา ตั้งฉากแนวมุม)";
                 raw.last().holes.push_back(h);

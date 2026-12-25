@@ -1218,6 +1218,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   c.bnp = std::clamp(f.p("bnp", 70), 20.0, 500.0);
   c.bpose = f.p("bpose", 0) > 0.5 ? 1 : 0;
   c.bly = std::clamp(f.p("bly", 120), 40.0, 2000.0);
+  c.bdy = std::clamp(f.p("bdy", 0), -2000.0, 2000.0);
   // each floor's bracket and one at the top: its top bz from the floor (the beam / slab face), kept on the mullion
   // the top one mirrors the bottom: on the mullion's extension over the head when it has one, else under the head
   for (double zl : c.levels) {
@@ -1251,6 +1252,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       b.ba = q[7].trimmed().toDouble(), b.bb = q[8].trimmed().toDouble(), b.bt = q[9].trimmed().toDouble(), b.bh = q[10].trimmed().toDouble();
       b.na = q[11].trimmed().toInt(), b.nt = q[12].trimmed().toInt(), b.dir = q[13].trimmed().toInt();
     }
+    if (q.size() >= 16) b.dy = q[14].trimmed().toDouble(), b.ly = q[15].trimmed().toDouble();
     c.brkSets.push_back(b);
   }
   const double side = f.p("side", 1) >= 0 ? 1 : -1;
@@ -1407,10 +1409,12 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
     // the end mullion of a straight run: only the angle on the inside
     b.left = !(k == 0 && !S.c0);
     b.right = !(k + 1 == S.pos.size() && !S.c1);
-    // a corner mullion: a lying angle would run into the next side's transoms, so it stands unless set by hand
+    // a corner mullion: a lying angle would run into the next side's transoms, so it stands unless set by hand; a
+    // corner post lies as the wall does (plain angles either side of it)
     const bool atCorner = (k == 0 && S.c0) || (k + 1 == S.pos.size() && S.c1);
-    int pose = atCorner ? 0 : bpose, dir = -1;
-    double dz = 0;
+    int pose = atCorner && !post ? 0 : bpose, dir = -1;
+    double dz = 0, dyHand = 0, lyHand = -1;
+    bool bbSet = false;
     b.ba = ba, b.bb = bb, b.bt = bt, b.bh = bh, b.na = bn, b.nt = bnt;
     for (const BrkSet* o : sets) {
       if (!o->covers(side, k, lv, b.kind)) continue;
@@ -1424,7 +1428,10 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
       if (o->bh > 0) b.bh = o->bh;
       if (o->na > 0) b.na = o->na;
       if (o->nt > 0) b.nt = o->nt;
+      if (o->ly > 0) lyHand = o->ly;
+      bbSet = bbSet || o->bb > 0;
       dz += o->dz;
+      dyHand += o->dy;
     }
     b.bt = std::clamp(b.bt, 2.0, 40.0);
     b.ba = std::max({30.0, b.ba, b.bt + 10});
@@ -1457,25 +1464,95 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
     b.moved = std::abs(b.z0 - want) > 0.5;
     b.z0 += dz;
     b.zb = b.z0 + h / 2;
-    b.yb = boltY();
     b.zMin = b.z0, b.zMax = b.z0 + h;
+    b.dy = bdy + dyHand;
+    // the member clamped: the mullion's body from the wall line back, or a corner post's straight sides along its
+    // bisector; a bolt through it needs the clamping leg over it by ov at least
+    const double mF = post ? std::max(0.0, S.cpHalf * std::abs(S.cpSlope0)) : 0.0, mB = post ? S.cpDepth : dM;
+    const double ov = std::min(std::max(40.0, 2 * bd + 16), 0.8 * std::max(1.0, mB - mF));
+    // the bolts one behind the other from `want`, kept in lo..hi (the leg over the member) when they fit
+    auto boltsAlong = [&](double want, double lo, double hi, double zc) {
+      b.bolts.clear();
+      double py = b.nt > 1 ? bnp : 0;
+      if (lo > hi) {
+        b.miss = true;
+      } else {
+        if (b.nt > 1) py = std::min(bnp, (hi - lo) / (b.nt - 1));
+        want = std::clamp(want, lo, std::max(lo, hi - (b.nt - 1) * py));
+      }
+      b.yb = want;
+      for (int q = 0; q < b.nt; ++q) b.bolts.push_back(QPointF(want + q * py, zc));
+    };
+    if (post) {
+      b.yb = S.cpBolt;  // the bent plates: one bolt line across the post
+    } else {
+      // the clamping leg from the slab / beam face out over the mullion (longer when it would not reach it, unless its
+      // size was set by hand); moved in / out: the leg longer / shorter, the bolt along its slot
+      if (!bbSet) b.bb = std::max(b.bb, gs - mB + ov);
+      b.bb = std::max({b.bt + 10, 30.0, b.bb + b.dy});
+      double yb = boltY() - b.dy;
+      const double lo = std::max(gs - b.bb + bd / 2 + 8, mF + bd / 2 + 4), hi = std::min(gs - b.bt - bd / 2 - 4, mB - bd / 2 - 4);
+      if (lo <= hi) yb = std::clamp(yb, lo, hi);
+      else b.miss = true;
+      b.yb = yb;
+    }
     // its through bolts along the clamping leg, about its middle
     const double pz = b.nt > 1 ? std::min(bnp, (h - 40) / (b.nt - 1)) : 0;
     for (int q = 0; q < b.nt; ++q) b.bolts.push_back(QPointF(b.yb, b.zb + (q - (b.nt - 1) / 2.0) * pz));
-    // lying on the slab top (a corner post keeps its bent plates): where the slab is, not moved off the transoms
-    if (pose == 1 && !post && lv < brkF.size()) {
+    // lying on the slab top: where the slab is, not moved off the transoms
+    if (pose == 1 && lv < brkF.size() && (!post || side > 0)) {
       b.lying = true;
       b.zf = brkF[lv] + dz;
       b.down = dir >= 0 ? dir == 0 : lv + 1 == brkF.size() && brkF[lv] >= H - 1 && me1 < b.bb + 10;  // the head: hung under it
       b.moved = false;
+      b.miss = false;
       const double sg = b.down ? -1 : 1;
       b.zb = b.zf + sg * (b.bt + (b.bb - b.bt) / 2);
-      b.yb = lyBolt();
       b.zMin = std::min(b.zf, b.zf + sg * b.bb), b.zMax = std::max(b.zf, b.zf + sg * b.bb);
-      // the bolts one behind the other, into the building
-      b.bolts.clear();
-      const double py = b.nt > 1 ? std::min(bnp, (lyBack() - 20 - b.yb) / (b.nt - 1)) : 0;
-      for (int q = 0; q < b.nt; ++q) b.bolts.push_back(QPointF(b.yb + q * std::max(0.0, py), b.zb));
+      const double len = lyHand > 0 ? lyHand : bly;
+      double want = 0;
+      if (!post) {
+        // from in front of the slab edge over the mullion: behind the transoms when a bolt through the mullion still
+        // fits there, else over the mullion's back part (a transom at that height would meet it: told)
+        double yF = lyFront();
+        if (yF > mB - ov) yF = std::max(2.0, mB - ov);
+        b.ySlab = gs;
+        b.yF = yF - b.dy, b.yB = gs + len - b.dy;
+        want = std::max(boltY(), yF + bd / 2 + 10) - b.dy;
+        for (const auto& r : busy)
+          if (b.zMin < r.second && b.zMax > r.first && b.yF < dT - 1) b.hitsTr = true;
+      } else {
+        // a corner post: a plain angle either side of it along the bisector, its flat leg on the slab behind both
+        // slab edges, a bolt across the post
+        const CwSide& P = sides[side - 1];
+        double vS = -1e18;
+        for (int sgn : {-1, 1}) {
+          const double u0 = sgn * (S.cpHalf + bp);
+          for (double u : {u0, u0 + sgn * b.ba})
+            for (const gp_Dir& nF : {S.n, P.n}) {
+              const double bn = gp_Vec(S.pb).Dot(gp_Vec(nF));
+              if (bn > 1e-6) vS = std::max(vS, (gs - gp_Vec(S.px).Dot(gp_Vec(nF)) * u) / bn);
+            }
+        }
+        if (vS < -1e17) vS = mB + 50;
+        // over the back of the post only (its flat leg reaching out sideways stays as far from the glass as it can)
+        const double vF = std::max(mF + 2, mB - ov);
+        b.ySlab = vS;
+        b.yF = vF - b.dy, b.yB = std::max(vS, vF) + len - b.dy;
+        want = (std::max(b.yF, mF) + std::min(b.yB, mB)) / 2;
+        // its flat leg's front corners in front of the transoms of either side (or of the glass) at that height: told
+        bool near = false;
+        for (int sgn : {-1, 1}) {
+          const double u0 = sgn * (S.cpHalf + bp);
+          for (double u : {u0, u0 + sgn * b.ba})
+            for (const gp_Dir& nF : {S.n, P.n})
+              near = near || gp_Vec(S.px).Dot(gp_Vec(nF)) * u + gp_Vec(S.pb).Dot(gp_Vec(nF)) * b.yF < dT + 3;
+        }
+        for (const auto& r : busy)
+          if (near && b.zMin < r.second && b.zMax > r.first) b.hitsTr = true;
+      }
+      // the bolts one behind the other, into the building, through the member where the leg is over it
+      boltsAlong(want, std::max(b.yF, mF) + bd / 2 + 8, std::min(b.yB, mB) - bd / 2 - 8, b.zb);
     }
     out.push_back(b);
   }
@@ -1491,8 +1568,9 @@ void curtainSetBracket(Feature& f, const CwLayout::BrkSet& b) {
   }
   if (b.any())
     keep << QString("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13|%14")
-                .arg(b.side).arg(b.k).arg(b.lv).arg(b.left).arg(b.right).arg(b.dz, 0, 'f', 1).arg(b.pose)
-                .arg(b.ba, 0, 'f', 1).arg(b.bb, 0, 'f', 1).arg(b.bt, 0, 'f', 1).arg(b.bh, 0, 'f', 1).arg(b.na).arg(b.nt).arg(b.dir);
+                    .arg(b.side).arg(b.k).arg(b.lv).arg(b.left).arg(b.right).arg(b.dz, 0, 'f', 1).arg(b.pose)
+                    .arg(b.ba, 0, 'f', 1).arg(b.bb, 0, 'f', 1).arg(b.bt, 0, 'f', 1).arg(b.bh, 0, 'f', 1).arg(b.na).arg(b.nt).arg(b.dir) +
+                QString("|%1|%2").arg(b.dy, 0, 'f', 1).arg(b.ly, 0, 'f', 1);
   if (keep.isEmpty()) f.S.remove("brk");
   else f.S["brk"] = keep.join(";");
 }
@@ -1507,6 +1585,13 @@ TopoDS_Shape curtainBracketBox(const Feature& f, const Model& m, int side, int k
   const gp_Dir Z = f.pl.n;
   const double z0 = bs[lv].z0 - 4, h = bs[lv].bh + 8;
   if (c.corner == 2 && k == 0 && S.c0) {
+    if (bs[lv].lying) {
+      // the angle along the post's side: its flat leg out from it on the slab
+      const CwLayout::Brk& b = bs[lv];
+      const double u0 = sd * (S.cpHalf + c.bp - 4), u1 = u0 + sd * (b.ba + 8);
+      const gp_Pnt o = S.A.Translated(gp_Vec(S.px) * std::min(u0, u1) + gp_Vec(S.pb) * (b.yF - 4) + gp_Vec(Z) * (b.zMin - 4));
+      return block(o, S.px, S.pb, Z, std::abs(u1 - u0), b.yB - b.yF + 8, b.zMax - b.zMin + 8);
+    }
     // the plate's leg along the post's side, its leg on the face
     const double u0 = sd * (S.cpHalf + c.bp), u1 = u0 + sd * (c.bt + 8);
     const gp_Pnt o = S.A.Translated(gp_Vec(S.px) * std::min(u0, u1) + gp_Vec(S.pb) * (S.cpBolt - c.bb / 2) + gp_Vec(Z) * z0);
@@ -1514,11 +1599,11 @@ TopoDS_Shape curtainBracketBox(const Feature& f, const Model& m, int side, int k
   }
   const double a = S.pos[k] + sd * (c.wM / 2 + c.bp - 4), b = a + sd * (bs[lv].ba + 8);
   if (bs[lv].lying) {
-    const double y0 = c.lyFront() - 4, y1 = c.lyBack() + 4;
+    const double y0 = bs[lv].yF - 4, y1 = bs[lv].yB + 4;
     const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * y0 + gp_Vec(Z) * (bs[lv].zMin - 4));
     return block(o, S.d, S.n, Z, std::abs(b - a), y1 - y0, bs[lv].zMax - bs[lv].zMin + 8);
   }
-  const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * (c.gs - bs[lv].bb - 4) + gp_Vec(Z) * z0);
+  const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * (c.gs - bs[lv].bb - 4) + gp_Vec(Z) * z0);  // standing
   return block(o, S.d, S.n, Z, std::abs(b - a), bs[lv].bb + bs[lv].bt + 8, h);
 }
 
@@ -3443,6 +3528,44 @@ static Parts curtain(const Feature& f, const Model& m) {
       for (const CwLayout::Brk& bk : c.bracketsAt(i, 0)) {
         if (!bk.left && !bk.right) continue;
         const double z0 = bk.z0;
+        const double reach = S.cpHalf + c.bp + bk.bt;
+        auto throughBolts = [&] {
+          // the through bolts across the post (and any steel inside it), a nut each end
+          for (const QPointF& bp : bk.bolts) {
+            const gp_Pnt bc = at3(QPointF(-(reach + 14), bp.x()), bp.y());
+            brk.push_back(cylAt(bc, S.px, c.bd / 2, 2 * reach + 28));
+            for (double e : {0.0, 2 * reach + 18})
+              brk.push_back(cylAt(bc.Translated(gp_Vec(S.px) * e), S.px, c.bd * 0.9, 10));
+          }
+        };
+        if (bk.lying) {
+          // lying on the slab: a plain 90° angle either side of the post along its bisector, the upright leg against
+          // the post's side (bolted across it), the flat leg out from it anchored down into the slab
+          const double len = bk.yB - bk.yF;
+          const gp_Dir up = bk.down ? gp_Dir(-gp_Vec(Z)) : Z;
+          const double on1 = len - 20, on0 = std::min(std::max(bk.ySlab - bk.yF + 20, 15.0), on1);
+          const double ae = std::clamp(c.bae, bk.bt + 5, bk.ba - 5);
+          QVector<AngleHole> h1, h2;
+          if (bk.na <= 1) h1.push_back({ae, (on0 + on1) / 2, c.bad + 2, c.bsa, true});
+          else
+            for (int q = 0; q < bk.na; ++q) h1.push_back({ae, on0 + q * (on1 - on0) / (bk.na - 1), c.bad + 2, c.bsa, true});
+          for (const QPointF& bp : bk.bolts) h2.push_back({bk.bt + (bk.bb - bk.bt) / 2, bp.x() - bk.yF, c.bd + 2, c.bsl, true});
+          for (int sg : {-1, 1}) {
+            if ((sg < 0 && !bk.left) || (sg > 0 && !bk.right)) continue;
+            const gp_Dir u1 = sg > 0 ? S.px : gp_Dir(-gp_Vec(S.px));
+            const gp_Pnt heel = at3(QPointF(sg * (S.cpHalf + c.bp), bk.yF), bk.zf);
+            TopoDS_Shape ang = angleBracket(heel, u1, up, S.pb, bk.ba, bk.bb, bk.bt, len, h1, h2);
+            if (!ang.IsNull()) brk.push_back(ang);
+            for (const AngleHole& q : h1) {
+              const gp_Pnt ac = heel.Translated(gp_Vec(u1) * q.x + gp_Vec(S.pb) * q.z);
+              const gp_Dir dn(-gp_Vec(up));
+              brk.push_back(cylAt(ac.Translated(gp_Vec(up) * (bk.bt + 12)), dn, c.bad / 2, bk.bt + 12 + 90));
+              brk.push_back(cylAt(ac.Translated(gp_Vec(up) * (bk.bt + 10)), dn, c.bad, 10));
+            }
+          }
+          throughBolts();
+          continue;
+        }
         for (int sg : {-1, 1}) {
           if ((sg < 0 && !bk.left) || (sg > 0 && !bk.right)) continue;
           const double uo = sg * (S.cpHalf + c.bp);
@@ -3482,14 +3605,7 @@ static Parts curtain(const Feature& f, const Model& m) {
             brk.push_back(cylAt(ac.Translated(nv * -(bk.bt + 10)), nF2[fc], c.bad, 10));
           }
         }
-        // the through bolts across the post (and any steel inside it), a nut each end
-        const double reach = S.cpHalf + c.bp + bk.bt;
-        for (const QPointF& bp : bk.bolts) {
-          const gp_Pnt bc = at3(QPointF(-(reach + 14), S.cpBolt), bp.y());
-          brk.push_back(cylAt(bc, S.px, c.bd / 2, 2 * reach + 28));
-          for (double e : {0.0, 2 * reach + 18})
-            brk.push_back(cylAt(bc.Translated(gp_Vec(S.px) * e), S.px, c.bd * 0.9, 10));
-        }
+        throughBolts();
       }
     }
   // a hollow box tube between two heights, at a point along the facade
@@ -3566,9 +3682,9 @@ static Parts curtain(const Feature& f, const Model& m) {
         if (bk.lying) {
           // lying on the slab top: the long side into the building, the flat leg anchored down into the slab, the
           // upright leg against the mullion's side with the through bolt (slotted in / out)
-          const double yF = c.lyFront(), yB = c.lyBack(), len = yB - yF;
+          const double yF = bk.yF, yB = bk.yB, len = yB - yF;
           const gp_Dir up = bk.down ? gp_Dir(-gp_Vec(Z)) : Z;
-          const double on0 = std::max(c.gs - yF + 20, 15.0), on1 = len - 20;
+          const double on1 = len - 20, on0 = std::min(std::max(bk.ySlab - yF + 20, 15.0), on1);
           const double ae = std::clamp(c.bae, bk.bt + 5, bk.ba - 5);
           if (bk.na <= 1) h1.push_back({ae, (on0 + on1) / 2, c.bad + 2, c.bsa, true});
           else
@@ -3600,7 +3716,7 @@ static Parts curtain(const Feature& f, const Model& m) {
         if (bk.na <= 1) h1.push_back({ae, bk.bh / 2, c.bad + 2, c.bsa, true});
         else
           for (int q = 0; q < bk.na; ++q) h1.push_back({ae, 35 + q * (bk.bh - 70) / (bk.na - 1), c.bad + 2, c.bsa, true});
-        for (const QPointF& bp : bk.bolts) h2.push_back({c.bo, bp.y() - z0, c.bd + 2, c.bsl, false});
+        for (const QPointF& bp : bk.bolts) h2.push_back({c.gs - bp.x(), bp.y() - z0, c.bd + 2, c.bsl, false});
         for (int sd : {-1, 1}) {
           if ((sd < 0 && !bk.left) || (sd > 0 && !bk.right)) continue;
           const gp_Dir u1 = sd > 0 ? dd : gp_Dir(-gp_Vec(dd));

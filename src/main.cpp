@@ -1,4 +1,5 @@
 // ChangCAD - entry point.
+#include <QThread>
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -1334,6 +1335,53 @@ static int selftest(const QString& outDir) {
         }
         check(lying > 0 && standing == 3 && onSlab && listed > 0 && count(bm, f.body3) > 0 && inside < 1 && bm.feats[0].err.isEmpty(),
               QString("lying brackets: %1 lying, %2 standing, on the slab %3, listed %4, in the frame %5").arg(lying).arg(standing).arg(onSlab).arg(listed).arg(inside));
+      }
+      {
+        // lying brackets reach the mullion even when the transoms are as deep as it (bolts through the mullion, holes
+        // in its fab list); a corner post lies too (plain angles either side, a bolt across the post); moved in / out
+        // for the whole wall and one by hand (its length on the slab set too), kept in the file
+        Model bm;
+        Feature f = cwF(bm, 2, 0);
+        f.P["br"] = 1;
+        f.P["bpose"] = 1;
+        f.S["t"] = "TR 65x150x2.5";
+        Build::CwLayout L = Build::curtainLayout(f, bm);
+        bool through = true;
+        int mullBolts = 0;
+        for (int i = 0; i < L.sides.size(); ++i)
+          for (int k = 0; k < L.sides[i].pos.size(); ++k) {
+            if (L.corner == 2 && k == 0 && L.sides[i].c0) continue;
+            for (const Build::CwLayout::Brk& b : L.bracketsAt(i, k))
+              for (const QPointF& bp : b.bolts) {
+                through = through && bp.x() > 3 && bp.x() < L.dM - 3 && !b.miss;
+                ++mullBolts;
+              }
+          }
+        const QVector<Build::CwLayout::Brk> pb = L.bracketsAt(1, 0);
+        bool postLies = !pb.isEmpty();
+        for (const Build::CwLayout::Brk& b : pb) {
+          postLies = postLies && b.lying && !b.miss && b.yB > b.ySlab;
+          for (const QPointF& bp : b.bolts) postLies = postLies && bp.x() > 0 && bp.x() < L.sides[1].cpDepth;
+        }
+        const double y0 = L.bracketsAt(0, 1).value(0).yF;
+        f.P["bdy"] = 30;
+        const double y1 = Build::curtainLayout(f, bm).bracketsAt(0, 1).value(0).yF;
+        Build::CwLayout::BrkSet one;
+        one.side = 0, one.k = 1, one.lv = 0, one.dy = -20, one.ly = 300;
+        Build::curtainSetBracket(f, one);
+        L = Build::curtainLayout(f, bm);
+        const Build::CwLayout::Brk b1 = L.bracketsAt(0, 1).value(0);
+        const bool kept = L.brkSets.size() == 1 && std::abs(L.brkSets[0].dy + 20) < 0.01 && std::abs(L.brkSets[0].ly - 300) < 0.01;
+        const bool moved = std::abs(y0 - 30 - y1) < 0.01 && std::abs(b1.yF - (y1 + 20)) < 0.01 && std::abs(b1.yB - (L.gs + 300 - 10)) < 0.01;
+        f.id = bm.newId();
+        bm.feats.push_back(f);
+        bm.rebuild();
+        int holes = 0;
+        for (const Alu::Piece& p : Alu::pieces(bm)) holes += p.holes.size();
+        check(through && mullBolts > 0 && postLies && kept && moved && holes > 0 && count(bm, f.body3) > 0 && bm.feats[0].err.isEmpty(),
+              QString("brackets reach the mullion: bolts through %1 (%2), corner post lying %3, moved in / out %4 (%5 -> %6, one %7..%8), "
+                      "kept %9, fab holes %10 %11")
+                  .arg(through).arg(mullBolts).arg(postLies).arg(moved).arg(y0).arg(y1).arg(b1.yF).arg(b1.yB).arg(kept).arg(holes).arg(bm.feats[0].err));
       }
       {
         // a set with remembered sizes (as if stretched by hand once): put into the middle cell of bay 1 it comes out 600
@@ -3106,8 +3154,27 @@ int changMain(int argc, char** argv) {
     bool play = args.contains("--play");
     QTimer::singleShot(300, &w, [&w, t, ex, play] { w.showAssembly(t, ex, play); });
   }
+  // --look ex,ey,ez,tx,ty,tz,width: a fixed camera (for checking pictures)
+  if (int li = args.indexOf("--look"); li >= 0 && li + 1 < args.size()) {
+    const QStringList q = args[li + 1].split(',');
+    // --cut z: and cut level at z, the part above it taken away
+    const int ci = args.indexOf("--cut");
+    const double cz = ci >= 0 && ci + 1 < args.size() ? args[ci + 1].toDouble() : 1e18;
+    if (q.size() == 7)
+      QTimer::singleShot(3200, &w, [&w, q, cz] {
+        if (Viewer* v = w.findChild<Viewer*>()) {
+          if (cz < 1e17) v->setCustomSection(gp_Pln(gp_Pnt(0, 0, cz), gp_Dir(0, 0, 1)), true);
+          QApplication::processEvents();
+          QThread::msleep(500);
+          QApplication::processEvents();
+          v->lookAt(gp_Pnt(q[0].toDouble(), q[1].toDouble(), q[2].toDouble()), gp_Pnt(q[3].toDouble(), q[4].toDouble(), q[5].toDouble()), q[6].toDouble());
+        }
+      });
+  }
   if (!shot.isEmpty()) {
-    QTimer::singleShot(2500, &w, [&w, shot] {
+    QTimer::singleShot(args.contains("--look") ? 4200 : 2500, &w, [&w, shot] {
+      QApplication::processEvents();
+      QThread::msleep(400);
       QApplication::processEvents();
       QPixmap pm = w.screen()->grabWindow(0, w.x(), w.y(), w.width(), w.height());
       pm.save(shot);

@@ -1972,8 +1972,15 @@ void MainWindow::fillToolSettings() {
                                       .arg(Build::levelText((b.lying ? b.zf : b.z0) + Build::curtainBase(*bwf))).arg(b.moved ? QString(" (หลบทรานซัม)") : QString()));
           hd->setWordWrap(true);
           form->addRow(hd);
-          QCheckBox* lc = new QCheckBox(post ? "เพลทฝั่งด้านก่อนมุม" : "ฉากฝั่งซ้าย (ก่อนเสา)");
-          QCheckBox* rc = new QCheckBox(post ? "เพลทฝั่งด้านหลังมุม" : "ฉากฝั่งขวา (หลังเสา)");
+          QCheckBox* lc = new QCheckBox(post ? (b.lying ? "ฉากฝั่งด้านก่อนมุม" : "เพลทฝั่งด้านก่อนมุม") : "ฉากฝั่งซ้าย (ก่อนเสา)");
+          QCheckBox* rc = new QCheckBox(post ? (b.lying ? "ฉากฝั่งด้านหลังมุม" : "เพลทฝั่งด้านหลังมุม") : "ฉากฝั่งขวา (หลังเสา)");
+          if (b.miss || b.hitsTr) {
+            QLabel* wn = new QLabel(b.miss ? "⚠ ขาหนีบไม่ถึงเสา (น็อตไม่ทะลุเสา) · เลื่อนออกหาเสา (+) หรือยืดขาหนีบ"
+                                           : "⚠ เหล็กฉากชนทรานซัมที่ระดับนี้ · เลื่อนเข้า (−) ให้พ้นทรานซัม หรือเปลี่ยนเป็นท่าตั้ง");
+            wn->setWordWrap(true);
+            wn->setStyleSheet("color:#c0392b;");
+            form->addRow(wn);
+          }
           lc->setChecked(b.left);
           rc->setChecked(b.right);
           form->addRow(lc);
@@ -2014,9 +2021,18 @@ void MainWindow::fillToolSettings() {
           QComboBox* pz = new QComboBox;
           pz->addItems({QString("ตามผนัง (%1)").arg(c.bpose ? "นอน" : "ตั้ง"), "ตั้ง · แนบหน้าคาน", "นอน · วางบนพื้น"});
           pz->setCurrentIndex(cur.pose + 1);
-          pz->setEnabled(!post);
-          pz->setToolTip(post ? "เสามุมใช้เพลทพับแนบหน้าคาน" : "หมุนเหล็กฉากตัวนี้เป็นท่าตั้ง (แนบหน้าคาน) หรือท่านอน (วางบนพื้น ขาตั้งหนีบข้างเสา)");
+          pz->setToolTip(post ? "เสามุม: ท่าตั้ง = เพลทพับแนบหน้าคานสองฝั่ง · ท่านอน = เหล็กฉาก 90° วางบนพื้นสองข้างเสามุม หนีบด้วยน็อตทะลุ"
+                              : "หมุนเหล็กฉากตัวนี้เป็นท่าตั้ง (แนบหน้าคาน) หรือท่านอน (วางบนพื้น ขาตั้งหนีบข้างเสา)");
           form->addRow("ท่าเหล็กฉาก", pz);
+          QDoubleSpinBox* dy = new QDoubleSpinBox;
+          dy->setRange(-2000, 2000);
+          dy->setDecimals(0);
+          dy->setSuffix(mm);
+          dy->setValue(cur.dy);
+          dy->setEnabled(b.lying || !post);
+          dy->setToolTip("เลื่อนเข้า-ออก จากที่โปรแกรมวางให้ (รวมกับค่าทั้งผนัง) · + ออกหาเสา/กระจก · − เข้าในอาคาร\n"
+                         "ท่านอน: เลื่อนทั้งตัวบนพื้น · ท่าตั้ง: ยืด/หดขาหนีบ (ขาแนบหน้าคานอยู่ที่เดิม) · น็อตทะลุเลื่อนตามรูสลอต");
+          form->addRow("เลื่อนเข้า-ออก (+ ออกหาเสา)", dy);
           QComboBox* dc = new QComboBox;
           dc->addItems({"อัตโนมัติ", "ขาลง · ห้อยใต้ระดับพื้น / ใต้คาน", "ขาขึ้น · ตั้งเหนือระดับพื้น / วางบนพื้น"});
           dc->setCurrentIndex(cur.dir + 1);
@@ -2042,8 +2058,15 @@ void MainWindow::fillToolSettings() {
           form->addRow(b.lying ? "ขาวางบนพื้น (กว้าง)" : "ขาแนบหน้าคาน", sa);
           form->addRow(b.lying ? "ขาตั้งหนีบเสา (สูง)" : "ขาหนีบเสา", sb);
           form->addRow("หนา", st);
-          if (!b.lying) form->addRow("ยาว (สูง)", sh);
-          else sh->deleteLater();
+          QDoubleSpinBox* sl = spin(b.lying ? b.yB - b.yF : c.bly, 40, 3000, mm);
+          sl->setToolTip("ความยาวเหล็กฉากท่านอน (ทั้งตัว ตั้งแต่ปลายที่หนีบเสาถึงปลายบนพื้น)");
+          if (!b.lying) {
+            form->addRow("ยาว (สูง)", sh);
+            sl->deleteLater();
+          } else {
+            sh->deleteLater();
+            form->addRow("ยาว (วางบนพื้น)", sl);
+          }
           form->addRow("พุกยึดปูน ต่อเหล็กฉาก", na);
           form->addRow("น็อตทะลุเสา", nt);
           QComboBox* sc = new QComboBox;
@@ -2062,7 +2085,7 @@ void MainWindow::fillToolSettings() {
           bl->addWidget(rs);
           form->addRow(bw);
           const Build::CwLayout::Brk b0 = b;
-          auto apply = [this, fid, sd, k, lv, lc, rc, dz, sc, pz, dc, sa, sb, st, sh, na, nt, b0](bool reset) {
+          auto apply = [this, fid, sd, k, lv, lc, rc, dz, sc, pz, dc, sa, sb, st, sh, na, nt, b0, dy, sl](bool reset) {
             Feature* g0 = model.feat(fid);
             if (!g0) return;
             Feature g = *g0;
@@ -2088,8 +2111,8 @@ void MainWindow::fillToolSettings() {
               if (inside(o)) {
                 Build::CwLayout::BrkSet gone = o;
                 gone.left = gone.right = gone.pose = gone.dir = gone.na = gone.nt = -1;
-                gone.ba = gone.bb = gone.bt = gone.bh = -1;
-                gone.dz = 0;
+                gone.ba = gone.bb = gone.bt = gone.bh = gone.ly = -1;
+                gone.dz = gone.dy = 0;
                 Build::curtainSetBracket(g, gone);
               }
             if (!reset) {
@@ -2105,10 +2128,14 @@ void MainWindow::fillToolSettings() {
               n.bh = b0.lying ? (had ? same.bh : -1) : pick(sh->value(), b0.bh, had ? same.bh : -1);
               n.na = int(std::lround(pick(na->value(), b0.na, had ? same.na : -1)));
               n.nt = int(std::lround(pick(nt->value(), b0.nt, had ? same.nt : -1)));
+              n.dy = dy->value();
+              // its length on the slab: from the slab edge (as the wall's setting) for the length shown
+              n.ly = b0.lying && std::abs(sl->value() - (b0.yB - b0.yF)) > 0.5 ? std::max(40.0, sl->value() - (b0.ySlab - (b0.yF + b0.dy)))
+                                                                                 : (had ? same.ly : -1);
             } else {
               n.left = n.right = n.pose = n.dir = n.na = n.nt = -1;
-              n.ba = n.bb = n.bt = n.bh = -1;
-              n.dz = 0;
+              n.ba = n.bb = n.bt = n.bh = n.ly = -1;
+              n.dz = n.dy = 0;
             }
             Build::curtainSetBracket(g, n);
             static const char* sn[] = {"", " ทุกระดับของเสานี้", " ทั้งแถว", " ทุกแถวแบบเดียวกัน", " ทั้งผนัง"};
@@ -3613,6 +3640,7 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         pnum(lie ? "เหล็กฉาก: ขาตั้งหนีบเสา (สูง)" : "เหล็กฉาก: ขาหนีบเสา", "bb", 120, 30, 1000, 0, mm);
         pnum("เหล็กฉาก: หนา", "bt", 8, 2, 40, 1, mm);
         if (lie) pnum("เหล็กฉากท่านอน: ยาวเข้าไปบนพื้น (จากขอบพื้น)", "bly", 120, 40, 2000, 0, mm);
+        pnum("เลื่อนเหล็กยึดเข้า-ออก ทุกตัว (+ ออกหาเสา)", "bdy", 0, -2000, 2000, 0, mm);
         pnum(lie ? "เหล็กฉากท่าตั้ง (ที่ตั้งทีละตัว): ยาว (สูง)" : "เหล็กฉาก: ยาว (สูง)", "bh", 150, 40, 1000, 0, mm);
         pnum("ระดับบนเหล็กฉาก จากระดับพื้นแต่ละชั้น", "bz", -25, -2000, 2000, 0, mm);
         pnum("ระยะรอง (EPDM) เสาถึงเหล็กฉาก", "bp", 2, 0, 50, 1, mm);

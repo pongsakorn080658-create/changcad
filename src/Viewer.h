@@ -85,6 +85,8 @@ public:
   bool typed(const QString& text);        // value typed in the hint bar; true if a tool used it
   void enter();                           // Enter key without a value
   void fitAll(bool smooth = true);
+  // a fixed camera for checks: looking from eye at target, `width` mm across the view
+  void lookAt(const gp_Pnt& eye, const gp_Pnt& target, double width);
   // easy on the eyes: how fast Shift + wheel-button drag turns the view (1 = as before), and whether view changes
   // glide there (a third of a second) instead of jumping
   void setComfort(double orbitSpeed, bool smoothViews);
