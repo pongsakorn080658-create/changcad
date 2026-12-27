@@ -116,6 +116,8 @@ static const QMap<QString, QString>& iconPaths() {
       {"joint", "M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0M12 9V3M14.5 13.5l5 5"},
       {"snap", "M7 3v18M7 6h6l4 4-4 1H7"},
       {"pip", "M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M2 12h3M19 12h3"},
+      {"ball", "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M3 12c3 2.5 15 2.5 18 0M9 6.5a3 2 -30 0 1 3-1.5"},
+      {"grille", "M3 5h18v14H3zM7 9l2-1.2 2 1.2v2.3l-2 1.2-2-1.2zM13 9l2-1.2 2 1.2v2.3l-2 1.2-2-1.2zM10 13.5l2-1.2 2 1.2v2.3l-2 1.2-2-1.2z"},
       {"reinf", "M6 3h12v18H6zM9.5 6h5v12h-5z"},
       {"arm", "M3 3v18M3 10h4M7 7v6M7 10h14M17 8v4"},
       {"cutaround", "M3 6h18v12H3zM9 3h6v18H9z"},
@@ -327,6 +329,8 @@ const QVector<Ws>& allWorkspaces() {
         {"joint", "ข้อต่อ", Tool::Select, false, "บานพับ ลูกหมาก · มาพร้อมหน้าประกอบ"},
         {"snap", "สแนปล็อก", Tool::Select, false, "เขี้ยวล็อกกดติด · มาในรอบถัดไป"},
         {"pip", "ขยับในชิ้นเดียว", Tool::Select, false, "พิมพ์ 3D ครั้งเดียวขยับได้ · มาในรอบถัดไป"},
+        {"ball", "ลูกบอล", Tool::Select, false, "ลูกกลมตั้งขนาดได้ บอกน้ำหนักตามเส้นพลาสติกและ infill · แบ่งสองซีกพิมพ์ไม่ต้องใช้ซัพพอร์ต · มีค่าลูกแก่นเปตอง"},
+        {"grille", "ตะแกรง", Tool::Select, false, "ตะแกรงซิ่ง: รังผึ้ง ข้าวหลามตัด รูกลม ร่องยาว พร้อมขอบและรูยึด"},
         {"safe", "ตรวจปลอดภัย", Tool::Select, false, "หาชิ้นเล็กและมุมแหลม · มาในรอบถัดไป"}}},
       {"goods", "ของใช้", "ws_goods", "ceramic", 10, 200, 1,
        {{"shell", "เปลือกบาง", Tool::Shell, true, "คลิกหน้าที่จะเปิด แล้วพิมพ์ความหนาผนัง"},
@@ -334,7 +338,9 @@ const QVector<Ws>& allWorkspaces() {
         {"lid", "ฝา", Tool::Select, false, "แยกฝาพร้อมบ่าสวม · มาในรอบถัดไป"},
         {"text", "ตัวอักษร", Tool::Select, false, "ตัวอักษรนูน/จม · มาในรอบถัดไป"},
         {"loft", "ผิวโค้ง", Tool::Select, false, "ต่อผิวโค้งระหว่าง 2 รูป · มาในช่วงที่ 4"},
-        {"divider", "แบ่งช่อง", Tool::Select, false, "แบ่งช่องในกล่อง · มาในรอบถัดไป"}}},
+        {"divider", "แบ่งช่อง", Tool::Select, false, "แบ่งช่องในกล่อง · มาในรอบถัดไป"},
+        {"ball", "ลูกบอล", Tool::Select, false, "ลูกกลมตั้งขนาดได้ บอกน้ำหนักตามเส้นพลาสติกและ infill · แบ่งสองซีกพิมพ์ไม่ต้องใช้ซัพพอร์ต"},
+        {"grille", "ตะแกรง", Tool::Select, false, "ตะแกรง: รังผึ้ง ข้าวหลามตัด รูกลม ร่องยาว พร้อมขอบและรูยึด"}}},
   };
   return W;
 }
@@ -691,7 +697,8 @@ static QString toolNameEn(const QString& ic) {
       {"text", "Text"},       {"loft", "Loft"},        {"divider", "Divider"},  {"brick", "Brick"},     {"wheel", "Wheel"},
       {"joint", "Joint"},     {"snap", "Snap fit"},    {"pip", "In-place"},     {"safe", "Safety"},     {"truss", "Truss"},
       {"purlin", "Purlin"},   {"roof", "Roof"},        {"gutter", "Gutter"},    {"section", "Section"}, {"reinf", "Reinforce"},
-      {"angle", "Angle"},     {"arm", "Arm"},          {"cutaround", "Around"}, {"rccar", "RC car"}};
+      {"angle", "Angle"},     {"arm", "Arm"},          {"cutaround", "Around"}, {"rccar", "RC car"},
+      {"ball", "Ball"},       {"grille", "Grille"}};
   return m.value(ic);
 }
 static QString toolNameTh(const QString& ic, const QString& full) {
@@ -3298,6 +3305,22 @@ void MainWindow::loadDemo(const QString& which) {
     joint(be.body, Joint::Slider, gp_Pnt(-40, 61, 8), gp::DX());
     model.joints.last().stroke = 30;
     model.joints.last().speed = 30;
+  } else if (which == "print") {
+    // print parts: a pétanque jack whole and in halves, and two racing grilles
+    model.ws = "toy";
+    auto part = [&](const QString& kind, double x, double y, const QString& name, const char* mat, QMap<QString, double> P) {
+      Feature q;
+      q.type = FT::Part;
+      q.S["kind"] = kind;
+      q.P = P;
+      q.pl.o = gp_Pnt(x, y, 0);
+      q.body = model.addBody(name, mat);
+      add(q);
+    };
+    part("ball", -150, 40, "ลูกแก่นเปตอง", "abs_red", {{"d", 30}, {"target", 15}, {"infill", 81}});
+    part("ball", -150, -30, "ลูกแก่นสองซีก", "abs_red", {{"d", 30}, {"halves", 1}, {"pins", 2}});
+    part("grille", 30, 60, "ตะแกรงรังผึ้ง", "pla_gunmetal", {{"w", 200}, {"h", 80}, {"pat", 0}, {"hd", 4}});
+    part("grille", 30, -50, "ตะแกรงข้าวหลามตัด", "pla_gunmetal", {{"w", 200}, {"h", 80}, {"pat", 1}, {"rib", 1.2}});
   } else if (which == "toy") {
     model.ws = "toy";
     const char* cols[] = {"abs_red", "abs_yellow", "abs_blue"};

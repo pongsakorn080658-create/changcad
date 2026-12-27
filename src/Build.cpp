@@ -23,6 +23,7 @@
 #include <GCPnts_TangentialDeflection.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
+#include <TopTools_ListOfShape.hxx>
 #include <Standard_Failure.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRep_Tool.hxx>
@@ -46,6 +47,8 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Builder.hxx>
 #include <GC_MakeArcOfCircle.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Circ.hxx>
 #include <GProp_GProps.hxx>
 #include <ShapeFix_Face.hxx>
 #include <TopExp_Explorer.hxx>
@@ -5735,6 +5738,194 @@ static void clipFlat(Flat& out, const Feature& pf, const QVector<QPair<gp_Pnt, g
 }
 
 
+// ---------------------------------------------------------------- ball: whole, or two flat halves with pin holes
+QStringList filaments() { return {"PLA", "PETG", "ABS", "ASA", "TPU (ยาง)", "Nylon"}; }
+double filamentDensity(int i) {
+  static const double d[] = {1.24, 1.27, 1.04, 1.07, 1.21, 1.14};
+  return d[std::clamp(i, 0, 5)];
+}
+QStringList nozzles() { return {"0.2 มม.", "0.4 มม. (มาตรฐาน)", "0.6 มม."}; }
+
+double BallWeight::infillFor(double g) const {
+  if (inner <= 1e-9 || rho <= 0) return -1;
+  const double p = (g / rho - shell) / inner * 100;
+  return p < 0 || p > 100 ? -1 : p;
+}
+
+BallWeight ballWeight(const Feature& f) {
+  BallWeight w;
+  const double r = std::max(1.0, f.p("d", 30)) / 2 / 10;  // cm
+  const double line = (0.02 + 0.2 * (1 + std::clamp(int(std::lround(f.p("noz", 1))), 0, 2))) / 10;  // a wall line, cm
+  const double tw = std::min(r, std::clamp(f.p("walls", 3), 1.0, 20.0) * line);
+  w.rho = filamentDensity(int(std::lround(f.p("fil", 0))));
+  const double v = 4.0 / 3 * M_PI * r * r * r;
+  w.inner = 4.0 / 3 * M_PI * std::pow(r - tw, 3);
+  w.shell = v - w.inner;
+  w.solid = v * w.rho;
+  w.grams = w.rho * (w.shell + std::clamp(f.p("infill", 80), 0.0, 100.0) / 100 * w.inner);
+  return w;
+}
+
+static Parts ballPart(const Feature& f) {
+  Parts out;
+  const Plane3& pl = f.pl;
+  const gp_Dir Z = pl.n, X = pl.x;
+  const double d = std::max(2.0, f.p("d", 30)), r = d / 2;
+  if (f.p("halves") < 0.5) {
+    out.a = BRepPrimAPI_MakeSphere(gp_Ax2(pl.o.Translated(gp_Vec(Z) * r), Z, X), r).Shape();
+    return out;
+  }
+  // two domes, flat side down (no supports), side by side; holes for short bits of filament that line them up
+  const int pins = std::clamp(int(std::lround(f.p("pins", 2))), 0, 4);
+  const double pin = std::clamp(f.p("pin", 1.9), 0.5, r * 0.5), depth = std::clamp(f.p("pdepth", 4), 1.0, r * 0.7);
+  QVector<QPointF> at;
+  const double o = r * 0.45;
+  if (pins == 1) at = {{0, 0}};
+  else if (pins == 2) at = {{-o, 0}, {o, 0}};
+  else if (pins >= 3) at = {{-o, 0}, {o, 0}, {0, -o}, {0, o}};  // symmetric, so the halves meet whichever way round
+  QVector<TopoDS_Shape> halves;
+  for (double cx : {-(r + 3), r + 3}) {
+    TopoDS_Shape s = BRepPrimAPI_MakeSphere(gp_Ax2(pl.at(cx, 0), Z, X), r).Shape();
+    s = halfCut(s, pl.at(cx, 0), Z.Reversed(), d * 2);
+    for (const QPointF& p : at) {
+      TopoDS_Shape hole = BRepPrimAPI_MakeCylinder(gp_Ax2(pl.at(cx + p.x(), p.y()).Translated(gp_Vec(Z) * -1), Z, X), pin / 2, depth + 1).Shape();
+      BRepAlgoAPI_Cut c(s, hole);
+      if (!c.HasErrors()) s = c.Shape();
+    }
+    halves.push_back(s);
+  }
+  out.a = compound(halves);
+  return out;
+}
+
+// ---------------------------------------------------------------- grille: frame + mesh of holes, lying flat
+QStringList grillePatterns() { return {"รังผึ้ง (หกเหลี่ยม)", "ข้าวหลามตัด (ตาข่ายซิ่ง)", "รูกลม", "ร่องยาว"}; }
+
+static Parts grillePart(const Feature& f) {
+  Parts out;
+  const Plane3& pl = f.pl;
+  const gp_Dir Z = pl.n;
+  const double w = std::max(20.0, f.p("w", 200)), h = std::max(20.0, f.p("h", 80));
+  const double t = std::max(1.0, f.p("t", 5)), mt = std::clamp(f.p("mt", 3), 0.6, t);
+  const double fw = std::clamp(f.p("fw", 8), 1.0, std::min(w, h) / 2 - 3);
+  const double rc = std::clamp(f.p("rc", 6), 0.0, std::min(w, h) / 2 - 0.5);
+  const int pat = std::clamp(int(std::lround(f.p("pat", 0))), 0, 3);
+  const double c = std::max(2.0, f.p("c", 10)), rib = std::clamp(f.p("rib", 1.6), 0.4, c * 0.8);
+  auto face = [&](const SkShape& s) { return BRepBuilderAPI_MakeFace(Model::skWire(pl, s)).Face(); };
+  const TopoDS_Face outer = face(rectS(-w / 2, -h / 2, w, h, rc));
+  const double iw = w - 2 * fw, ih = h - 2 * fw;
+  const TopoDS_Face inner = face(rectS(-iw / 2, -ih / 2, iw, ih, std::max(0.0, rc - fw)));
+  // every hole's wire runs anticlockwise about the plane's normal
+  auto polyW = [&](const QVector<QPointF>& p) {
+    BRepBuilderAPI_MakePolygon mp;
+    for (const QPointF& q : p) mp.Add(pl.at(q.x(), q.y()));
+    mp.Close();
+    return mp.Wire();
+  };
+  auto circleW = [&](double x, double y, double r) {
+    return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(pl.at(x, y), Z, pl.x), r)).Edge()).Wire();
+  };
+  auto slotW = [&](double x, double y, double L, double s) {
+    const double a = L / 2 - s / 2, r = s / 2;
+    BRepBuilderAPI_MakeWire mw;
+    mw.Add(BRepBuilderAPI_MakeEdge(pl.at(x - a, y - r), pl.at(x + a, y - r)).Edge());
+    mw.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(pl.at(x + a, y - r), pl.at(x + L / 2, y), pl.at(x + a, y + r)).Value()).Edge());
+    mw.Add(BRepBuilderAPI_MakeEdge(pl.at(x + a, y + r), pl.at(x - a, y + r)).Edge());
+    mw.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(pl.at(x - a, y + r), pl.at(x - L / 2, y), pl.at(x - a, y - r)).Value()).Edge());
+    return mw.Wire();
+  };
+  // the holes: a lattice that covers the inside of the frame, each cell shrunk by half a rib. Holes wholly inside
+  // go straight into the mesh face (fast); only those crossing the frame's edge are cut away
+  TopTools_ListOfShape holes;
+  QVector<TopoDS_Wire> clear;
+  int n = 0;
+  const int most = 6000;
+  const double rci = std::max(0.0, rc - fw);
+  auto inside = [&](double x, double y, double rx, double ry) { return std::abs(x) - rx < iw / 2 && std::abs(y) - ry < ih / 2; };
+  auto add = [&](const TopoDS_Wire& wr, double x, double y, double rx, double ry) {
+    const double ax = std::abs(x) + rx, ay = std::abs(y) + ry, m = 0.05;
+    const bool in = ax < iw / 2 - m && ay < ih / 2 - m && !(ax > iw / 2 - rci - m && ay > ih / 2 - rci - m);
+    if (in) clear.push_back(wr);
+    else holes.Append(BRepBuilderAPI_MakeFace(wr).Face());
+    ++n;
+  };
+  if (pat == 0 || pat == 2) {
+    const double py = c * std::sqrt(3.0) / 2, R = (c - rib) / std::sqrt(3.0);
+    for (int j = -int(ih / 2 / py) - 1; j <= int(ih / 2 / py) + 1 && n < most; ++j)
+      for (int i = -int(iw / 2 / c) - 2; i <= int(iw / 2 / c) + 2 && n < most; ++i) {
+        const double x = i * c + ((j & 1) ? c / 2 : 0), y = j * py;
+        if (!inside(x, y, c, c)) continue;
+        if (pat == 2) {
+          add(circleW(x, y, (c - rib) / 2), x, y, (c - rib) / 2, (c - rib) / 2);
+        } else {
+          QVector<QPointF> p;
+          for (int k = 0; k < 6; ++k) p.push_back({x + R * std::cos(M_PI / 2 + k * M_PI / 3), y + R * std::sin(M_PI / 2 + k * M_PI / 3)});
+          add(polyW(p), x, y, (c - rib) / 2, R);
+        }
+      }
+  } else if (pat == 1) {
+    const double cw = c, ch = std::max(2.0, f.p("dh", 6));
+    const double P = cw / 2, Q = ch / 2, edge = P * Q / std::hypot(P, Q), k = 1 - rib / 2 / edge;
+    if (k > 0.1)
+      for (int j = -int(ih / ch) - 2; j <= int(ih / ch) + 2 && n < most; ++j)
+        for (int i = -int(iw / cw) - 2; i <= int(iw / cw) + 2 && n < most; ++i) {
+          const double x = i * cw / 2, y = j * ch / 2;
+          if (((i + j) & 1) || !inside(x, y, cw, ch)) continue;
+          add(polyW({{x - P * k, y}, {x, y - Q * k}, {x + P * k, y}, {x, y + Q * k}}), x, y, P * k, Q * k);
+        }
+  } else {
+    const double L = std::max(c, f.p("sl", 30)), s = c - rib;
+    for (int j = -int(ih / 2 / c) - 1; j <= int(ih / 2 / c) + 1 && n < most; ++j)
+      for (int i = -int(iw / 2 / (L + rib)) - 2; i <= int(iw / 2 / (L + rib)) + 2 && n < most; ++i) {
+        const double x = i * (L + rib) + ((j & 1) ? (L + rib) / 2 : 0), y = j * c;
+        if (!inside(x, y, L, c)) continue;
+        add(slotW(x, y, L, s), x, y, L / 2, s / 2);
+      }
+  }
+  if (n >= most) {
+    out.err = "ช่องตะแกรงเล็กเกินไปสำหรับขนาดนี้ · เพิ่มขนาดช่อง";
+    return out;
+  }
+  auto cutFaces = [](const TopoDS_Shape& a, const TopTools_ListOfShape& tools) {
+    if (tools.IsEmpty()) return a;
+    BRepAlgoAPI_Cut op;
+    TopTools_ListOfShape args;
+    args.Append(a);
+    op.SetArguments(args);
+    op.SetTools(tools);
+    op.SetRunParallel(Standard_True);
+    op.Build();
+    return op.HasErrors() ? a : op.Shape();
+  };
+  // a hole wire must run against the face's own outer wire
+  TopoDS_Face meshFace = inner;
+  if (!clear.isEmpty()) {
+    BRepAdaptor_Surface su(inner);
+    gp_Dir fn = su.Plane().Axis().Direction();
+    if (inner.Orientation() == TopAbs_REVERSED) fn.Reverse();
+    const bool flip = fn.Dot(Z) > 0;
+    BRepBuilderAPI_MakeFace mf(inner);
+    for (const TopoDS_Wire& wr : clear) mf.Add(flip ? TopoDS::Wire(wr.Reversed()) : wr);
+    if (mf.IsDone()) meshFace = mf.Face();
+  }
+  const TopoDS_Shape mesh = cutFaces(meshFace, holes);
+  TopTools_ListOfShape in1;
+  in1.Append(inner);
+  // screw holes in the frame's corners
+  const double hd = f.p("hd", 0);
+  if (hd > 0.5 && hd < fw - 1) {
+    const double ex = w / 2 - fw / 2, ey = h / 2 - fw / 2;
+    for (double sx : {-1.0, 1.0})
+      for (double sy : {-1.0, 1.0}) in1.Append(face(circleS(sx * ex, sy * ey, hd / 2)));
+  }
+  const TopoDS_Shape frame = cutFaces(outer, in1);
+  const TopoDS_Shape a = BRepPrimAPI_MakePrism(frame, gp_Vec(Z) * t).Shape();
+  const TopoDS_Shape b = BRepPrimAPI_MakePrism(mesh, gp_Vec(Z) * mt).Shape();
+  BRepAlgoAPI_Fuse fu(a, b);
+  out.a = fu.HasErrors() ? compound({a, b}) : Model::unified(fu.Shape());
+  return out;
+}
+
 // ---------------------------------------------------------------- quick parametric parts (yellow toolbar)
 static Parts quickPart(const Feature& f) {
   Parts out;
@@ -5847,8 +6038,12 @@ static Parts quickPart(const Feature& f) {
     TopoDS_Shape r1 = BRepPrimAPI_MakeTorus(gp_Ax2(pl.o.Translated(gp_Vec(Z) * 5), Z, X), d / 2, 4).Shape();
     TopoDS_Shape r2 = BRepPrimAPI_MakeTorus(gp_Ax2(pl.at(d * 0.65, 0).Translated(gp_Vec(Z) * 5), Y, X), d / 2 - gap, 4).Shape();
     out.a = compound({r1, r2});
+  } else if (k == "ball") {
+    out = ballPart(f);
+  } else if (k == "grille") {
+    out = grillePart(f);
   }
-  if (out.a.IsNull()) out.err = "สร้างชิ้นส่วนไม่สำเร็จ";
+  if (out.a.IsNull() && out.err.isEmpty()) out.err = "สร้างชิ้นส่วนไม่สำเร็จ";
   return out;
 }
 

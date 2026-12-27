@@ -1986,6 +1986,49 @@ static int selftest(const QString& outDir) {
         }
         check(std::abs(ga.Mass() - (full - slotV)) < 5 && spec == "L 100x80x8" && nh == 3 && nslot == 2,
               QString("angle bracket: volume %1 (want %2), %3, holes %4, slots %5").arg(ga.Mass(), 0, 'f', 0).arg(full - slotV, 0, 'f', 0).arg(spec).arg(nh).arg(nslot));
+        // a ball: whole Ø30, then two flat halves with two pin holes each; its weight in PLA at 80 % infill
+        auto quick = [](const QMap<QString, double>& P, const QString& kind) {
+          Model qm;
+          Feature q;
+          q.type = FT::Part;
+          q.S["kind"] = kind;
+          q.P = P;
+          q.body = qm.addBody(kind, "abs_red");
+          q.id = qm.newId();
+          qm.feats.push_back(q);
+          qm.rebuild();
+          GProp_GProps g;
+          int solids = 0;
+          bool valid = false;
+          if (qm.shape.contains(q.body) && !qm.shape[q.body].IsNull()) {
+            BRepGProp::VolumeProperties(qm.shape[q.body], g);
+            for (TopExp_Explorer e(qm.shape[q.body], TopAbs_SOLID); e.More(); e.Next()) ++solids;
+            valid = BRepCheck_Analyzer(qm.shape[q.body]).IsValid();
+          }
+          return std::make_tuple(g.Mass(), solids, valid);
+        };
+        {
+          const double sph = 4.0 / 3 * M_PI * 15 * 15 * 15, pinV = 2 * 2 * M_PI * 0.95 * 0.95 * 4;
+          auto [v1, n1, ok1] = quick({{"d", 30}}, "ball");
+          auto [v2, n2, ok2] = quick({{"d", 30}, {"halves", 1}, {"pins", 2}}, "ball");
+          Feature bf;
+          bf.P = {{"d", 30}, {"fil", 0}, {"noz", 1}, {"walls", 3}, {"infill", 80}};
+          const Build::BallWeight bw = Build::ballWeight(bf);
+          const double inf = bw.infillFor(15);
+          check(std::abs(v1 - sph) < sph * 0.002 && n1 == 1 && ok1 && std::abs(v2 - (sph - pinV)) < sph * 0.003 && n2 == 2 && ok2 &&
+                    std::abs(bw.solid - 17.53) < 0.05 && bw.grams > 14 && bw.grams < 15.5 && inf > 75 && inf < 88,
+                QString("ball: whole %1 mm³ (want %2), halves %3 in %4 pieces, PLA 80% %5 g (solid %6 g), 15 g at %7% infill")
+                    .arg(v1, 0, 'f', 0).arg(sph, 0, 'f', 0).arg(v2, 0, 'f', 0).arg(n2).arg(bw.grams, 0, 'f', 2).arg(bw.solid, 0, 'f', 2).arg(inf, 0, 'f', 0));
+        }
+        // grilles: every pattern makes one valid solid lighter than the plain plate
+        for (int pat = 0; pat < 4; ++pat) {
+          QElapsedTimer gt;
+          gt.start();
+          auto [v, n, ok] = quick({{"w", 200}, {"h", 80}, {"t", 5}, {"mt", 3}, {"fw", 8}, {"pat", pat}, {"hd", 4}}, "grille");
+          const double plate = 200 * 80 * 3.0 + (200 * 80 - 184 * 64) * 2.0;  // roughly: mesh layer + raised frame
+          check(ok && n == 1 && v > 0 && v < plate * 0.85 && v > 184 * 64 * 3.0 * 0.15,
+                QString("grille pattern %1: volume %2 mm³ (plate %3), %4 solid(s), valid %5, %6 ms").arg(pat).arg(v, 0, 'f', 0).arg(plate, 0, 'f', 0).arg(n).arg(ok).arg(gt.elapsed()));
+        }
       }
       {
         // ACP drawn by its section (a U, then a closed box), unrolled with its grooves; the runs edited later
@@ -3202,6 +3245,11 @@ int changMain(int argc, char** argv) {
     double ex = ei >= 0 && ei + 1 < args.size() ? args[ei + 1].toDouble() : 0;
     bool play = args.contains("--play");
     QTimer::singleShot(300, &w, [&w, t, ex, play] { w.showAssembly(t, ex, play); });
+  }
+  // --select n: part n selected after loading, its settings in the panel (for checking pictures)
+  if (int bi = args.indexOf("--select"); bi >= 0 && bi + 1 < args.size()) {
+    const int id = args[bi + 1].toInt();
+    QTimer::singleShot(1800, &w, [&w, id] { w.pickPart(id); });
   }
   // --look ex,ey,ez,tx,ty,tz,width: a fixed camera (for checking pictures)
   if (int li = args.indexOf("--look"); li >= 0 && li + 1 < args.size()) {

@@ -543,6 +543,19 @@ struct RoofLayout {
 };
 RoofLayout roofLayout(const Feature& f, const Model& m);
 QStringList roofKinds();
+
+// ---- 3D print weight of a ball (quick part "ball"): walls of filament lines, then infill
+QStringList filaments();                     // PLA, PETG, ABS, ASA, TPU, Nylon
+double filamentDensity(int i);               // g/cm³
+QStringList nozzles();                       // 0.2, 0.4, 0.6 mm
+struct BallWeight {
+  double solid = 0;   // grams at 100 %
+  double grams = 0;   // grams at the chosen walls and infill
+  double infillFor(double g) const;  // percent infill for a wanted weight (-1: out of reach)
+  double shell = 0, inner = 0, rho = 0;  // cm³, cm³, g/cm³
+};
+BallWeight ballWeight(const Feature& f);
+QStringList grillePatterns();                // honeycomb, diamond mesh, round holes, slots
 // the eaves of a roof as gutter steps (one for each eave)
 QVector<Feature> roofGutters(const Feature& roof, const Model& m);
 

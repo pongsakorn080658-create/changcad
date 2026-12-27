@@ -494,7 +494,7 @@ QString Model::featureTitle(const Feature& f) {
           {"shaft", "เพลา"}, {"bolt", "น็อต"}, {"bearing", "ลูกปืน"}, {"spring", "สปริง"},
           {"handle", "หูจับ"}, {"lid", "ฝา"}, {"text", "ป้ายอักษร"}, {"loft", "ผิวโค้ง (Loft)"},
           {"divider", "กล่องแบ่งช่อง"}, {"wheel", "ล้อ+เพลา"}, {"joint", "ข้อต่อบานพับ"},
-          {"snap", "สแนปล็อก"}, {"pip", "ข้อต่อขยับในชิ้นเดียว"}, {"angle", "เหล็กฉากยึด"}};
+          {"snap", "สแนปล็อก"}, {"pip", "ข้อต่อขยับในชิ้นเดียว"}, {"angle", "เหล็กฉากยึด"}, {"ball", "ลูกบอล"}, {"grille", "ตะแกรง"}};
       if (f.s("kind") == "rc") return f.s("title", "ชิ้นรถของเล่น");
       return QString::fromUtf8(pn.value(f.s("kind"), "ชิ้นส่วนสำเร็จรูป"));
     }

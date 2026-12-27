@@ -285,6 +285,8 @@ bool MainWindow::assignParts(Feature& f) {
         return true;
       }
       if (f.s("kind") == "angle") f.body = mk("เหล็กฉาก", "steel_galv", "เหล็กฉากยึด");
+      else if (f.s("kind") == "grille") f.body = mk(Model::featureTitle(f), "pla_gunmetal", "ชิ้นส่วน");
+      else if (f.s("kind") == "ball") f.body = mk(Model::featureTitle(f), "abs_red", "ชิ้นส่วน");
       else f.body = mk(Model::featureTitle(f), defaultMat(), "ชิ้นส่วน");
       return true;
     }
@@ -4112,6 +4114,65 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         form->addRow(fab);
       } else if (k == "pip") {
         pnum("เส้นผ่านศูนย์กลางห่วง", "d", 30, 12, 300, 1, mm); pnum("ระยะเผื่อขยับ", "gap", 0.5, 0.3, 5, 2, mm);
+      } else if (k == "ball") {
+        const bool jack = std::abs(f.p("d", 30) - 30) < 1e-6 && std::abs(f.p("target") - 15) < 1e-6;
+        choice("แบบสำเร็จรูป", {"กำหนดเอง", "ลูกแก่นเปตอง Ø30 มม. (10–18 กรัม)"}, jack ? 1 : 0, [](Feature& g, int v) {
+          if (v == 1) {
+            g.P["d"] = 30;
+            g.P["target"] = 15;
+            if (Build::ballWeight(g).infillFor(15) >= 0) g.P["infill"] = std::round(Build::ballWeight(g).infillFor(15));
+          }
+        });
+        pnum("เส้นผ่านศูนย์กลาง", "d", 30, 2, 1000, 1, mm);
+        choice("พิมพ์แบบ", {"ทั้งลูก (ต้องใช้ซัพพอร์ต)", "สองซีก วางด้านเรียบ (ไม่ใช้ซัพพอร์ต)"}, f.p("halves") > 0.5 ? 1 : 0,
+               [](Feature& g, int v) { g.P["halves"] = v; });
+        if (f.p("halves") > 0.5) {
+          choice("หมุดจัดแนว", {"ไม่มี", "1 รู (กลาง)", "2 รู", "4 รู"}, std::clamp(int(std::lround(f.p("pins", 2))), 0, 3),
+                 [](Feature& g, int v) { g.P["pins"] = v == 3 ? 4 : v; });
+          pnum("รูหมุด Ø", "pin", 1.9, 0.5, 20, 2, mm);
+          pnum("รูลึก", "pdepth", 4, 1, 100, 1, mm);
+        }
+        QLabel* wh = new QLabel("<b>น้ำหนักเมื่อพิมพ์</b>");
+        form->addRow(wh);
+        choice("เส้นพลาสติก", Build::filaments(), std::clamp(int(std::lround(f.p("fil", 0))), 0, 5), [](Feature& g, int v) { g.P["fil"] = v; });
+        choice("หัวฉีด", Build::nozzles(), std::clamp(int(std::lround(f.p("noz", 1))), 0, 2), [](Feature& g, int v) { g.P["noz"] = v; });
+        pnum("จำนวนผนัง (walls)", "walls", 3, 1, 20, 0, " ชั้น");
+        pnum("Infill", "infill", 80, 0, 100, 0, " %");
+        pnum("น้ำหนักที่ต้องการ (0 = ไม่กำหนด)", "target", 0, 0, 100000, 1, " กรัม");
+        const Build::BallWeight bw = Build::ballWeight(f);
+        QString info = QString("ประมาณ <b>%1 กรัม</b> · พิมพ์ตัน 100% = %2 กรัม").arg(bw.grams, 0, 'f', 1).arg(bw.solid, 0, 'f', 1);
+        const double target = f.p("target");
+        if (target > 0) {
+          const double inf = bw.infillFor(target);
+          info += inf >= 0 ? QString("<br>ได้ %1 กรัม ใช้ infill ≈ <b>%2%</b>").arg(target, 0, 'f', 1).arg(std::round(inf))
+                           : QString("<br><span style='color:#c0392b'>%1 กรัม ทำไม่ได้ด้วยวัสดุและขนาดนี้ (ได้ระหว่าง %2–%3 กรัม)</span>")
+                                 .arg(target, 0, 'f', 1).arg(bw.rho * bw.shell, 0, 'f', 1).arg(bw.solid, 0, 'f', 1);
+        }
+        if (std::abs(f.p("d", 30) - 30) <= 1.0)
+          info += bw.grams >= 10 && bw.grams <= 18 ? "<br><span style='color:#1d7a47'>✓ ขนาดและน้ำหนักอยู่ในเกณฑ์ลูกแก่นเปตอง (29–31 มม. · 10–18 กรัม)</span>"
+                                                   : "<br><span style='color:#c0392b'>น้ำหนักยังไม่อยู่ในเกณฑ์ลูกแก่นเปตอง 10–18 กรัม · ปรับ infill</span>";
+        info += f.p("halves") > 0.5 ? "<br>ประกบสองซีกด้วยเส้นพลาสติกตัดสั้นใส่รูหมุด แล้วทากาว · ขัดรอยต่อตรงกลาง"
+                                    : "<br>ทั้งลูกต้องเปิดซัพพอร์ตใต้ลูก · ใช้ชั้นบางลงที่หัวท้าย (Variable layer height) ผิวจะเนียน";
+        info += "<br>ตัวเลขเป็นค่าประมาณ ±5% · ดูน้ำหนักจริงในโปรแกรมสไลซ์ แล้วชั่งหลังพิมพ์";
+        QLabel* wl = new QLabel(info);
+        wl->setObjectName("muted");
+        wl->setWordWrap(true);
+        form->addRow(wl);
+      } else if (k == "grille") {
+        pnum("กว้าง", "w", 200, 20, 3000, 1, mm); pnum("สูง", "h", 80, 20, 3000, 1, mm);
+        pnum("หนาขอบ", "t", 5, 1, 100, 1, mm); pnum("หนาตะแกรง", "mt", 3, 0.6, 100, 1, mm);
+        pnum("กว้างขอบ", "fw", 8, 1, 500, 1, mm); pnum("รัศมีมุม", "rc", 6, 0, 500, 1, mm);
+        const int pat = std::clamp(int(std::lround(f.p("pat", 0))), 0, 3);
+        choice("ลาย", Build::grillePatterns(), pat, [](Feature& g, int v) { g.P["pat"] = v; });
+        pnum(pat == 1 ? "ช่องกว้าง" : pat == 3 ? "ระยะร่อง (แนวตั้ง)" : "ขนาดช่อง", "c", 10, 2, 500, 1, mm);
+        if (pat == 1) pnum("ช่องสูง", "dh", 6, 2, 500, 1, mm);
+        if (pat == 3) pnum("ร่องยาว", "sl", 30, 2, 3000, 1, mm);
+        pnum("ซี่ตะแกรงหนา", "rib", 1.6, 0.4, 100, 2, mm);
+        pnum("รูยึดมุม Ø (0 = ไม่มี)", "hd", 0, 0, 100, 1, mm);
+        QLabel* gl = new QLabel("วางราบกับพื้น พิมพ์ได้โดยไม่ใช้ซัพพอร์ต · ซี่ควรหนาอย่างน้อย 2 เท่าของหัวฉีด (เช่น 0.8 มม. สำหรับหัว 0.4)");
+        gl->setObjectName("muted");
+        gl->setWordWrap(true);
+        form->addRow(gl);
       }
       break;
     }

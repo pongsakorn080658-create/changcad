@@ -43,6 +43,7 @@ public:
   void showAssembly(double seconds, double explode, bool play);
   Viewer* viewer() const { return view; }
   void chooseTool(Tool t) { setTool(t); }
+  void pickPart(int id) { selectBody(id); }  // a part selected with its settings shown (screenshots)
   Model& doc() { return model; }
   ~MainWindow() override;
   // work saved automatically by a run that ended without closing (crash, power cut): offer to open it

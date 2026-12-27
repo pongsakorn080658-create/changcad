@@ -821,6 +821,25 @@ const QHash<QString, Maker>& makers() {
       {"snap", [] {
          return wrap("<path d='M5 3h5v12l3 2v4H5Z' fill='#4f8fdc' stroke='#244f86' stroke-width='.7'/><path d='M13 3h6v18h-3v-6l-3-2Z' fill='#f39c12' stroke='#a05f06' stroke-width='.7'/>");
        }},
+      {"ball", [] {
+         return wrap("<defs><radialGradient id='bl' cx='.35' cy='.32' r='.75'><stop offset='0' stop-color='#ff8a6a'/><stop offset='.55' stop-color='#d93a26'/>"
+                     "<stop offset='1' stop-color='#7a1a10'/></radialGradient></defs><circle cx='12' cy='12' r='9.5' fill='url(#bl)'/>"
+                     "<ellipse cx='9' cy='7.6' rx='2.6' ry='1.5' fill='#fff' opacity='.55' transform='rotate(-30 9 7.6)'/>");
+       }},
+      {"grille", [] {
+         QString h;
+         for (int j = 0; j < 3; ++j)
+           for (int i = 0; i < 4; ++i) {
+             const double x = 5.6 + i * 4.3 + (j % 2 ? 2.15 : 0), y = 7.4 + j * 3.7;
+             if (x > 19.5) continue;
+             QString p;
+             for (int k = 0; k < 6; ++k)
+               p += QString("%1%2 %3").arg(k ? " L" : "M").arg(x + 1.9 * std::cos(M_PI / 2 + k * M_PI / 3), 0, 'f', 2).arg(y + 1.9 * std::sin(M_PI / 2 + k * M_PI / 3), 0, 'f', 2);
+             h += QString("<path d='%1Z' fill='#11151b'/>").arg(p);
+           }
+         return wrap("<rect x='1.5' y='4' width='21' height='16' rx='3' fill='#3b3f46' stroke='#1b1e23' stroke-width='.8'/>"
+                     "<rect x='3.3' y='5.8' width='17.4' height='12.4' rx='1.6' fill='#8a9099'/>" + h);
+       }},
       {"pip", [] {
          return wrap("<circle cx='12' cy='12' r='8' fill='none' stroke='#4f8fdc' stroke-width='2.2'/><circle cx='12' cy='12' r='3.5' fill='#f39c12'/>"
                      "<path d='M2 12h3M19 12h3' stroke='#2d3440' stroke-width='1.4'/>");
