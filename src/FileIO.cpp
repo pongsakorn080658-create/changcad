@@ -1,5 +1,6 @@
 // ChangCAD - import / export.
 #include "FileIO.h"
+#include "Workshop.h"
 
 #include "Materials.h"
 
@@ -13,6 +14,8 @@
 #include <QtMath>
 
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <IMeshTools_Parameters.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -66,7 +69,7 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
   QVector<QPair<const Body*, TopoDS_Shape>> items;
   for (const Body& b : m.bodies) {
     if (!ids.isEmpty() && !ids.contains(b.id)) continue;
-    if (ids.isEmpty() && !b.visible) continue;
+    if (ids.isEmpty() && !m.bodyShown(b)) continue;
     if (!m.shape.contains(b.id) || m.shape[b.id].IsNull()) continue;
     items.push_back({&b, assembled ? m.placedShape(b.id) : m.shape[b.id]});
   }
@@ -76,6 +79,71 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
   }
   std::string out = nativePath(path);
   try {
+    if (fmt == "dae" || fmt == "ifc" || fmt == "dxf3d") {
+      QHash<int,QString> type;
+      if(fmt=="ifc") for(const Feature& f:m.feats) {
+        if(f.off) continue;
+        if(f.type==FT::Member) type[f.body]=f.s("kind")=="column"?"IFCCOLUMN":f.s("kind")=="beam"?"IFCBEAM":"IFCMEMBER";
+        if(f.type==FT::Curtain) {type[f.body]="IFCCURTAINWALL";type[f.body2]="IFCPLATE";}
+        if(f.type==FT::Plate) type[f.body]="IFCPLATE";
+        if(f.type==FT::Slab) type[f.body]="IFCSLAB";
+        if(f.type==FT::Wall) type[f.body]="IFCWALL";
+      }
+      QStringList classes;
+      QVector<MeshImport::Mesh> parts;
+      for (const auto& item : items) {
+        MeshImport::Mesh part;
+        part.name = item.first->name;
+        part.mat = item.first->mat;
+        if (const Mat* mat = MatLib::get().find(item.first->mat)) {
+          part.color = mat->color;
+          part.color.setAlphaF(std::clamp(mat->alpha, 0.0, 1.0));  // glass stays see-through
+          part.matName = mat->name;
+        }
+        // a mesh of its own, not the one on screen: the screen mesh can be finer than other programs take
+        // (SketchUp drops faces with sides under 0.025 mm and leaves only their edges)
+        TopoDS_Shape bare = item.second;
+        const TopLoc_Location at = bare.Location();
+        bare.Location(TopLoc_Location());
+        TopoDS_Shape own = BRepBuilderAPI_Copy(bare, Standard_True, Standard_False).Shape();
+        own.Location(at);
+        Bnd_Box bounds;
+        BRepBndLib::Add(own, bounds);
+        IMeshTools_Parameters mp;
+        mp.Deflection = std::clamp(std::sqrt(bounds.SquareExtent()) * 0.0005, 0.05, 1.0);
+        mp.Angle = 0.35;  // 20 degrees round a curve
+        mp.MinSize = 0.1;
+        mp.InParallel = Standard_True;
+        BRepMesh_IncrementalMesh mesh(own, mp);
+        for (TopExp_Explorer faces(own, TopAbs_FACE); faces.More(); faces.Next()) {
+          const auto& face = TopoDS::Face(faces.Current());
+          TopLoc_Location loc;
+          auto tri = BRep_Tool::Triangulation(face, loc);
+          if (tri.IsNull()) continue;  // a face that will not mesh is left out, not the whole export
+          const int base = int(part.pts.size()) - 1;
+          const auto tr = loc.Transformation();
+          for (int i = 1; i <= tri->NbNodes(); ++i)
+            part.pts.push_back(tri->Node(i).Transformed(tr));
+          for (int i = 1; i <= tri->NbTriangles(); ++i) {
+            int a, b, c;
+            tri->Triangle(i).Get(a,b,c);
+            if ((face.Orientation() == TopAbs_REVERSED) != tr.IsNegative()) std::swap(b,c);
+            part.tris.push_back({base+a, base+b, base+c});
+          }
+        }
+        MeshImport::weld(part);
+        MeshImport::tidyForExport(part);
+        if (part.tris.isEmpty()) {
+          if (err) *err = "สร้างผิวสามเหลี่ยมไม่ได้ / ไม่มีผิวสำหรับส่งออก: " + part.name;
+          return false;
+        }
+        classes<<type.value(item.first->id,"IFCBUILDINGELEMENTPROXY");
+        parts.push_back(std::move(part));
+      }
+      if(fmt=="ifc") return Workshop::ifc(path,parts,classes,err);
+      if (fmt == "dxf3d") return MeshImport::writeDxf3d(path, parts, err);
+      return MeshImport::writeDae(path, parts, err);
+    }
     if (fmt == "brep" || fmt == "stl") {
       TopoDS_Compound c;
       BRep_Builder b;
@@ -106,12 +174,20 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
     for (auto& it : items) BRepBndLib::Add(it.second, bb);
     double defl = std::clamp(std::sqrt(bb.SquareExtent()) * 0.0004, 0.005, 0.5);
     for (auto& it : items) {
-      if (fmt == "obj" || fmt == "glb") BRepMesh_IncrementalMesh(it.second, defl, Standard_False, 0.2, Standard_True);
+      if (fmt == "obj" || fmt == "glb") {
+        // faces only: loose edges would come out as lines in glTF / OBJ viewers
+        TopoDS_Compound faces;
+        BRep_Builder fb;
+        fb.MakeCompound(faces);
+        for (TopExp_Explorer fx(it.second, TopAbs_FACE); fx.More(); fx.Next()) fb.Add(faces, fx.Current());
+        it.second = faces;
+        BRepMesh_IncrementalMesh(it.second, defl, Standard_False, 0.2, Standard_True);
+      }
       TDF_Label l = st->AddShape(it.second, Standard_False);
       TDataStd_Name::Set(l, TCollection_ExtendedString(it.first->name.toUtf8().constData(), Standard_True));
       const Mat* mat = MatLib::get().find(it.first->mat);
       if (!mat) continue;
-      Quantity_Color c = qcol(mat->tex.isEmpty() ? mat->color : QColor(0xb0a090));
+      Quantity_Color c = qcol(mat->color);  // the same colour as the material (a texture is not carried)
       ct->SetColor(l, c, XCAFDoc_ColorSurf);
       Handle(XCAFDoc_VisMaterial) vm = new XCAFDoc_VisMaterial();
       XCAFDoc_VisMaterialPBR pbr;

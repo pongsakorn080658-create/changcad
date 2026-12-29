@@ -14,8 +14,14 @@
 #include <unordered_map>
 #include <vector>
 
-#include <gp_Trsf.hxx>
+#include <gp_GTrsf.hxx>
+#include <QSaveFile>
+#include <QDateTime>
+#include <QTextStream>
 #include <gp_Ax1.hxx>
+#include <gp_Vec.hxx>
+#include <Bnd_Box.hxx>
+#include <QColor>
 
 namespace MeshImport {
 
@@ -162,8 +168,8 @@ struct Dae {
     return v;
   }
   // the transform written on a <node>: matrix / translate / rotate / scale, in order
-  gp_Trsf nodeTrsf(int node) const {
-    gp_Trsf t;
+  gp_GTrsf nodeTrsf(int node) const {
+    gp_GTrsf t;
     for (int k : n[size_t(node)].kids) {
       const XNode& e = n[size_t(k)];
       QString s = e.text;
@@ -171,7 +177,8 @@ struct Dae {
       const QVector<double> v = nums(s);
       gp_Trsf m;
       if (e.tag == "matrix" && v.size() >= 16) {
-        m.SetValues(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+        t = t * gp_GTrsf(gp_Mat(v[0],v[1],v[2], v[4],v[5],v[6], v[8],v[9],v[10]), gp_XYZ(v[3],v[7],v[11]));
+        continue;
       } else if (e.tag == "translate" && v.size() >= 3) {
         m.SetTranslation(gp_Vec(v[0], v[1], v[2]));
       } else if (e.tag == "rotate" && v.size() >= 4) {
@@ -179,15 +186,12 @@ struct Dae {
         if (a.Magnitude() < 1e-12) continue;
         m.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(a)), v[3] * M_PI / 180);
       } else if (e.tag == "scale" && v.size() >= 3) {
-        if (std::abs(v[0] - v[1]) < 1e-9 && std::abs(v[1] - v[2]) < 1e-9) {
-          m.SetScale(gp_Pnt(0, 0, 0), v[0]);
-        } else {
-          m.SetValues(v[0], 0, 0, 0, 0, v[1], 0, 0, 0, 0, v[2], 0);
-        }
+        t = t * gp_GTrsf(gp_Mat(v[0],0,0, 0,v[1],0, 0,0,v[2]), gp_XYZ(0,0,0));
+        continue;
       } else {
         continue;
       }
-      t = t * m;
+      t = t * gp_GTrsf(m.VectorialPart(), m.TranslationPart());
     }
     return t;
   }
@@ -223,7 +227,7 @@ struct Dae {
     return QColor();
   }
   // triangles of one <geometry>, put through t into the mesh
-  void addGeometry(int geo, const gp_Trsf& t, const QHash<QString, QString>& bind, Mesh& out, QColor& col) const {
+  void addGeometry(int geo, const gp_GTrsf& t, const QHash<QString, QString>& bind, Mesh& out, QColor& col) const {
     int mesh = child(geo, "mesh");
     if (mesh < 0) return;
     // positions
@@ -247,7 +251,12 @@ struct Dae {
     if (pos.isEmpty()) return;
     const int nv = int(pos.size()) / stride;
     const int base = int(out.pts.size());
-    for (int i = 0; i < nv; ++i) out.pts.push_back(gp_Pnt(pos[i * stride], pos[i * stride + 1], pos[i * stride + 2]).Transformed(t));
+    for (int i = 0; i < nv; ++i) {
+      gp_XYZ point(pos[i*stride], pos[i*stride+1], pos[i*stride+2]);
+      t.Transforms(point);
+      out.pts.push_back(gp_Pnt(point));
+    }
+    const bool mirrored = t.IsNegative();
     for (int k : n[size_t(mesh)].kids) {
       const QString& tag = n[size_t(k)].tag;
       if (tag != "triangles" && tag != "polylist" && tag != "polygons" && tag != "trifans" && tag != "tristrips") continue;
@@ -268,6 +277,7 @@ struct Dae {
       };
       auto tri = [&](int a, int b, int c) {
         if (a < 0 || b < 0 || c < 0 || a >= nv || b >= nv || c >= nv) return;
+        if (mirrored) std::swap(b, c);
         out.tris.push_back({base + a, base + b, base + c});
       };
       if (tag == "triangles") {
@@ -302,9 +312,9 @@ struct Dae {
     }
   }
   // everything under a node (its geometry, its child nodes, the components it places)
-  void collect(int node, const gp_Trsf& parent, Mesh& out, QColor& col, int depth) const {
+  void collect(int node, const gp_GTrsf& parent, Mesh& out, QColor& col, int depth) const {
     if (depth > 64) return;
-    const gp_Trsf t = parent * nodeTrsf(node);
+    const gp_GTrsf t = parent * nodeTrsf(node);
     for (int k : n[size_t(node)].kids) {
       const XNode& e = n[size_t(k)];
       if (e.tag == "instance_geometry") {
@@ -355,7 +365,7 @@ bool readDae(const QString& path, QVector<Mesh>& out, QString* err) {
   }
   // go down through single wrapper nodes ("SketchUp") to where the groups sit
   QVector<int> roots = d.children(vs, "node");
-  gp_Trsf at = top;
+  gp_GTrsf at(top.VectorialPart(), top.TranslationPart());
   while (roots.size() == 1 && d.children(roots[0], "instance_node").isEmpty()) {
     const QVector<int> kids = d.children(roots[0], "node");
     if (kids.isEmpty()) break;
@@ -363,10 +373,6 @@ bool readDae(const QString& path, QVector<Mesh>& out, QString* err) {
     roots = kids;
   }
   // loose geometry on the wrapper itself
-  const bool many = roots.size() > 400;  // a huge scene comes in as one part
-  Mesh all;
-  all.name = QFileInfo(path).completeBaseName();
-  QColor allCol;
   auto parentOf = [&](int node) {
     for (size_t i = 0; i < d.n.size(); ++i)
       for (int k : d.n[i].kids)
@@ -379,7 +385,7 @@ bool readDae(const QString& path, QVector<Mesh>& out, QString* err) {
       Mesh loose;
       loose.name = "ผิวหลัก";
       QColor c;
-      gp_Trsf noKids = at;
+      gp_GTrsf noKids = at;
       for (int k : d.n[size_t(wrap)].kids) {
         if (d.n[size_t(k)].tag != "instance_geometry") continue;
         QHash<QString, QString> bind;
@@ -397,10 +403,6 @@ bool readDae(const QString& path, QVector<Mesh>& out, QString* err) {
   int idx = 0;
   for (int r : roots) {
     ++idx;
-    if (many) {
-      d.collect(r, at, all, allCol, 0);
-      continue;
-    }
     Mesh m;
     m.name = d.n[size_t(r)].attr.value("name");
     // a placed component ("instance_3") is named after the component itself
@@ -415,10 +417,6 @@ bool readDae(const QString& path, QVector<Mesh>& out, QString* err) {
     d.collect(r, at, m, c, 0);
     m.color = c;
     if (!m.tris.isEmpty()) out.push_back(m);
-  }
-  if (many && !all.tris.isEmpty()) {
-    all.color = allCol;
-    out.push_back(all);
   }
   for (Mesh& m : out) weld(m, 1e-3);
   out.erase(std::remove_if(out.begin(), out.end(), [](const Mesh& m) { return m.tris.isEmpty(); }), out.end());
@@ -552,19 +550,292 @@ bool readObj(const QString& path, double scale, bool yUp, QVector<Mesh>& out, QS
     if (err) *err = "ไม่พบผิว (f) ในไฟล์ OBJ";
     return false;
   }
-  // very many small objects: join into one part so the model stays light
-  if (out.size() > 400) {
-    Mesh all;
-    all.name = QFileInfo(path).completeBaseName();
-    for (const Mesh& m : out) {
-      const int base = int(all.pts.size());
-      all.pts += m.pts;
-      for (const auto& t : m.tris) all.tris.push_back({t[0] + base, t[1] + base, t[2] + base});
-      if (!all.color.isValid()) all.color = m.color;
-    }
-    out = {all};
-  }
   return true;
+}
+
+}  // namespace MeshImport
+
+namespace MeshImport {
+
+int tidyForExport(Mesh& m, double tol) {
+  const int n = int(m.pts.size());
+  if (n == 0) return 0;
+  QVector<int> up(n);
+  for (int i = 0; i < n; ++i) up[i] = i;
+  auto root = [&](int a) {
+    while (up[a] != a) a = up[a] = up[up[a]];
+    return a;
+  };
+  auto join = [&](int a, int b) {
+    a = root(a), b = root(b);
+    if (a != b) up[std::max(a, b)] = std::min(a, b);
+  };
+  // points closer than tol: a grid of tol cells, each point checked against its own and the 26 cells round it
+  std::unordered_map<Key3, QVector<int>, Key3Hash> grid;
+  grid.reserve(size_t(n));
+  const double t2 = tol * tol;
+  for (int i = 0; i < n; ++i) {
+    const gp_Pnt& p = m.pts[i];
+    const Key3 k{(long long)std::floor(p.X() / tol), (long long)std::floor(p.Y() / tol), (long long)std::floor(p.Z() / tol)};
+    for (long long dx = -1; dx <= 1; ++dx)
+      for (long long dy = -1; dy <= 1; ++dy)
+        for (long long dz = -1; dz <= 1; ++dz) {
+          auto it = grid.find(Key3{k.x + dx, k.y + dy, k.z + dz});
+          if (it == grid.end()) continue;
+          for (int j : it->second)
+            if (m.pts[j].SquareDistance(p) < t2) join(i, j);
+        }
+    grid[k].push_back(i);
+  }
+  // keep the first point of each joined group (it stays on the surface), and number them again
+  QVector<int> map(n, -1);
+  QVector<gp_Pnt> pts;
+  for (int i = 0; i < n; ++i) {
+    const int r = root(i);
+    if (map[r] < 0) {
+      map[r] = int(pts.size());
+      pts.push_back(m.pts[r]);
+    }
+    map[i] = map[r];
+  }
+  QSet<QByteArray> seen;
+  QVector<std::array<int, 3>> tris;
+  tris.reserve(m.tris.size());
+  int dropped = 0;
+  for (const auto& t : m.tris) {
+    const std::array<int, 3> k{map[t[0]], map[t[1]], map[t[2]]};
+    if (k[0] == k[1] || k[1] == k[2] || k[0] == k[2]) {
+      ++dropped;
+      continue;
+    }
+    const gp_Pnt &a = pts[k[0]], &b = pts[k[1]], &c = pts[k[2]];
+    const double longest = std::max({a.Distance(b), b.Distance(c), c.Distance(a)});
+    const double area2 = gp_Vec(a, b).Crossed(gp_Vec(a, c)).Magnitude();
+    if (longest <= 0 || area2 / longest < tol) {  // a sliver: its tip lies within tol of its long side
+      ++dropped;
+      continue;
+    }
+    std::array<int, 3> s = k;
+    std::sort(s.begin(), s.end());
+    const QByteArray key(reinterpret_cast<const char*>(s.data()), sizeof(s));
+    if (seen.contains(key)) {
+      ++dropped;
+      continue;
+    }
+    seen.insert(key);
+    tris.push_back(k);
+  }
+  // points no triangle uses any more are left out
+  QVector<int> used(pts.size(), -1);
+  QVector<gp_Pnt> keep;
+  for (auto& t : tris)
+    for (int& v : t) {
+      if (used[v] < 0) {
+        used[v] = int(keep.size());
+        keep.push_back(pts[v]);
+      }
+      v = used[v];
+    }
+  m.pts = keep;
+  m.tris = tris;
+  return dropped;
+}
+
+namespace {
+QString xmlText(const QString& s) { return s.toHtmlEscaped(); }
+QString num(double v) {
+  if (std::abs(v) < 5e-7) return "0";
+  QString s = QString::number(v, 'f', 6);
+  while (s.endsWith('0')) s.chop(1);
+  if (s.endsWith('.')) s.chop(1);
+  return s;
+}
+QColor partColor(const Mesh& m) { return m.color.isValid() ? m.color : QColor(0xb9bec4); }
+QString partKey(const Mesh& m) {
+  const QColor c = partColor(m);
+  return m.mat.isEmpty() ? "rgb" + c.name(QColor::HexArgb).mid(1) : m.mat;
+}
+}  // namespace
+
+bool writeDae(const QString& path, const QVector<Mesh>& parts, QString* err) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) {
+    if (err) *err = file.errorString();
+    return false;
+  }
+  // one material per material key: the same material always has the same name and colour, so importing
+  // again (or another part) reuses it instead of mixing colours up
+  QStringList keys;
+  QHash<QString, int> matOf;
+  QVector<const Mesh*> first;
+  for (const Mesh& m : parts) {
+    const QString k = partKey(m);
+    if (!matOf.contains(k)) {
+      matOf.insert(k, int(keys.size()));
+      keys << k;
+      first << &m;
+    }
+  }
+  QTextStream out(&file);
+  out.setEncoding(QStringConverter::Utf8);
+  const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+  out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+         "<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\n"
+         "<asset><contributor><authoring_tool>ChangCAD</authoring_tool></contributor><created>"
+      << now << "</created><modified>" << now
+      << "</modified><unit name=\"millimeter\" meter=\"0.001\"/><up_axis>Z_UP</up_axis></asset>\n<library_effects>\n";
+  for (int i = 0; i < keys.size(); ++i) {
+    const QColor c = partColor(*first[i]);
+    const double a = std::clamp(double(c.alphaF()), 0.0, 1.0);
+    out << "<effect id=\"fx" << i << "\"><profile_COMMON><technique sid=\"common\"><lambert><diffuse><color>" << num(c.redF())
+        << ' ' << num(c.greenF()) << ' ' << num(c.blueF()) << " 1</color></diffuse>";
+    // see-through: A_ONE with the colour's alpha at 1, so the opacity is the transparency value
+    if (a < 0.999)
+      out << "<transparent opaque=\"A_ONE\"><color>1 1 1 1</color></transparent><transparency><float>" << num(a)
+          << "</float></transparency>";
+    out << "</lambert></technique><extra><technique profile=\"GOOGLEEARTH\"><double_sided>1</double_sided></technique></extra>"
+           "</profile_COMMON></effect>\n";
+  }
+  out << "</library_effects>\n<library_materials>\n";
+  for (int i = 0; i < keys.size(); ++i) {
+    const QString name = first[i]->matName.isEmpty() ? keys[i] : first[i]->matName;
+    out << "<material id=\"mat" << i << "\" name=\"" << xmlText(name) << "\"><instance_effect url=\"#fx" << i << "\"/></material>\n";
+  }
+  out << "</library_materials>\n<library_geometries>\n";
+  for (int i = 0; i < parts.size(); ++i) {
+    const Mesh& m = parts[i];
+    out << "<geometry id=\"g" << i << "\" name=\"" << xmlText(m.name) << "\"><mesh><source id=\"g" << i << "-pos\"><float_array id=\"g"
+        << i << "-arr\" count=\"" << 3 * m.pts.size() << "\">";
+    for (int k = 0; k < m.pts.size(); ++k) {
+      const gp_Pnt& p = m.pts[k];
+      out << (k ? " " : "") << num(p.X()) << ' ' << num(p.Y()) << ' ' << num(p.Z());
+    }
+    out << "</float_array><technique_common><accessor source=\"#g" << i << "-arr\" count=\"" << m.pts.size()
+        << "\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/>"
+           "</accessor></technique_common></source><vertices id=\"g"
+        << i << "-vtx\"><input semantic=\"POSITION\" source=\"#g" << i << "-pos\"/></vertices><triangles material=\"surface\" count=\""
+        << m.tris.size() << "\"><input semantic=\"VERTEX\" source=\"#g" << i << "-vtx\" offset=\"0\"/><p>";
+    for (int k = 0; k < m.tris.size(); ++k) {
+      const auto& t = m.tris[k];
+      out << (k ? " " : "") << t[0] << ' ' << t[1] << ' ' << t[2];
+    }
+    out << "</p></triangles></mesh></geometry>\n";
+  }
+  out << "</library_geometries>\n<library_visual_scenes><visual_scene id=\"Scene\" name=\"ChangCAD\">\n";
+  // every part keeps its place: its points are already where they are in the model (no node matrix)
+  for (int i = 0; i < parts.size(); ++i)
+    out << "<node id=\"n" << i << "\" name=\"" << xmlText(parts[i].name) << "\" type=\"NODE\"><instance_geometry url=\"#g" << i
+        << "\"><bind_material><technique_common><instance_material symbol=\"surface\" target=\"#mat" << matOf.value(partKey(parts[i]))
+        << "\"/></technique_common></bind_material></instance_geometry></node>\n";
+  out << "</visual_scene></library_visual_scenes>\n<scene><instance_visual_scene url=\"#Scene\"/></scene>\n</COLLADA>\n";
+  out.flush();
+  if (out.status() == QTextStream::Ok && file.commit()) return true;
+  if (err) *err = file.errorString();
+  return false;
+}
+
+namespace {
+// AutoCAD colour index nearest to a colour (the standard 256 colours, 10..249 laid out by hue, value and grey)
+int aciNear(const QColor& c) {
+  static QVector<QColor> tab;
+  if (tab.isEmpty()) {
+    tab.resize(256);
+    const QColor base[10] = {QColor(0, 0, 0),       QColor(255, 0, 0),   QColor(255, 255, 0), QColor(0, 255, 0),     QColor(0, 255, 255),
+                             QColor(0, 0, 255),     QColor(255, 0, 255), QColor(255, 255, 255), QColor(128, 128, 128), QColor(192, 192, 192)};
+    for (int i = 0; i < 10; ++i) tab[i] = base[i];
+    for (int i = 10; i < 250; ++i) {
+      const int hue = (i - 10) / 10 * 15, k = (i - 10) % 10;
+      const double v = std::array<double, 5>{1.0, 0.8, 0.6, 0.5, 0.3}[k / 2];
+      const double s = k % 2 ? 0.5 : 1.0;
+      tab[i] = QColor::fromHsvF(hue / 360.0, s, v);
+    }
+    const int grey[6] = {51, 80, 105, 130, 190, 255};
+    for (int i = 0; i < 6; ++i) tab[250 + i] = QColor(grey[i], grey[i], grey[i]);
+  }
+  int best = 7;
+  double bd = 1e18;
+  for (int i = 1; i < 256; ++i) {
+    const double dr = c.red() - tab[i].red(), dg = c.green() - tab[i].green(), db = c.blue() - tab[i].blue();
+    const double d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+    if (d < bd) bd = d, best = i;
+  }
+  return best;
+}
+// R12 names: letters, digits, $ - _ only
+QString dxfName(const QString& s) {
+  QString o;
+  for (QChar ch : s) o += (ch.isLetterOrNumber() && ch.unicode() < 128) || ch == '-' || ch == '_' || ch == '$' ? ch.toUpper() : QChar('_');
+  return o.isEmpty() ? "PART" : o.left(31);
+}
+}  // namespace
+
+bool writeDxf3d(const QString& path, const QVector<Mesh>& parts, QString* err) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) {
+    if (err) *err = file.errorString();
+    return false;
+  }
+  QStringList layers;
+  QHash<QString, int> layerColor;
+  QVector<QString> layerOf;
+  for (const Mesh& m : parts) {
+    const QString l = dxfName(m.mat.isEmpty() ? "CHANGCAD" : m.mat);
+    if (!layerColor.contains(l)) {
+      layers << l;
+      layerColor.insert(l, aciNear(partColor(m)));
+    }
+    layerOf << l;
+  }
+  QTextStream out(&file);
+  out.setEncoding(QStringConverter::Latin1);
+  auto g = [&](int code, const QString& v) { out << code << "\r\n" << v << "\r\n"; };
+  auto gn = [&](int code, double v) { g(code, num(v)); };
+  Bnd_Box all;
+  for (const Mesh& m : parts)
+    for (const gp_Pnt& p : m.pts) all.Add(p);
+  g(0, "SECTION"), g(2, "HEADER");
+  g(9, "$ACADVER"), g(1, "AC1009");
+  g(9, "$INSUNITS"), g(70, "4");  // millimetres
+  if (!all.IsVoid()) {
+    g(9, "$EXTMIN"), gn(10, all.CornerMin().X()), gn(20, all.CornerMin().Y()), gn(30, all.CornerMin().Z());
+    g(9, "$EXTMAX"), gn(10, all.CornerMax().X()), gn(20, all.CornerMax().Y()), gn(30, all.CornerMax().Z());
+  }
+  g(0, "ENDSEC");
+  g(0, "SECTION"), g(2, "TABLES");
+  g(0, "TABLE"), g(2, "LTYPE"), g(70, "1");
+  g(0, "LTYPE"), g(2, "CONTINUOUS"), g(70, "0"), g(3, "Solid line"), g(72, "65"), g(73, "0"), g(40, "0");
+  g(0, "ENDTAB");
+  g(0, "TABLE"), g(2, "LAYER"), g(70, QString::number(layers.size() + 1));
+  g(0, "LAYER"), g(2, "0"), g(70, "0"), g(62, "7"), g(6, "CONTINUOUS");
+  for (const QString& l : layers) g(0, "LAYER"), g(2, l), g(70, "0"), g(62, QString::number(layerColor.value(l))), g(6, "CONTINUOUS");
+  g(0, "ENDTAB");
+  g(0, "ENDSEC");
+  // each part a block (a component in SketchUp), its faces on layer 0 so they take the insert's layer and colour
+  QStringList blocks;
+  g(0, "SECTION"), g(2, "BLOCKS");
+  for (int i = 0; i < parts.size(); ++i) {
+    const QString b = QString("P%1_%2").arg(i + 1, 3, 10, QChar('0')).arg(dxfName(layerOf[i])).left(31);
+    blocks << b;
+    g(0, "BLOCK"), g(8, "0"), g(2, b), g(70, "0"), gn(10, 0), gn(20, 0), gn(30, 0), g(3, b);
+    for (const auto& t : parts[i].tris) {
+      const gp_Pnt &a = parts[i].pts[t[0]], &bb = parts[i].pts[t[1]], &c = parts[i].pts[t[2]];
+      g(0, "3DFACE"), g(8, "0"), g(62, "0");  // colour by block
+      gn(10, a.X()), gn(20, a.Y()), gn(30, a.Z());
+      gn(11, bb.X()), gn(21, bb.Y()), gn(31, bb.Z());
+      gn(12, c.X()), gn(22, c.Y()), gn(32, c.Z());
+      gn(13, c.X()), gn(23, c.Y()), gn(33, c.Z());
+    }
+    g(0, "ENDBLK"), g(8, "0");
+  }
+  g(0, "ENDSEC");
+  g(0, "SECTION"), g(2, "ENTITIES");
+  for (int i = 0; i < parts.size(); ++i) g(0, "INSERT"), g(8, layerOf[i]), g(62, "256"), g(2, blocks[i]), gn(10, 0), gn(20, 0), gn(30, 0);
+  g(0, "ENDSEC");
+  g(0, "EOF");
+  out.flush();
+  if (out.status() == QTextStream::Ok && file.commit()) return true;
+  if (err) *err = file.errorString();
+  return false;
 }
 
 }  // namespace MeshImport

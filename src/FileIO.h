@@ -11,7 +11,7 @@
 
 namespace FileIO {
 
-// Export the visible bodies. fmt: step | iges | stl | obj | glb | brep
+// Export the visible bodies. fmt: step | iges | stl | dae | dxf3d | ifc | obj | glb | brep
 // assembled: put each part where it sits in the assembly instead of where it was modelled.
 bool exportModel(const Model& m, const QString& path, const QString& fmt, const QVector<int>& bodyIds, QString* err,
                  bool assembled = false);

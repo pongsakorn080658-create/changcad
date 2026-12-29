@@ -1,9 +1,9 @@
 ﻿; ChangMaker (ช่างเมกเกอร์) Windows installer: toys and household goods - Inno Setup 6.3 or newer
 ; Built by the GitHub Actions workflow:
-;   iscc /DAppVersion=0.1.0 /DSourceDir=<folder with changmaker.exe and its DLLs> /DOutputDir=<out> changmaker.iss
+;   iscc /DAppVersion=2.5.0 /DSourceDir=<folder with changmaker.exe and its DLLs> /DOutputDir=<out> changmaker.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "2.5.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist"

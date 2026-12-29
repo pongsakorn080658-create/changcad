@@ -513,27 +513,22 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
           return true;
         }
         if (std::lround(tp.value("div.mode")) == 6) {
-          // a bracket: the angle clicked is taken out, or put back
+          // Selecting an angle must not change the model. Edit either side in the panel.
           int sd = -1, k = -1, lv = -1;
           bool leftOne = false;
           if (!Build::curtainBracketAt(*f, *model, cs, cz, sd, k, lv, leftOne)) {
             setStatus("ผนังนี้ไม่มีเหล็กยึด (เปิด \"เหล็กฉากยึด\" ในแผงค่าก่อน)");
             return true;
           }
-          const Build::CwLayout L = Build::curtainLayout(*f, *model);
-          const QVector<Build::CwLayout::Brk> bs = L.bracketsAt(sd, k);
-          if (lv >= bs.size()) return true;
-          Build::CwLayout::BrkSet b;
-          b.side = sd, b.k = k, b.lv = lv;
-          for (const Build::CwLayout::BrkSet& o : L.brkSets)
-            if (o.side == sd && o.k == k && o.lv == lv) b = o;
-          if (leftOne) b.left = bs[lv].left ? 0 : 1;
-          else b.right = bs[lv].right ? 0 : 1;
-          const bool on = leftOne ? b.left > 0 : b.right > 0;
-          Feature g = *f;
-          Build::curtainSetBracket(g, b);
-          cwSelF = cf, cwSelSide = sd, cwBrkK = k, cwBrkLv = lv, cwBrkSd = leftOne ? -1 : 1, cwSelUp = false;
-          emit editFeature(g, on ? QString("ใส่เหล็กยึดคืนแล้ว") : QString("เอาเหล็กยึดตัวนี้ออกแล้ว · คลิกที่เดิมเพื่อใส่คืน"));
+          cwSelF = cf;
+          cwSelSide = sd;
+          cwBrkK = k;
+          cwBrkLv = lv;
+          cwBrkSd = leftOne ? -1 : 1;
+          cwSelUp = cwSelPane = cwSelVent = false;
+          showCwSel();
+          emit transomPicked();
+          setStatus("เลือกฉากแล้ว · ปรับระยะและฝั่งที่ใช้ในแผงขวา แล้วกด ใช้");
           return true;
         }
         if (std::lround(tp.value("div.mode")) == 5) {
@@ -770,9 +765,9 @@ void Viewer::divideHover(const QPoint& pos) {
       const QVector<Build::CwLayout::Brk> bs = L.bracketsAt(sd, k);
       const bool on = lv < bs.size() && (leftOne ? bs[lv].left : bs[lv].right);
       TopoDS_Shape b = Build::curtainBracketBox(*f, *model, sd, k, lv, leftOne ? -1 : 1);
-      if (!b.IsNull()) showPreview(b, true, rgb(on ? CUTC : BLUE2));
-      setStatus(QString("เหล็กยึด ด้าน %1 เสาเส้นที่ %2 ระดับที่ %3 ฝั่ง%4 · คลิกเพื่อ%5")
-                    .arg(sd + 1).arg(k + 1).arg(lv + 1).arg(leftOne ? "ซ้าย" : "ขวา").arg(on ? "เอาออก" : "ใส่คืน"));
+      if (!b.IsNull()) showPreview(b, true, rgb(on ? ORANGE : BLUE2));
+      setStatus(QString("เหล็กยึด ด้าน %1 เสาเส้นที่ %2 ระดับที่ %3 ฝั่ง%4 · %5 · คลิกเพื่อแก้ไข")
+                    .arg(sd + 1).arg(k + 1).arg(lv + 1).arg(leftOne ? "ซ้าย" : "ขวา").arg(on ? "มีฉาก" : "ไม่มีฉาก"));
     } else {
       showCwSel();
     }
@@ -1012,8 +1007,26 @@ void Viewer::kitMove(const QPoint& pos) {
     sectionMove(pos);
     return;
   }
-  if (cur == Tool::Stretch && strEnd >= 0) {
-    stretchMove(pos);
+  if (cur == Tool::Stretch) {
+    if (strEnd >= 0) {
+      stretchMove(pos);
+      return;
+    }
+    const Hit h = hitTest(pos);
+    if (h.body && h.hasP) {
+      const auto axis = Alu::axisOf(*model,h.body);
+      if (axis.ok && !axis.closed && axis.path.size()>=2) {
+        const bool start=h.p.Distance(axis.path.first())<=h.p.Distance(axis.path.last());
+        SnapPt mark;
+        mark.k=SnapPt::End;
+        mark.body=h.body;
+        mark.p=start?axis.path.first():axis.path.last();
+        showSnap(mark,nullptr);
+        setStatus(QString("ลากด้าน%1แล้วปล่อยเพื่อยืนยัน หรือคลิกแล้วพิมพ์ความยาว").arg(start?"ต้น":"ปลาย"));
+        return;
+      }
+    }
+    clearSnap();
     return;
   }
   hitTest(pos);
@@ -1119,7 +1132,7 @@ QString Viewer::kitHint() const {
       const int dm = int(std::lround(tp.value("div.mode")));
       if (dm == 4) return QString("ผนังกระจก: คลิกจุดต้นของทรานซัม แล้วคลิกจุดปลาย (เอียงได้)");
       if (dm == 5) return QString("ผนังกระจก: คลิกทรานซัมช่องไหนก็ได้ (คานบน / ล่างด้วย) แล้วเปลี่ยนโปรไฟล์ / ระดับในแผงค่าทางขวา");
-      if (dm == 6) return QString("ผนังกระจก: ชี้ที่เหล็กฉากยึดเสา (สีแดง = คลิกแล้วเอาออก สีฟ้า = คลิกแล้วใส่คืน) · คลิกที่เดิมอีกทีเพื่อใส่คืน · เลื่อนระดับในแผงค่า");
+      if (dm == 6) return QString("คลิกเลือกฉากยึดเสา · สีส้ม = มีฉาก · สีฟ้า = ไม่มีฉาก · แก้ตำแหน่งหรือเปิดปิดแต่ละฝั่งในแผงขวา");
       if (dm == 2 && cwFamilyName() != "ช่องแสงติดตาย")
         return QString("ผนังกระจก: คลิกกลางช่องที่จะใส่ %1 (ประตูลงช่องล่างสุดของแนวนั้นเอง) · กรอบประตูหน้าต่าง: คลิกช่องเพื่อเปลี่ยนเป็น%2")
             .arg(cwFamilyName(), Alu::cellNames().value(int(tp.value("div.cell"))));
@@ -1236,7 +1249,7 @@ bool Viewer::cutAroundPress(const Hit& h) {
     return true;
   }
   if (selMany.isEmpty() || gather) {
-    emit pickMany({h.body}, gather ? 2 : 0);
+    emit pickMany({h.body}, gather ? (QApplication::keyboardModifiers() & Qt::ShiftModifier ? 2 : 1) : 0);
     setStatus(QString("เลือกไว้ %1 ชิ้น · คลิกเสา / ชิ้นที่มาชน เพื่อตัดหลบ · Ctrl+คลิก เพิ่มชิ้นที่จะตัด").arg(selMany.size()));
     return true;
   }

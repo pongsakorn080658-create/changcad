@@ -1,3 +1,4 @@
+#include <QSet>
 // ChangCAD - 3D view implementation.
 #include "Viewer.h"
 #include <IntCurvesFace_ShapeIntersector.hxx>
@@ -584,8 +585,9 @@ void Viewer::setSelectedBodies(const QVector<int>& ids) {
     applyModes();
     sayHint();
   }
+  const QSet<int> picked(ids.begin(),ids.end());
   for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
-    if (selMany.contains(it.key())) ctx->HilightWithColor(it.value(), ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
+    if (picked.contains(it.key())) ctx->HilightWithColor(it.value(), ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
     else ctx->Unhilight(it.value(), Standard_False);
   }
   redraw();
@@ -1109,7 +1111,7 @@ QString Viewer::toolHint() const {
   switch (cur) {
     case Tool::Select:
       if (asmMode) return "คลิกชิ้นงานเพื่อเลือก · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง · กดล้อลาก = เลื่อน · หมุนล้อ = ซูม";
-      return "คลิกชิ้นงานเพื่อเลือก · Ctrl+คลิก เพิ่ม · Shift+คลิก เพิ่ม/เอาออก · ลากกรอบ ซ้าย→ขวา = เลือกที่อยู่ในกรอบ, ขวา→ซ้าย = เลือกที่โดน · "
+      return "คลิกชิ้นงานเพื่อเลือก · Ctrl+คลิก เพิ่ม · Shift+คลิก เอาออก · Alt+คลิก เลือกชิ้นเดียว · ลากกรอบ ซ้าย→ขวา = เลือกที่อยู่ในกรอบ, ขวา→ซ้าย = เลือกที่โดน · "
              "ลากชิ้นงาน = ย้าย (Ctrl ค้าง = คัดลอก) · คลิกขวา = เมนูลบทั้งเลเยอร์/แบบเดียวกัน · Shift + กดล้อเมาส์ลาก = หมุนมุมมอง · กดล้อลาก = เลื่อน";
     case Tool::Rect: return "คลิกบนพื้นหรือบนหน้าชิ้นงานเป็นมุมแรก แล้วคลิกมุมตรงข้าม · พิมพ์ 80,60 แล้ว Enter ได้ขนาดเป๊ะ";
     case Tool::Circle: return "คลิกจุดศูนย์กลางแล้วลากออก · พิมพ์เส้นผ่านศูนย์กลาง แล้ว Enter";
@@ -1258,7 +1260,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
     const QString verb = cur == Tool::Notch ? "บาก" : cur == Tool::Drill ? "เจาะรู" : "ตัด";
     const bool gather = e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
     if (gather) {
-      if (h.body) emit pickMany({h.body}, 2);
+      if (h.body) emit pickMany({h.body}, e->modifiers() & Qt::ShiftModifier ? 2 : 1);
       setStatus(QString("เลือกไว้ %1 ชิ้น · คลิกบนหน้าของชิ้นที่เลือกเพื่อเริ่ม%2").arg(selMany.size()).arg(verb));
       redraw(false);
       return;
@@ -1371,7 +1373,7 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
                 break;
               }
           showCwSel();
-          emit bodyPicked(b);
+          emit pickMany({b}, 0);
         }
         // a click only selects: parts are moved with the Move (M) / Copy commands, never by dragging them
         dragArmed = false;
@@ -1874,7 +1876,13 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
     redraw();
     return;
   }
-  if (dragArmed) {
+  if (cur == Tool::Stretch && strEnd >= 0 && (pos-pressPos).manhattanLength() >= QApplication::startDragDistance()) {
+    stretchMove(pos);
+    kitPress(Hit{},pos);
+    redraw();
+    return;
+  }
+  if (dragArmed || pendingPick) {
     bool was = dragOn;
     dragArmed = dragOn = false;
     setCursor(cur == Tool::Select ? Qt::ArrowCursor : Qt::CrossCursor);
@@ -1884,7 +1892,7 @@ void Viewer::mouseReleaseEvent(QMouseEvent* e) {
       t.SetTranslation(gp_Vec(dragBase, mvLast));
       commitMove(dragBody, t, e->modifiers() & Qt::ControlModifier);
     } else if (pendingPick) {
-      // a click without a drag: Ctrl = add, Shift = add / remove, plain = only this part
+      // a click without a drag: Ctrl = add, Shift = remove, plain = only this part
       const int mode = pendingMods & Qt::ShiftModifier ? 2 : pendingMods & Qt::ControlModifier ? 1 : 0;
       emit pickMany({pendingPick}, mode);
     }

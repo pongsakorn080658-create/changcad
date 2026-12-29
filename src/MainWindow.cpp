@@ -20,6 +20,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QAbstractSpinBox>
+#include <QGroupBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -422,7 +423,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   ribbonScroll->viewport()->installEventFilter(this);
   v->addWidget(ribbonScroll);
   QSplitter* sp = new QSplitter(Qt::Horizontal);
-  sp->setHandleWidth(1);
+  sp->setHandleWidth(4);  // wide enough to take with the mouse: drag it to make the side panels wider
   sp->addWidget(buildLeft());
   sp->addWidget(buildCenter());
   sp->addWidget(buildRight());
@@ -797,10 +798,21 @@ QWidget* MainWindow::buildHeader() {
     QString path = QFileDialog::getOpenFileName(this, "นำเข้าแปลน", QString(), "DXF (*.dxf)");
     if (!path.isEmpty()) importPlan(path);
   });
+  QMenu* work=m->addMenu("โครงเหล็กและผนังกระจก");
+  work->addAction("ปรับความยาวและหน้าตัดหลายชิ้น…",this,[this]{workshop();});
+  work->addAction("ยืด / ตัดให้ถึงผิวชิ้นสุดท้าย…",this,[this]{workshop(1);});
+  work->addAction("เพลทปลายพร้อมน็อต…",this,[this]{workshop(2);});
+  work->addAction("ผูกผนังกับแนวคาน…",this,[this]{workshop(3);});
+  work->addAction("ยกเลิกการผูกแนว…",this,[this]{workshop(4);});
+  work->addAction("ตรวจปริมาตรชนกัน…",this,[this]{checkInterference();});
   QMenu* ex = m->addMenu("ส่งออก");
+  ex->addAction("Excel · รายการผลิตและแผนตัด (.xlsx)",this,[this]{exportWorkbook();});
+  ex->addAction("BIM · IFC4 (.ifc)",this,[this]{exportFile("ifc");});
   ex->addAction("STEP (.step) – ส่งต่อโปรแกรม CAD", this, [this] { exportFile("step"); });
   ex->addAction("IGES (.igs)", this, [this] { exportFile("iges"); });
   ex->addAction("STL (.stl) – พิมพ์ 3D", this, [this] { exportFile("stl"); });
+  ex->addAction("SketchUp · COLLADA (.dae)", this, [this] { exportFile("dae"); });
+  ex->addAction("SketchUp Pro / CAD · DXF 3 มิติ (.dxf) – ตำแหน่งตรงเดิม", this, [this] { exportFile("dxf3d"); });
   ex->addAction("OBJ + วัสดุ (.obj)", this, [this] { exportFile("obj"); });
   ex->addAction("GLB + วัสดุ (.glb)", this, [this] { exportFile("glb"); });
   ex->addAction("BREP (.brep)", this, [this] { exportFile("brep"); });
@@ -1263,7 +1275,7 @@ QWidget* MainWindow::buildLeft() {
     int b = it->data(0, Qt::UserRole).toInt(), f = it->data(0, Qt::UserRole + 1).toInt();
     const Qt::KeyboardModifiers km = QApplication::keyboardModifiers();
     if (b && (km & (Qt::ControlModifier | Qt::ShiftModifier))) onPickMany({b}, km & Qt::ShiftModifier ? 2 : 1);
-    else if (b) selectBody(b);
+    else if (b) { view->cwSelF = 0; onPickMany({b}, 0); }
     else if (f) selectFeature(f);
   });
   connect(tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it) {
@@ -1568,8 +1580,9 @@ QWidget* MainWindow::buildRight() {
   propsLay->setContentsMargins(14, 12, 14, 12);
   propsLay->setSpacing(10);
   ps->setWidget(propsHost);
-  ps->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  ps->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);  // only if something still cannot get narrower
   propsHost->installEventFilter(this);   // long choice lists must not push the panel wider than the window
+  ps->viewport()->installEventFilter(this);  // rows that do not fit are stacked again when the panel is resized
   tabs->addTab(ps, "ค่า");
 
   QWidget* mw = new QWidget;
@@ -2072,6 +2085,26 @@ bool MainWindow::importSketchUp(const QString& path) {
                          QString("โมเดลมี %L1 สามเหลี่ยม มากเกินไป (เกิน 600,000) · ลบของตกแต่งหรือต้นไม้/คนใน SketchUp ก่อนส่งออก").arg(tris));
     return false;
   }
+  if(meshes.size()>400){
+    auto choice=QMessageBox::question(this,"นำเข้าโมเดลขนาดใหญ่",
+      QString("พบ %1 กลุ่ม ต้องการเก็บแยกทุกกลุ่มหรือไม่? เลือก No เพื่อรวมเป็นชิ้นเดียวและใช้สีเดียว").arg(meshes.size()),
+      QMessageBox::Yes|QMessageBox::No|QMessageBox::Cancel,QMessageBox::Yes);
+    if(choice==QMessageBox::Cancel) return false;
+    if(choice==QMessageBox::No){
+      MeshImport::Mesh merged;
+      merged.name=QFileInfo(path).completeBaseName();
+      for(const auto& part:meshes){
+        int offset=merged.pts.size();
+        merged.pts+=part.pts;
+        if(!merged.color.isValid()) merged.color=part.color;
+        for(auto tri:part.tris){
+          for(int& n:tri)n+=offset;
+          merged.tris.push_back(tri);
+        }
+      }
+      meshes={merged};
+    }
+  }
   QApplication::setOverrideCursor(Qt::WaitCursor);
   pushUndo();
   int added = 0, skipped = 0;
@@ -2139,7 +2172,7 @@ void MainWindow::importPath(const QString& path) {
 }
 
 void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
-  static const QMap<QString, QPair<QString, QString>> F{{"step", {"step", "STEP (*.step *.stp)"}}, {"iges", {"igs", "IGES (*.igs *.iges)"}},
+  static const QMap<QString, QPair<QString, QString>> F{{"ifc", {"ifc", "IFC4 (*.ifc)"}}, {"dae", {"dae", "SketchUp COLLADA (*.dae)"}}, {"dxf3d", {"dxf", "DXF 3 มิติ (*.dxf)"}}, {"step", {"step", "STEP (*.step *.stp)"}}, {"iges", {"igs", "IGES (*.igs *.iges)"}},
                                                        {"stl", {"stl", "STL (*.stl)"}},           {"obj", {"obj", "OBJ (*.obj)"}},
                                                        {"glb", {"glb", "glTF Binary (*.glb)"}},  {"brep", {"brep", "BREP (*.brep)"}}};
   auto it = F.find(fmtName);
@@ -2155,7 +2188,13 @@ void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
   QApplication::setOverrideCursor(Qt::WaitCursor);
   bool ok = FileIO::exportModel(model, path, fmtName, ids, &err, asmStage);
   QApplication::restoreOverrideCursor();
-  if (ok) toast("ส่งออกแล้ว: " + QFileInfo(path).fileName());
+  if (ok && fmtName == "dae")
+    toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
+          " · SketchUp: File › Import › Options ติ๊ก Merge coplanar faces · ถ้าโมเดลติดเมาส์ให้คลิกวางที่จุดกำเนิด (0,0,0) ตำแหน่งจะตรงกับในช่างแคด");
+  else if (ok && fmtName == "dxf3d")
+    toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
+          " · SketchUp Pro: Import › Options ติ๊ก Preserve drawing origin และ Merge coplanar faces หน่วยมิลลิเมตร · สีดูได้ด้วย Color by tag");
+  else if (ok) toast("ส่งออกแล้ว: " + QFileInfo(path).fileName());
   else QMessageBox::warning(this, "ส่งออก", err);
 }
 
@@ -2340,22 +2379,120 @@ void MainWindow::onEditLast(const QString& text) {
   toast("แก้ " + Model::featureTitle(*model.feat(id)));
 }
 
-bool MainWindow::eventFilter(QObject* o, QEvent* e) {
-  if (o == propsHost && e->type() == QEvent::ChildAdded) {
-    QObject* c = static_cast<QChildEvent*>(e)->child();
-    if (QComboBox* cb = qobject_cast<QComboBox*>(c)) {
+// Everything in the panel on the right fits its width, however deep in a section it sits: choice lists show
+// a short part of a long name, buttons may get narrower than their text (the whole text is their tip), and
+// long notes wrap. Sections get this watcher too, so rows added to them later fit as well.
+void MainWindow::fitPanelTree(QWidget* top) {
+  if (!top) return;
+  QList<QWidget*> all = top->findChildren<QWidget*>();
+  all.prepend(top);
+  for (QWidget* w : all) {
+    if (w == propsHost) continue;
+    QWidget* par = w->parentWidget();
+    if (qobject_cast<QComboBox*>(par) || qobject_cast<QAbstractSpinBox*>(par)) continue;  // their own inner parts
+    if (QComboBox* cb = qobject_cast<QComboBox*>(w)) {
       cb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
       cb->setMinimumContentsLength(6);
       if (QLineEdit* le = cb->lineEdit()) {
         // a long name in a narrow field: show its beginning, not its end
         le->setCursorPosition(0);
-        connect(cb, &QComboBox::currentIndexChanged, le, [le] { le->setCursorPosition(0); });
+        if (!cb->property("ccStart").toBool()) {
+          cb->setProperty("ccStart", true);
+          connect(cb, &QComboBox::currentIndexChanged, le, [le] { le->setCursorPosition(0); });
+        }
       }
-    } else if (QAbstractSpinBox* sb = qobject_cast<QAbstractSpinBox*>(c)) {
+    } else if (QAbstractSpinBox* sb = qobject_cast<QAbstractSpinBox*>(w)) {
       sb->setMinimumWidth(84);
-    } else if (QLineEdit* le = qobject_cast<QLineEdit*>(c)) {
+    } else if (QLineEdit* le = qobject_cast<QLineEdit*>(w)) {
       le->setMinimumWidth(70);
+    } else if (QAbstractButton* b = qobject_cast<QAbstractButton*>(w)) {
+      if (b->minimumWidth() == 0 || b->minimumWidth() > 40) b->setMinimumWidth(40);
+      if (b->toolTip().isEmpty() && !b->text().isEmpty()) b->setToolTip(QString(b->text()).remove('&'));
+    } else if (QLabel* l = qobject_cast<QLabel*>(w)) {
+      if (l->text().isEmpty() || !l->pixmap().isNull()) continue;
+      // a note on a line of its own wraps; a name beside a field may be cut short (its whole text is the tip),
+      // wrapping it there makes the rows lose their height
+      QLayout* in = nullptr;
+      std::function<QLayout*(QLayout*)> find = [&](QLayout* lay) -> QLayout* {
+        if (!lay) return nullptr;
+        if (lay->indexOf(l) >= 0) return lay;
+        for (int i = 0; i < lay->count(); ++i)
+          if (QLayout* sub = lay->itemAt(i)->layout())
+            if (QLayout* r = find(sub)) return r;
+        return nullptr;
+      };
+      if (par) in = find(par->layout());
+      QBoxLayout* box = qobject_cast<QBoxLayout*>(in);
+      const bool alone = box && (box->direction() == QBoxLayout::TopToBottom || box->direction() == QBoxLayout::BottomToTop);
+      if (alone) {
+        if (!l->wordWrap() && l->sizeHint().width() > 120) {
+          l->setWordWrap(true);
+          l->setMinimumWidth(0);
+        }
+      } else if (!l->wordWrap()) {
+        l->setMinimumWidth(std::min(l->sizeHint().width(), 48));
+        if (l->toolTip().isEmpty()) l->setToolTip(l->text());
+      }
+    } else if (w->metaObject() == &QWidget::staticMetaObject || qobject_cast<QGroupBox*>(w) ||
+               w->metaObject() == &QFrame::staticMetaObject) {
+      w->installEventFilter(this);
     }
+  }
+  for (QFormLayout* f : top->findChildren<QFormLayout*>()) f->setRowWrapPolicy(QFormLayout::WrapLongRows);  // field under its name when both do not fit
+  QTimer::singleShot(0, this, [this] { stackWideRows(); });
+}
+
+// A row of several fields and buttons side by side that is wider than the panel is put one under the other,
+// and side by side again once the panel is made wider.
+void MainWindow::stackWideRows() {
+  if (!propsHost || !propsHost->parentWidget()) return;
+  const int avail = propsHost->parentWidget()->width() - 28;
+  if (avail < 80) return;
+  for (QBoxLayout* b : propsHost->findChildren<QBoxLayout*>()) {
+    const bool horiz = b->direction() == QBoxLayout::LeftToRight || b->direction() == QBoxLayout::RightToLeft;
+    if (!horiz && !b->property("ccWasRow").toBool()) continue;
+    int need = 0, n = 0;
+    for (int i = 0; i < b->count(); ++i) {
+      QLayoutItem* it = b->itemAt(i);
+      if (it->isEmpty()) continue;
+      need += it->minimumSize().width();
+      ++n;
+    }
+    if (n < 3) continue;  // a name and its field, or two buttons: these fit
+    const QMargins m = b->contentsMargins();
+    need += std::max(0, n - 1) * std::max(0, b->spacing()) + m.left() + m.right();
+    // the row's own place: the panel less the margins of the sections and names around it
+    int room = avail;
+    for (QWidget* p = b->parentWidget(); p && p != propsHost; p = p->parentWidget())
+      if (p->layout()) room -= p->layout()->contentsMargins().left() + p->layout()->contentsMargins().right();
+    if (QWidget* pw = b->parentWidget())
+      if (QWidget* gp = pw->parentWidget())
+        if (QFormLayout* f = qobject_cast<QFormLayout*>(gp->layout()); f && f->indexOf(pw) >= 0 && f->rowWrapPolicy() != QFormLayout::WrapLongRows)
+          room -= 60;
+    if (horiz && need > room) {
+      b->setProperty("ccWasRow", true);
+      b->setDirection(QBoxLayout::TopToBottom);
+    } else if (!horiz && need <= room) {
+      b->setDirection(QBoxLayout::LeftToRight);
+    }
+  }
+}
+
+bool MainWindow::eventFilter(QObject* o, QEvent* e) {
+  if (e->type() == QEvent::ChildAdded && propsHost && (o == propsHost || propsHost->isAncestorOf(qobject_cast<QWidget*>(o)))) {
+    // fitted once it is fully made (a child added by its constructor is not yet its own type here)
+    if (QWidget* w = qobject_cast<QWidget*>(static_cast<QChildEvent*>(e)->child()))
+      QTimer::singleShot(0, w, [this, w] { fitPanelTree(w); });
+    return false;
+  }
+  if (e->type() == QEvent::Resize && propsHost && propsHost->parentWidget() == o) {
+    static QTimer* again = nullptr;
+    if (!again) {
+      again = new QTimer(this);
+      again->setSingleShot(true);
+      connect(again, &QTimer::timeout, this, [this] { stackWideRows(); });
+    }
+    again->start(60);
     return false;
   }
   QScrollArea* side = nullptr;
@@ -2510,8 +2647,10 @@ void MainWindow::fillTree() {
       layerItem[L] = li;
     }
   }
+  const QSet<int> picked(selMany.begin(),selMany.end());
   for (const Body& b : model.bodies) {
     QString label = b.name;
+    if (b.set && !asmStage) label += QString("  ·  กลุ่ม %1").arg(b.set);
     if (asmStage)
       if (const Joint* j = model.jointOf(b.id)) label += "  ·  " + jointText(*j);
     QTreeWidgetItem* it = new QTreeWidgetItem(layered ? layerItem.value(b.layer.isEmpty() ? QString("ชิ้นงาน") : b.layer) : bodies, {label});
@@ -2521,7 +2660,7 @@ void MainWindow::fillTree() {
     it->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
     it->setCheckState(0, b.visible ? Qt::Checked : Qt::Unchecked);
     it->setToolTip(0, m ? m->name : QString());
-    if (selMany.contains(b.id)) it->setSelected(true);
+    if (picked.contains(b.id)) it->setSelected(true);
   }
   if (asmStage) {
     tree->expandAll();
@@ -2679,6 +2818,7 @@ void MainWindow::fillProps() {
     lastPick = pick;
     if (propsArea)
       QTimer::singleShot(0, propsArea, [this, propsArea, to] {
+        fitPanelTree(propsHost);
         propsHost->setMinimumHeight(0);
         QScrollBar* sb = propsArea->verticalScrollBar();
         sb->setValue(std::min(to, sb->maximum()));
@@ -2933,7 +3073,10 @@ void MainWindow::fillProps() {
     row->addWidget(del);
     propsLay->addLayout(row);
   } else if (selMany.size() > 1) {
-    title(QString("เลือกไว้ %1 ชิ้น").arg(selMany.size()), "ลากกรอบ · Ctrl+คลิก = เพิ่ม · Shift+คลิก = เพิ่ม/เอาออก · Esc = เลิกเลือก");
+    int hidden = 0;
+    for (int id : selMany)
+      if (const Body* b = model.body(id); b && !model.bodyShown(*b)) ++hidden;
+    title(QString("เลือกไว้ %1 ชิ้น").arg(selMany.size()) + (hidden ? QString(" · ซ่อนอยู่ %1").arg(hidden) : QString()), "ลากกรอบ · Ctrl+คลิก = เพิ่ม · Shift+คลิก = เอาออก · Alt+คลิก = เลือกชิ้นเดียว · Esc = เลิกเลือก");
     QMap<QString, int> per;
     for (int id : selMany)
       if (const Body* b = model.body(id)) per[b->layer.isEmpty() ? QString("ชิ้นงาน") : b->layer]++;
@@ -2955,6 +3098,10 @@ void MainWindow::fillProps() {
       }
       propsLay->addLayout(row);
     };
+    btnRow("แก้หลายชิ้น…", [this]{ workshop(); }, "ตรวจชน…", [this]{ checkInterference(); });
+    btnRow("จัดกลุ่ม Ctrl+G", [this] { QTimer::singleShot(0, this, [this] { groupSelection(); }); },
+           "แยกกลุ่ม Ctrl+Shift+G", [this] { QTimer::singleShot(0, this, [this] { ungroupSelection(); }); });
+    btnRow("SketchUp (.dae)", [this] { exportFile("dae", true); }, "BIM (.ifc)", [this]{exportFile("ifc",true);});
     btnRow("ย้าย (M)", [this] { setTool(Tool::Move); }, "คัดลอก (Ctrl+C)", [this] { setTool(Tool::Copy); });
     btnRow("หมุน (Q)", [this] { setTool(Tool::Rotate); }, "สะท้อน (Shift+M)", [this] { setTool(Tool::Mirror); });
     btnRow("ซ่อนที่เลือก", [this] {
@@ -3078,6 +3225,9 @@ void MainWindow::fillProps() {
     QPushButton* ex = new QPushButton("ส่งออกเฉพาะชิ้นนี้ (STL)…");
     connect(ex, &QPushButton::clicked, this, [this] { exportFile("stl", true); });
     propsLay->addWidget(ex);
+    QPushButton* dae = new QPushButton("ส่งออกชิ้นนี้ · SketchUp (.dae)");
+    connect(dae, &QPushButton::clicked, this, [this] { exportFile("dae", true); });
+    propsLay->addWidget(dae);
     QPushButton* dl = new QPushButton("ลบชิ้นนี้ (Delete)");
     dl->setObjectName("danger");
     connect(dl, &QPushButton::clicked, this, [this, id] { QTimer::singleShot(0, this, [this, id] { deleteBody(id); }); });

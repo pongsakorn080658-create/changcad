@@ -1,5 +1,6 @@
 // ChangCAD - parametric model implementation (OpenCascade).
 #include "Model.h"
+#include "Workshop.h"
 #include "ToyKit.h"
 
 #include <QElapsedTimer>
@@ -596,6 +597,7 @@ void Model::deleteBody(int id) {
       f.mode = M_NEW;
       f.src = 0;
     }
+    if (id && int(f.p("supportBody")) == id) f.P.remove("supportBody");  // freeze dependent plates and walls in place
     if ((f.type == FT::Weld || f.type == FT::Boolean) && f.src == id) f.src = 0;
     if (f.body2 == id) f.body2 = 0;  // e.g. delete the glass of a curtain wall: the frame stays
     if (f.body3 == id) f.body3 = 0;
@@ -807,6 +809,10 @@ void Model::rebuild() {
       }
     } lg{pt, f};
     try {
+      if ((f.type==FT::Curtain || f.type==FT::Plate) && f.p("supportBody")>0 && !Workshop::follow(f,*this,i)) {
+        f.err="หาแนวอ้างอิงไม่ได้ ตรวจคานและลำดับขั้นตอน";
+        continue;
+      }
       applyCached(f);
     } catch (Standard_Failure& e) {
       f.err = QString("คำนวณไม่สำเร็จ: %1").arg(e.GetMessageString());

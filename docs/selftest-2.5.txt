@@ -1,0 +1,365 @@
+ok   solid region of rectangle-with-hole sketch
+ok   extrude creates a body
+ok   delete a part with its sketch: 0 steps left
+ok   volume 89287.6 ~ 89287.6
+ok   find top face
+ok   feature 1 ภาพร่าง 2 รูป 
+ok   feature 2 ดึง 20 
+ok   feature 5 มน R2 × 9 
+ok   feature 6 รู Ø5 ทะลุ 
+ok   feature 7 เฟือง 20 ฟัน m2 
+ok   feature 9 ตัวต่อ 2×4 
+ok   feature 11 ร่างสี่เหลี่ยม 30 × 40 
+ok   feature 12 กลึง 360° 
+ok   revolve volume 113097
+ok   shell 
+ok   gear teeth lookup
+ok   motor 60 rpm turns half a turn in 0.5 s
+ok   pinion follows at -2x
+ok   gear rotates about its own axis
+ok   slider reaches its full stroke after half a cycle
+ok   fixed part rides on the slider
+ok   moving a part moves what is fixed to it
+ok   load .ccad
+ok   round trip volume
+ok   round trip joints and placement
+ok   export step (1247971 bytes) 
+ok   export iges (1264086 bytes) 
+ok   export stl (832684 bytes) 
+ok   export obj (1945200 bytes) 
+ok   export glb (533288 bytes) 
+ok   export brep (1672927 bytes) 
+ok   import step 
+ok   import igs 
+ok   import stl 
+ok   import brep 
+ok   dxf loops 2 size 100
+ok   plan parse 
+ok   plan layers 8
+ok   grid layer red centre line
+ok   grid bubble letters from block attributes 4
+ok   Thai MTEXT decoded
+ok   paper space ignored, bounds 16390
+ok   snap near grid crossing kind 4 at 5000,0
+ok   snap to column corner/edge 5150
+ok   click inside a column outline (polyline)
+ok   click inside a column drawn with 4 lines (area 0)
+ok   build step เหล็ก H 200x100x5.5x8 
+ok   build step ท่อน RECT 100x100 
+ok   build step ท่อน H 200x200x8x12 
+ok   build step แผ่นเหล็ก 300×300×12 
+ok   build step พื้น หนา 150 
+ok   build step ดรอปพื้น 50 
+ok   build step พื้น หนา 150 
+ok   build step ผนังกระจก (สติ๊ก) 
+ok   build step ผนังกระจกยูนิไทซ์ 
+ok   build step แผ่นคอมโพสิต 600×1200 
+ok   build step แผ่นคอมโพสิต 600×1200 
+ok   build step ย้าย 
+ok   build step คัดลอก 
+ok   build step ท่อน H 200x100x5.5x8 
+ok   build step เชื่อมต่อชิ้น 
+ok   H beam volume 2.612e+06 ~ 2.612e+06
+ok   mitred frame volume 2e+07 ~ 2e7
+ok   plate with 4 holes 1.06779e+06 ~ 1.06779e+06
+ok   4 bolts with washers and nuts (12 solids)
+ok   slab with drop 1.8345e+09 ~ 1.8345e+09
+ok   slab with edge beam 2.724e+09 ~ 2.724e+09
+ok   stick curtain wall: 3 mullions + 6 transoms (9)
+ok   stick curtain wall: 4 glass panes (4)
+ok   stick curtain wall: brackets top and bottom, end mullions from the inside only (42)
+ok   unitized: 6 glass panes (6)
+ok   unitized: anchors with 2 bolts + nuts at 2 levels (36)
+ok   unitized: split mullions, transoms and hooks (66)
+ok   curtain corner 0: 5 mullions, 0 posts, 8 panes
+ok   curtain corner 0 builds: 17 frame parts, 8 panes 
+ok   curtain corner 1: 6 mullions, 0 posts, 8 panes
+ok   curtain corner 1 builds: 18 frame parts, 8 panes 
+ok   curtain corner 2: 4 mullions, 1 posts, 8 panes
+ok   sloped transom line added
+ok   sloped transom in each bay: 1, panes 12
+ok   curtain corner 2 builds: 21 frame parts, 12 panes 
+ok   cut list: 1 corner post, 2 sloped transoms cut at 87°, 8 transoms cut at 45° onto the post
+ok   transoms at the corner post: mitre at 3 levels, gap 0, in the post 0, in each other 0 · on the post's side: gap 17.1573, in the post 0
+ok   sloped glass panes listed: 8
+ok   curtain divide: 1 1 1 1 1 panes 17 · 1200
+ok   transom picked and changed: found 1, moved 1, others kept 1, heads 4, listed 5, undone 1
+ok   transom options: glass past 8 -> 7 panes (3 transoms kept), turned half 75, pocket edge 65 / pane 65 · 0|1|1200.0|1200.0|ALU 50x150x2|90|0|2|10.0
+ok   transom deleted: bay 3→2 transoms, others 3, panes 8→7, sill/head kept 2 · whole row: 8 transoms, 4 panes
+ok   pane taken out: 8 → 7 panes, 7 built, put back 1
+ok   transom clicked into one bay: 1, only there 1, level from ±0.00 1 (เพิ่มทรานซัมช่องนี้ เอียง 10° ที่ระดับ +2,000) · sloped in one bay 1
+ok   groups: a wall's parts 1, ungrouped 1, made by hand 1
+ok   stretched upright: over 3 cells 1 (panes 12 -> 15, through 1, cells 3), shrunk 1 grown 1 stops at the top 1, full height 1, back to one cell 1, taken out 1, frame pieces 21 -> 24, listed 1, transom pieces split 4
+ok   curtain wall: split a cell 1 (panes 8 -> 9), mullion added 1 (bays 3, panes 11), taken out 1 (bays 2), end kept 1, short upright out 1, cell opened 1 sill gone 1 panes 7, frame pieces 17 -> 16
+ok   end angles clamp to the beam over the wall: found 1 (ฉากหัวท้ายหนีบเสากับคาน: ฉากบนห้อยใต้คานเหนือเสา (ยืดเสาขึ้น 300 มม. ถึงท้องคาน)), mullions 0 -> 299.5 reach it 1, top angle hung under it 1, bracket middle moved to a level 1
+ok   stretch by a face: panel wider 1, from its left 1, line panel's end run 1, open ends unflanged 1 (flat 1500 x 1250), piece longer 1 shorter 1 volumes 5e+06 / 7.5e+06 / 3.5e+06
+ok   piece marks: 28 pieces in 10 marks, sheets 3 in 2 marks (stretched one its own), elevation pdf 1 dxf 1, sheets pdf 1 
+ok   copy of part of a set made its own part: linked 1 (คัดลอกเฉพาะชิ้นย่อย (เช่น กระจกอย่างเดียว)), frozen 1, alone 1
+ok   a piece out of the frame: 17 -> 16 (+1), moved 1 -> 16, saved 16, put back 17
+ok   glass make-ups: parsed 1, 8 panes -> 17 slabs, listed insulated 7 laminated 1 · กระจกลามิเนต 10.76 มม. (5+0.76+5) เทมเปอร์ · กระจกอินซูเลท 6+12+6 (24 มม.) · 6+12+6.38
+ok   brackets by row / one: rows 4 (added 1), row ok 1, one ok 1, bolts 25 = 25, sizes 2, anchors 48 
+ok   lying brackets: 7 lying, 3 standing, on the slab 1, listed 10, in the frame 0
+ok   brackets reach the mullion: bolts through 1 (8), corner post lying 1, moved in / out 1 (110 -> 80, one 100..490), kept 1, fab holes 6 
+ok   set sizes kept: 1, put 1 (ใส่ บานกระทุ้ง 4" (วงกบ 1¾×4 · บาน 1½×3) แล้ว · เลื่อนทรานซัมบนทั้งแนว · เลื่อนทรานซัมล่างทั้งแนว · แก้โปรไฟล์ ความสูง ระดับ ได้ที่แผงค่า), frame 900..1500.05, transom lines straight 1, top flush 0, mitred 8 / 8, read back 1 same 1
+ok   door sets: 10 sets, door put 1 raised 1 fits 1 leaves 2 · awning above 1 · jambs 2 leaf sides 4 springs 2 bolts 2 awning sides 2 · saved 1 removed 1
+ok   composite along a line: 10 panels, flat 1017 x 1545 · frame 6 uprights 15 rails, cut list 21 · cut around column: volume 62987 -> 59052 cm3, holes in flats 2, hole 320 wide 
+ok   steel arm to the wall: angle box x 1025.0..1100.0 y -1000.0..-925.0 z 1450.0..1550.0, holes 3, arm 490 mm, anchors 2, bolts 1, bolts made 1 
+ok   profile's own nose: mullion nose 25 turned 1 width 20 depth 150, transom nose 25 turned 1, frame depth 175.00, transom cut 1480.0 notched 1, box mullion nose added 15 
+ok   move / copy as parts of their own: mirror refused 1, part of a set refused 1, moved 1, move steps 0, point s 750→750 z 1200→1200, transom found 1, volumes and places 1, copies own 1 1, walls 2 holes 2 curtains 2 copy steps 0, copy changed alone 1 (สะท้อน หรือหมุนรอบแกนเอียง)
+ok   windows in cells: cell 1, sizes 1, panes 8→6, transoms replaced 2, pieces 16, stays/hinges 2, glass solids 8
+ok   window made lower under the head: added 1, height 1000, panes 7
+ok   wind: mullion + steel EI 3.81198e+11 (hand 3.81198e+11), steel stress 51.216
+ok   wind: reinforced mullion bends less 0.00512578 < 0.0090645 per mm of glass
+ok   reinforcement inside: mullion 1 (BOX 56x85x3.2), transom 1 (BOX 56x91x3.2), profile 1 (BOX 42x92x2.3), clash 0.0 / 0.0 / 0.0, listed 3 
+ok   angle bracket: volume 198225 (want 198225), L 100x80x8, holes 3, slots 2
+ok   ball: whole 14137 mm³ (want 14137), halves 14092 in 2 pieces, PLA 80% 14.84 g (solid 17.53 g), 15 g at 81% infill
+ok   grille pattern 0: volume 31525 mm³ (plate 56448), 1 solid(s), valid 1, 1284 ms
+ok   grille pattern 1: volume 39293 mm³ (plate 56448), 1 solid(s), valid 1, 4076 ms
+ok   grille pattern 2: volume 33888 mm³ (plate 56448), 1 solid(s), valid 1, 508 ms
+ok   grille pattern 3: volume 28975 mm³ (plate 56448), 1 solid(s), valid 1, 206 ms
+ok   ACP by section: U 6336000 mm³ flat 800 (2 grooves), box 12928000 mm³ flat 1600 (3), sheet flat 794.267, turns -90 -90, edited 1
+ok   sheet in frame: 1196 x 1996 at 1002,0,502 facing -1
+ok   bays: both ends 1, first 1, last 1, equal 1, set number 1, a side of its own 1 (3 bays), set left bay 1, both end bays set 1 (1000 910 1190 1190 910 800)
+ok   stick systems: four-sided transom 1488 notched, silicone 1 · cover transom 1435, plates 17, solids 17→51, glass clash 0.0 / 0.0
+ok   one corner mullion: glass clear of it (0.0)
+ok   standing clamp rigid shift at level 0
+ok   standing clamp rigid shift at level 1
+ok   stick brackets: inside the end transoms 1 (70 / 3280 of 65 / 3435), edited 170, angles 16→15, picked 0 1 1 0
+ok   curtain frame details: in frame 1, err '', bracket parts 78, mullions 4 (holes 2 at 200 off 40), posts 1 (holes 2), angles 12, plates 4
+ok   corner post: steel 1 (BOX 55x108x3.2) clash 0.0, glass in the frame 0.0 
+ok   roof layout: 5 trusses, 20 members each, 12 purlins, span 8000
+ok   roof builds: 100 truss members, 12 purlins, gutter frame 44, gutter 4, top 1491.9
+ok   roof lists: 15 chords, 36 purlin pieces, 34 sheets
+ok   unitized corner wall panes 12
+ok   unitized corner wall builds (12 panes)
+ok   unit cut list: male 8, female 8, sills 8, gutters 8
+ok   flat pattern: 12 corners, 8 bend lines (12, 8)
+ok   folded panel volume 3.30351e+06 = flat area x t 3.30527e+06
+ok   unfolded panel volume 3.30527e+06 = 3.30527e+06
+ok   folded panel outside size 600 x 1200 x 25
+ok   flat pattern DXF 
+ok   moved beam, top of steel at level (y 500, top 3000)
+ok   copy has the same volume
+ok   weld trims the beam to the column (3.918e+06 -> 2.3508e+06)
+ok   opening goes through ACP + front wall only (2 parts) 
+ok   round hole in the ACP only (1)
+ok   cut step ผนัง หนา 200 สูง 2800 
+ok   cut step แผ่นคอมโพสิต 2000×2000 
+ok   cut step ย้าย 
+ok   cut step ตัดช่อง 600×900 ทะลุ 
+ok   cut step ตัดช่อง 600×900 ทะลุ 
+ok   cut step เจาะรู Ø100 ทะลุ 
+ok   wall opening 1.08e+08 ~ 1.08e+08 (back wall not cut)
+ok   ACP opening + hole 2.19142e+06 ~ 2.19142e+06
+ok   ACP flat pattern has the opening and the hole in place (1 holes, 1 circles)
+ok   flat pattern with holes DXF 
+ok   DXF has the round hole as a CIRCLE
+ok   through cut without reach: same opening (0)
+ok   load model with cuts
+ok   cuts saved and loaded
+ok   line cut step ผนัง หนา 200 สูง 2800 
+ok   line cut step ตัดแนวเส้น 60° 
+ok   line cut step แผ่นคอมโพสิต 600×1200 
+ok   line cut step แผ่นคอมโพสิต 600×1200 
+ok   line cut step ตัดแนวเส้น 135° 
+ok   wall cut along a 60° line 1.06864e+09 ~ 1.06864e+09
+ok   line cut title shows the angle ตัดแนวเส้น 60°
+ok   45° folded ACP volume 3.21315e+06 = flat area x t 3.21315e+06
+ok   flat pattern follows the corner cut (15 corners)
+ok   corner-cut ACP volume 3.053e+06 = cut flat area x t 3.05266e+06
+ok   flat patterns with angles DXF 
+ok   rebuild from cache 0 ms
+ok   load building model
+ok   curtain wall round trip
+ok   delete original, copy stays
+ok   straight stair steps reach +3000 (-1e-07 .. 3000) 
+ok   straight stair guard above the top step, not below the floor (0 .. 0)
+ok   L stair steps reach +3000 (-1.00004e-07 .. 3000) 
+ok   L stair guard above the top step, not below the floor (0 .. 0)
+ok   U stair steps reach +3000 (-1.5e-07 .. 3000) 
+ok   U stair guard above the top step, not below the floor (0 .. 0)
+ok   spiral stair steps reach +3000 (147.5 .. 3000) 
+ok   spiral stair guard above the top step, not below the floor (0 .. 0)
+ok   spiral stair centre pole
+ok   wall thickness under the click 200
+ok   kit step บันไดตรง สูง 3000 
+ok   kit step บันไดหักฉาก สูง 3000 
+ok   kit step บันไดตัวยู สูง 3000 
+ok   kit step บันไดวน สูง 3000 
+ok   kit step ผนัง หนา 200 สูง 2800 
+ok   kit step หน้าต่างบานเลื่อน 2 บาน 1200×1100 
+ok   kit step หุ้มคอมโพสิต 4 มม. 
+ok   window hole in the wall 2.64e+08
+ok   window frame 3.12925e+07 and glass 5.50699e+06
+ok   composite cladding round the parapet: 8 panels, 126305 cm3
+ok   cut list rows 4
+ok   bars needed for the cut list
+ok   load kits model
+ok   kits round trip
+ok   library section ALU 25.4x25.4x1.2
+ok   library section ALU 25.4x50.8x1.2
+ok   library section ALU 25.4x76.2x1.2
+ok   library section ALU 25.4x101.6x1.2
+ok   library section ALU 38.1x76.2x1.5
+ok   library section ALU 38.1x101.6x1.5
+ok   library section ALU 44.5x101.6x1.6
+ok   library section ALU 50.8x50.8x1.5
+ok   library section ALU 50.8x101.6x1.8
+ok   library section ALU 50.8x152.4x2.0
+ok   library section ALU 101.6x101.6x2.0
+ok   library section MUL 65x150x2.5
+ok   library section MUL 65x200x3
+ok   library section MUL 65x250x3
+ok   library section MUL 75x200x3
+ok   library section MUL 75x250x3.2
+ok   library section TR 65x100x2.2
+ok   library section TR 65x120x2.5
+ok   library section TR 75x120x2.5
+ok   library section SLF 101.6x38x1.2
+ok   library section SLF 76.2x35x1.1
+ok   library section SLS 35x45x1.2
+ok   library section SLS 40x55x1.4
+ok   library section CSF 101.6x44.5x1.5
+ok   library section CSF 76.2x44.5x1.3
+ok   library section CSS 45x50x1.4
+ok   library section CSS 45x60x1.5
+ok   library section DRF 101.6x50.8x1.8
+ok   library section DRS 44.5x101.6x2.0
+ok   library section DRS 44.5x152.4x2.2
+ok   library section L 25.4x25.4x1.5
+ok   library section L 38.1x38.1x2
+ok   library section L 50.8x50.8x3
+ok   library section U 25.4x12.7x1.2x1.2
+ok   library section U 25.4x25.4x1.5x1.5
+ok   library section FLAT 25.4x3
+ok   library section FLAT 50x3
+ok   library section PIPE 25.4x1.2
+ok   library section PIPE 50.8x1.5
+ok   2x4 inch box weight 1.44571 kg/m
+ok   profile path going up in Z builds in 3D
+ok   alu step อลูมิเนียม ALU 50.8x50.8x1.5 
+ok   alu step อลูมิเนียม ALU 50.8x50.8x1.5 
+ok   alu step อลูมิเนียม ALU 50.8x50.8x1.5 
+ok   alu step อลูมิเนียม ALU 50.8x50.8x1.5 
+ok   alu step ต่อมุม 45° 
+ok   alu step ต่อมุมชนฉาก 
+ok   alu step ต่อมุมชนฉาก 
+ok   mitred member keeps its volume 295568 / 295568
+ok   mitred piece 1025.4 mm 45°/90°
+ok   butt piece cut to the face 574.6
+ok   top rail stops at the post 974.6
+ok   post runs over the top rail 1050.8
+ok   cleats 4 screws 16
+ok   cleat parts 4
+ok   corners found automatically: 6 (มุมฉาก/มุมเฉียง 4 จุด · ชนตัว T 2 จุด)
+ok   centre-line wall 1100 -100
+ok   wall left of its face line 1000 -1.5e-07 1100
+ok   wall right of its face line 1200 -200
+ok   stretch the end: 
+ok   stretch a copy at its start: ยืดจาก 1000 เป็น 1500 มม.
+ok   the stretched copy keeps its later move and its section
+ok   too short refused: หดจาก 1500 เป็น 800 มม. (ชิ้นนี้แยกเป็นท่อนของตัวเองแล้ว ไม่กระทบชิ้นต้นแบบ)
+ok   section standing along X: drawing x -> X, drawing y -> up
+ok   section standing along Y
+ok   back from the model onto the drawing
+ok   plan turned 90 degrees
+ok   drawing placement saved and read back
+ok   add a transom: 
+ok   top bay awning: แบ่งแนวนอนที่ 1100 มม. จากล่าง
+ok   split the top row: ช่องนี้เป็นบานกระทุ้ง
+ok   no door leaf above: แบ่งแนวตั้งที่ 900 มม. จากซ้าย
+ok   bays 4 bars 2
+ok   second mullion top row: ใส่บานประตูได้เฉพาะช่องแถวล่าง
+ok   equal clear bays top row 533.3, 533.4, 533.3
+ok   remove nearest mullion: แบ่งแนวตั้งที่ 400 มม. จากซ้าย
+ok   divided frame built 6.26405e+07
+ok   wind deflection 72.0224 mm (hand 71.9781) · กล่อง 2×6 นิ้ว
+ok   wind rows 3
+ok   four panels on one sheet: 1 sheets
+ok   five panels on two sheets: 2
+ok   bars for the frame 1
+ok   load alu model
+ok   corners round trip
+ok   SketchUp DAE gives 3 parts (loose faces, component, group): 3 
+ok   two-sided face kept once: 2 triangles
+ok   component named and coloured from its material: Box
+ok   inches to mm with the placement: x 1270 z 508
+ok   cube welded: 8 points 12 triangles
+ok   closed SketchUp box is a solid, volume 1.63871e+07
+ok   DAE selected body round trip 
+ok   DAE nonuniform mirrored scale
+ok   an open SketchUp face stays a skin
+ok   OBJ size in its own units
+ok   OBJ groups become parts: 2
+ok   OBJ in metres with Y up stands up: top 2000
+ok   kit car ctl 0: 27 printed + 1 bought parts, bad: 
+ok   kit car ctl 0: joints point at real parts, one per part
+ok   kit car ctl 0 fits a 220 bed: 
+ok   kit car ctl 0 report
+ok   kit car ctl 2: 25 printed + 11 bought parts, bad: 
+ok   kit car ctl 2: joints point at real parts, one per part
+ok   kit car ctl 2 fits a 220 bed: 
+ok   kit car ctl 2 has Arduino code
+ok   kit car ctl 2 report
+ok   kit car ctl 3: 25 printed + 12 bought parts, bad: 
+ok   kit car ctl 3: joints point at real parts, one per part
+ok   kit car ctl 3 fits a 220 bed: 
+ok   kit car ctl 3 has Arduino code
+ok   kit car ctl 3 report
+ok   kit pickup ctl 0: 32 printed + 1 bought parts, bad: 
+ok   kit pickup ctl 0: joints point at real parts, one per part
+ok   kit pickup ctl 0 fits a 220 bed: 
+ok   kit pickup ctl 0 report
+ok   kit pickup ctl 3: 30 printed + 12 bought parts, bad: 
+ok   kit pickup ctl 3: joints point at real parts, one per part
+ok   kit pickup ctl 3 fits a 220 bed: 
+ok   kit pickup ctl 3 has Arduino code
+ok   kit pickup ctl 3 report
+ok   kit truck ctl 0: 44 printed + 1 bought parts, bad: 
+ok   kit truck ctl 0: joints point at real parts, one per part
+ok   kit truck ctl 0 fits a 220 bed: 
+ok   kit truck ctl 0 report
+ok   kit truck ctl 3: 40 printed + 14 bought parts, bad: 
+ok   kit truck ctl 3: joints point at real parts, one per part
+ok   kit truck ctl 3 fits a 220 bed: 
+ok   kit truck ctl 3 has Arduino code
+ok   kit truck ctl 3 report
+ok   kit bike ctl 0: 33 printed + 0 bought parts, bad: 
+ok   kit bike ctl 0: joints point at real parts, one per part
+ok   kit bike ctl 0 fits a 220 bed: 
+ok   kit bike ctl 0 report
+ok   kit bike ctl 3: 33 printed + 9 bought parts, bad: 
+ok   kit bike ctl 3: joints point at real parts, one per part
+ok   kit bike ctl 3 fits a 220 bed: 
+ok   kit bike ctl 3 has Arduino code
+ok   kit bike ctl 3 report
+ok   kit moto ctl 0: 19 printed + 0 bought parts, bad: 
+ok   kit moto ctl 0: joints point at real parts, one per part
+ok   kit moto ctl 0 fits a 220 bed: 
+ok   kit moto ctl 0 report
+ok   kit moto ctl 3: 19 printed + 9 bought parts, bad: 
+ok   kit moto ctl 3: joints point at real parts, one per part
+ok   kit moto ctl 3 fits a 220 bed: 
+ok   kit moto ctl 3 has Arduino code
+ok   kit moto ctl 3 report
+ok   kit digger ctl 0: 19 printed + 1 bought parts, bad: 
+ok   kit digger ctl 0: joints point at real parts, one per part
+ok   kit digger ctl 0 fits a 220 bed: 
+ok   kit digger ctl 0 report
+ok   kit digger ctl 2: 17 printed + 17 bought parts, bad: 
+ok   kit digger ctl 2: joints point at real parts, one per part
+ok   kit digger ctl 2 fits a 220 bed: 
+ok   kit digger ctl 2 has Arduino code
+ok   kit digger ctl 2 report
+ok   kit digger ctl 3: 17 printed + 18 bought parts, bad: 
+ok   kit digger ctl 3: joints point at real parts, one per part
+ok   kit digger ctl 3 fits a 220 bed: 
+ok   kit digger ctl 3 has Arduino code
+ok   kit digger ctl 3 report
+ok   kit truck in a model: 45 of 45 parts, 0 errors
+ok   kit truck: one joint per part
+ok   joint swing range saved and loaded
+ok   joint swings between -10 and 25: -10 .. 25
+ok   kit part lies on the bed to print: z from -2.34422e-17
+ok   kit part exported to STL
+SELFTEST PASSED 0

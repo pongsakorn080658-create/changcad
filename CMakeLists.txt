@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ChangCAD VERSION 0.1.0 LANGUAGES CXX)
+project(ChangCAD VERSION 2.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,7 @@ add_library(changcore OBJECT
   src/Materials.h src/Materials.cpp
   src/Viewer.h src/Viewer.cpp src/ViewerTools.cpp src/ViewerPrs.h
   src/FileIO.h src/FileIO.cpp
+  src/Workshop.cpp src/Workshop.h src/Exchange.cpp src/WorkshopUi.cpp
   src/Plan.h src/Plan.cpp
   src/Build.h src/Build.cpp
   src/MainWindow.h src/MainWindow.cpp src/MainWindowBuild.cpp src/MainWindowFamily.cpp
@@ -69,3 +70,22 @@ if(NOT MSVC)
 endif()
 
 install(TARGETS changcad changmaker RUNTIME DESTINATION .)
+
+option(CHANGCAD_EDITING_TEST "Build headless selection and length editor checks" OFF)
+if(CHANGCAD_EDITING_TEST)
+  enable_testing()
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/examples")
+  configure_file(examples/Facade.ccad examples/Facade.ccad COPYONLY)
+  foreach(case Editing Workshop)
+    add_executable(changcad_${case}_test tests/${case}.cpp)
+    target_include_directories(changcad_${case}_test PRIVATE src)
+    target_link_libraries(changcad_${case}_test PRIVATE changcore)
+    if(MSVC)
+      target_compile_options(changcad_${case}_test PRIVATE /utf-8)
+      target_compile_definitions(changcad_${case}_test PRIVATE NOMINMAX WNT _USE_MATH_DEFINES)
+    endif()
+    string(TOLOWER "${case}" name)
+    add_test(NAME ${name} COMMAND changcad_${case}_test)
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
+  endforeach()
+endif()

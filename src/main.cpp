@@ -125,6 +125,8 @@ QTabBar::tab { padding: 7px 14px; background: transparent; border: 0; border-bot
 QTabBar::tab:hover { color: #1f2328; }
 QTabBar::tab:selected { color: #1f2328; border-bottom: 2px solid #2f7ff0; }
 QSplitter::handle { background: #dde1e6; }
+QSplitter::handle:horizontal { background: transparent; border-left: 1px solid #dde1e6; }
+QSplitter::handle:horizontal:hover { background: #c9daef; }
 QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { border: 1px solid #cdd3da; border-radius: 3px; padding: 2px 6px; background: #ffffff; min-height: 24px; }
 QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus, QLineEdit:focus { border-color: #2f7ff0; }
 QComboBox::drop-down { border: 0; width: 20px; }
@@ -2212,6 +2214,22 @@ static int selftest(const QString& outDir) {
         L = Build::curtainLayout(f, bm);
         const QVector<Build::CwLayout::Brk> ed = L.bracketsAt(0, 1);
         const int angles1 = angles();
+        for (int level : {0, 1}) {
+          Feature shifted = f;
+          Build::CwLayout::BrkSet offset;
+          offset.side = 0;
+          offset.k = 1;
+          offset.lv = level;
+          offset.pose = 0;
+          offset.slide = level ? -12.5 : 15;
+          Build::curtainSetBracket(shifted, offset);
+          const auto result = Build::curtainLayout(shifted, bm).bracketsAt(0, 1);
+          check(result.size() == 2 && !result[level].lying &&
+                std::abs(result[level].yb - mid[level].yb + offset.slide) < 1e-6 &&
+                std::abs(result[level].bb - mid[level].bb) < 1e-6 &&
+                std::abs(result[1-level].yb - mid[1-level].yb) < 1e-6,
+                QString("standing clamp rigid shift at level %1").arg(level));
+        }
         int sd = -1, k = -1, lv = -1;
         bool leftOne = false;
         const bool at = Build::curtainBracketAt(f, bm, 1500 + 80, 3400, sd, k, lv, leftOne) && sd == 0 && k == 1 && lv == 1 && !leftOne;
@@ -2998,6 +3016,29 @@ static int selftest(const QString& outDir) {
       if (solids) BRepGProp::VolumeProperties(sb, g);
       const double v = std::pow(10 * 25.4, 3);
       check(solids == 1 && std::abs(std::abs(g.Mass()) - v) < v * 1e-6, QString("closed SketchUp box is a solid, volume %1").arg(g.Mass()));
+      Model exchange;
+      const QString name = "เสา & คาน";
+      const int first = exchange.addBody(name, "steel");
+      const int second = exchange.addBody("second", "steel");
+      exchange.shape[first] = sb;
+      exchange.shape[second] = sb;
+      const QString exported = outDir + "/exchange.dae";
+      QVector<MeshImport::Mesh> again;
+      check(FileIO::exportModel(exchange, exported, "dae", {first}, &e) &&
+            MeshImport::readDae(exported, again, &e) && again.size() == 1 && again[0].name == name &&
+            again[0].tris.size() == 12 && again[0].color.isValid(), "DAE selected body round trip " + e);
+      QFile round(exported);
+      if (round.open(QIODevice::ReadOnly)) {
+        auto data = round.readAll();
+        round.close();
+        data.replace("<instance_geometry ", "<scale>-2 3 4</scale><instance_geometry ");
+        if (round.open(QIODevice::WriteOnly)) { round.write(data); round.close(); }
+        again.clear();
+        bool ok = MeshImport::readDae(exported, again, &e) && again.size() == 1;
+        GProp_GProps scaled;
+        if (ok) BRepGProp::VolumeProperties(FileIO::meshShape(again[0], &e), scaled);
+        check(ok && std::abs(scaled.Mass() - 24*g.Mass()) < v*1e-5, "DAE nonuniform mirrored scale");
+      }
       TopoDS_Shape sq = FileIO::meshShape(loose, &e);
       solids = 0;
       for (TopExp_Explorer ex(sq, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
@@ -3151,6 +3192,27 @@ int changMain(int argc, char** argv) {
     kitTest(args[ki + 1], [&](bool ok, const QString& what) { out << (ok ? "ok   " : "FAIL ") << what << "\n"; out.flush(); fails += !ok; }, out, true);
     out << (fails ? "KITS FAILED " : "KITS PASSED ") << fails << "\n";
     return fails ? 1 : 0;
+  }
+  // --export IN.ccad OUT.ext: open a job and export it without the window (dae, dxf = 3D DXF, ifc, glb, obj, stl, step, igs)
+  if (int xi = args.indexOf("--export"); xi >= 0 && xi + 2 < args.size()) {
+    MatLib::get().init();
+    QTextStream out(stdout);
+    QFile f(args[xi + 1]);
+    Model m;
+    QString e;
+    if (!f.open(QIODevice::ReadOnly) || !m.fromJson(QJsonDocument::fromJson(f.readAll()).object(), &e)) {
+      out << "cannot open " << args[xi + 1] << " " << e << "\n";
+      return 1;
+    }
+    m.rebuild();
+    const QString to = args[xi + 2];
+    QString ext = QFileInfo(to).suffix().toLower();
+    if (ext == "dxf") ext = "dxf3d";
+    if (ext == "igs") ext = "iges";
+    if (ext == "stp") ext = "step";
+    const bool ok = FileIO::exportModel(m, to, ext, {}, &e, args.contains("--assembled"));
+    out << (ok ? "exported " : "FAILED ") << to << " " << e << "\n";
+    return ok ? 0 : 1;
   }
   if (test) {
     int i = args.indexOf("--selftest");

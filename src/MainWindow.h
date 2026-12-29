@@ -81,7 +81,12 @@ private:
   void importFile();
   void importPath(const QString& path);
   bool importSketchUp(const QString& path);
+  void fitPanelTree(QWidget* top);
+  void stackWideRows();
   void exportFile(const QString& fmt, bool selectedOnly = false);
+  void workshop(int mode = 0);
+  void checkInterference();
+  void exportWorkbook();
   void saveImage();
   void setTitle();
   QString defaultMat() const;

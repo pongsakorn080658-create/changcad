@@ -1255,6 +1255,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       b.ba = q[7].trimmed().toDouble(), b.bb = q[8].trimmed().toDouble(), b.bt = q[9].trimmed().toDouble(), b.bh = q[10].trimmed().toDouble();
       b.na = q[11].trimmed().toInt(), b.nt = q[12].trimmed().toInt(), b.dir = q[13].trimmed().toInt();
     }
+    if (q.size() >= 17) b.slide = q[16].toDouble();
     if (q.size() >= 16) b.dy = q[14].trimmed().toDouble(), b.ly = q[15].trimmed().toDouble();
     c.brkSets.push_back(b);
   }
@@ -1435,6 +1436,7 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
       bbSet = bbSet || o->bb > 0;
       dz += o->dz;
       dyHand += o->dy;
+      b.slide += o->slide;
     }
     b.bt = std::clamp(b.bt, 2.0, 40.0);
     b.ba = std::max({30.0, b.ba, b.bt + 10});
@@ -1498,6 +1500,10 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
       if (lo <= hi) yb = std::clamp(yb, lo, hi);
       else b.miss = true;
       b.yb = yb;
+    }
+    if (pose != 1 && std::abs(b.slide) > 1e-6) {
+      b.yb -= b.slide;
+      if (b.yb < mF + bd/2 + 4 || b.yb > mB - bd/2 - 4) b.miss = true;
     }
     // its through bolts along the clamping leg, about its middle
     const double pz = b.nt > 1 ? std::min(bnp, (h - 40) / (b.nt - 1)) : 0;
@@ -1573,7 +1579,7 @@ void curtainSetBracket(Feature& f, const CwLayout::BrkSet& b) {
     keep << QString("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13|%14")
                     .arg(b.side).arg(b.k).arg(b.lv).arg(b.left).arg(b.right).arg(b.dz, 0, 'f', 1).arg(b.pose)
                     .arg(b.ba, 0, 'f', 1).arg(b.bb, 0, 'f', 1).arg(b.bt, 0, 'f', 1).arg(b.bh, 0, 'f', 1).arg(b.na).arg(b.nt).arg(b.dir) +
-                QString("|%1|%2").arg(b.dy, 0, 'f', 1).arg(b.ly, 0, 'f', 1);
+                QString("|%1|%2").arg(b.dy, 0, 'f', 1).arg(b.ly, 0, 'f', 1) + QString("|%1").arg(b.slide, 0, 'f', 1);
   if (keep.isEmpty()) f.S.remove("brk");
   else f.S["brk"] = keep.join(";");
 }
@@ -1597,8 +1603,8 @@ TopoDS_Shape curtainBracketBox(const Feature& f, const Model& m, int side, int k
     }
     // the plate's leg along the post's side, its leg on the face
     const double u0 = sd * (S.cpHalf + c.bp), u1 = u0 + sd * (c.bt + 8);
-    const gp_Pnt o = S.A.Translated(gp_Vec(S.px) * std::min(u0, u1) + gp_Vec(S.pb) * (S.cpBolt - c.bb / 2) + gp_Vec(Z) * z0);
-    return block(o, S.px, S.pb, Z, std::abs(u1 - u0), c.bb, h);
+    const gp_Pnt o = S.A.Translated(gp_Vec(S.px) * std::min(u0, u1) + gp_Vec(S.pb) * (S.cpBolt - bs[lv].slide - bs[lv].bb / 2) + gp_Vec(Z) * z0);
+    return block(o, S.px, S.pb, Z, std::abs(u1 - u0), bs[lv].bb, h);
   }
   const double a = S.pos[k] + sd * (c.wM / 2 + c.bp - 4), b = a + sd * (bs[lv].ba + 8);
   if (bs[lv].lying) {
@@ -1606,7 +1612,7 @@ TopoDS_Shape curtainBracketBox(const Feature& f, const Model& m, int side, int k
     const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * y0 + gp_Vec(Z) * (bs[lv].zMin - 4));
     return block(o, S.d, S.n, Z, std::abs(b - a), y1 - y0, bs[lv].zMax - bs[lv].zMin + 8);
   }
-  const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * (c.gs - bs[lv].bb - 4) + gp_Vec(Z) * z0);  // standing
+  const gp_Pnt o = S.A.Translated(gp_Vec(S.d) * std::min(a, b) + gp_Vec(S.n) * (c.gs - bs[lv].slide - bs[lv].bb - 4) + gp_Vec(Z) * z0);  // standing
   return block(o, S.d, S.n, Z, std::abs(b - a), bs[lv].bb + bs[lv].bt + 8, h);
 }
 
@@ -3799,7 +3805,8 @@ static Parts curtain(const Feature& f, const Model& m) {
           const double dx = dF.Dot(gp_Vec(S.px));
           if (std::abs(dx) < 1e-6) continue;
           if (dx * sg < 0) dF.Reverse();
-          const double vStart = std::min(vEnd - bk.bb, S.cpDepth - (2 * c.bd + 30));
+          const double vStart = std::min(vEnd - bk.bb, S.cpDepth - (2 * c.bd + 30)) - bk.slide;
+          vEnd -= bk.slide;
           const QPointF d2 = to2(dF), n2 = to2(gp_Vec(nF2[fc]));
           const QPointF q1(uo, vStart), q2(uo, vEnd), q3 = q2 + d2 * bk.ba;
           const QPointF o1(sg * bk.bt, 0), o3 = -n2 * bk.bt;
@@ -3932,11 +3939,11 @@ static Parts curtain(const Feature& f, const Model& m) {
         if (bk.na <= 1) h1.push_back({ae, bk.bh / 2, c.bad + 2, c.bsa, true});
         else
           for (int q = 0; q < bk.na; ++q) h1.push_back({ae, 35 + q * (bk.bh - 70) / (bk.na - 1), c.bad + 2, c.bsa, true});
-        for (const QPointF& bp : bk.bolts) h2.push_back({c.gs - bp.x(), bp.y() - z0, c.bd + 2, c.bsl, false});
+        for (const QPointF& bp : bk.bolts) h2.push_back({c.gs - bk.slide - bp.x(), bp.y() - z0, c.bd + 2, c.bsl, false});
         for (int sd : {-1, 1}) {
           if ((sd < 0 && !bk.left) || (sd > 0 && !bk.right)) continue;
           const gp_Dir u1 = sd > 0 ? dd : gp_Dir(-gp_Vec(dd));
-          const gp_Pnt heel = A.Translated(gp_Vec(dd) * (sc + sd * (w / 2 + c.bp)) + gp_Vec(nn) * c.gs + gp_Vec(Z) * z0);
+          const gp_Pnt heel = A.Translated(gp_Vec(dd) * (sc + sd * (w / 2 + c.bp)) + gp_Vec(nn) * (c.gs - bk.slide) + gp_Vec(Z) * z0);
           TopoDS_Shape ang = angleBracket(heel, u1, gp_Dir(-gp_Vec(nn)), Z, bk.ba, bk.bb, bk.bt, bk.bh, h1, h2);
           if (!ang.IsNull()) brk.push_back(ang);
           // anchors into the face, a washer and nut in front of the leg

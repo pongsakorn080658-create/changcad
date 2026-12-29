@@ -83,7 +83,10 @@ jobs:
           .\scripts\collect-dlls.ps1 -Exe dist\changmaker.exe -SearchDirs $occtBin -Dest dist
           # Visual C++ runtime next to the program, so no separate redistributable is needed
           Copy-Item "$env:VCToolsRedistDir\x64\Microsoft.VC143.CRT\*.dll" dist\
-          Copy-Item README.md, THIRD-PARTY-NOTICES.txt dist\
+          Copy-Item README.md, START-TH.md, V2.5-TH.md, THIRD-PARTY-NOTICES.txt dist\
+          Copy-Item examples dist -Recurse
+          New-Item -ItemType Directory -Force dist/docs | Out-Null
+          Copy-Item docs/*2.5.png dist/docs/
           Copy-Item resources\fonts\IBMPlex-OFL.txt dist\IBMPlex-font-OFL.txt
           Get-ChildItem dist | Format-Table Name, Length
 

@@ -304,6 +304,7 @@ struct CwLayout {
     double ba = -1, bb = -1, bt = -1, bh = -1;  // the angle's legs (on the face / slab, along the mullion), thickness, length
     int na = -1, nt = -1;                      // anchors per angle, through bolts
     int dir = -1;   // 0 down (standing: hung under the floor level; lying: under the slab, the leg down), 1 up
+    double slide = 0;  // rigid offset of standing bracket, positive toward glass
     double dy = 0;  // moved in / out (+ out towards the glass): lying, the whole angle on the slab; standing, its clamping leg
     double ly = -1; // lying: its length on the slab (from the slab edge)
     int specific() const { return (side >= 0 ? 4 : 0) + (k >= 0 ? 2 : 0) + (lv >= 0 ? 2 : lv < -1 ? 1 : 0); }
@@ -312,7 +313,7 @@ struct CwLayout {
     }
     bool any() const {
       return left >= 0 || right >= 0 || std::abs(dz) > 1e-6 || pose >= 0 || ba > 0 || bb > 0 || bt > 0 || bh > 0 || na > 0 || nt > 0 || dir >= 0 ||
-             std::abs(dy) > 1e-6 || ly > 0;
+             std::abs(slide) > 1e-6 || std::abs(dy) > 1e-6 || ly > 0;
     }
   };
   QVector<BrkSet> brkSets;
@@ -333,6 +334,7 @@ struct CwLayout {
     // lying: where the angle runs, in from the wall line (a corner post: along the bisector from its front corner), and
     // where the slab starts under it (the anchors behind that)
     double yF = 0, yB = 0, ySlab = 0;
+    double slide = 0;  // rigid offset of standing bracket, positive toward glass
     double dy = 0;                 // moved in / out as set (wall + by hand)
     bool miss = false;             // its clamping leg does not reach the mullion / post (no bolt through it)
     bool hitsTr = false;           // lying in front of a transom at that height (it would meet the transom)

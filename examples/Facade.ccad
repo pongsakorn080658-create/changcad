@@ -1,0 +1,223 @@
+{
+    "app": "ChangCAD",
+    "bodies": [
+        {
+            "id": 2,
+            "mat": "steel_white",
+            "name": "เสา 1",
+            "set": 1,
+            "visible": true
+        },
+        {
+            "id": 4,
+            "mat": "steel_white",
+            "name": "เสา 2",
+            "set": 1,
+            "visible": true
+        },
+        {
+            "id": 6,
+            "mat": "steel_primer",
+            "name": "คาน 1",
+            "visible": true
+        },
+        {
+            "id": 8,
+            "mat": "steel_primer",
+            "name": "คาน 2",
+            "visible": true
+        },
+        {
+            "id": 10,
+            "mat": "alu_white",
+            "name": "กรอบ",
+            "visible": true
+        },
+        {
+            "id": 11,
+            "mat": "glass_clear",
+            "name": "กระจก",
+            "visible": true
+        },
+        {
+            "id": 12,
+            "mat": "steel_galv",
+            "name": "ฉากหัวท้าย",
+            "visible": true
+        }
+    ],
+    "features": [
+        {
+            "S": {
+                "group": "steel",
+                "kind": "column",
+                "sec": "H 150x150x7x10"
+            },
+            "body": 2,
+            "id": 1,
+            "p3": [
+                [
+                    -75,
+                    250,
+                    0
+                ],
+                [
+                    -75,
+                    250,
+                    3500
+                ]
+            ],
+            "plane": [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                1
+            ],
+            "type": "member"
+        },
+        {
+            "S": {
+                "group": "steel",
+                "kind": "column",
+                "sec": "H 150x150x7x10"
+            },
+            "body": 4,
+            "id": 3,
+            "p3": [
+                [
+                    4575,
+                    250,
+                    0
+                ],
+                [
+                    4575,
+                    250,
+                    3500
+                ]
+            ],
+            "plane": [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                1
+            ],
+            "type": "member"
+        },
+        {
+            "S": {
+                "group": "steel",
+                "kind": "beam",
+                "sec": "H 200x100x5.5x8"
+            },
+            "body": 6,
+            "id": 5,
+            "p3": [
+                [
+                    0,
+                    250,
+                    130
+                ],
+                [
+                    4500,
+                    250,
+                    130
+                ]
+            ],
+            "plane": [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                1
+            ],
+            "type": "member"
+        },
+        {
+            "S": {
+                "group": "steel",
+                "kind": "beam",
+                "sec": "H 200x100x5.5x8"
+            },
+            "body": 8,
+            "id": 7,
+            "p3": [
+                [
+                    0,
+                    250,
+                    3370
+                ],
+                [
+                    4500,
+                    250,
+                    3370
+                ]
+            ],
+            "plane": [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                1
+            ],
+            "type": "member"
+        },
+        {
+            "P": {
+                "br": 1,
+                "gs": 200,
+                "sp": 1500
+            },
+            "body": 10,
+            "body2": 11,
+            "body3": 12,
+            "h": 3500,
+            "id": 9,
+            "plane": [
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                1
+            ],
+            "pts": [
+                [
+                    0,
+                    0
+                ],
+                [
+                    4500,
+                    0
+                ]
+            ],
+            "th": 10,
+            "type": "curtain"
+        }
+    ],
+    "nextId": 13,
+    "stopAt": -1,
+    "units": "mm",
+    "version": 1,
+    "workspace": "alu"
+}
