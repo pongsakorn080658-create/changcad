@@ -31,6 +31,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -54,6 +55,131 @@
 #include <gp_Quaternion.hxx>
 
 QIcon mwIcon(const QString& name, int px);  // MainWindow.cpp
+
+namespace {
+// The section drawn as it will sit (a member: looking along its line from the first point; a post: from above, on the
+// plan), turned as set, with 9 points to click: which point of the section is on the line / at the clicked point.
+class AnchorPad : public QWidget {
+ public:
+  // src: the section now (loops, box), whether it stands up, its turn in degrees
+  using Src = std::function<bool(QVector<SkShape>&, QRectF&, bool&, double&)>;
+  AnchorPad(Src src, int av, int ah, std::function<void(int, int)> pick) : src_(std::move(src)), av_(av), ah_(ah), pick_(std::move(pick)) {
+    setMinimumSize(150, 128);
+    setMouseTracking(true);
+    setCursor(Qt::PointingHandCursor);
+    setToolTip("คลิกจุดบนหน้าตัด = จุดที่วางลงบนเส้น / จุดที่คลิก (มุม กึ่งกลางขอบ หรือศูนย์กลาง)");
+  }
+  QSize sizeHint() const override { return {190, 150}; }
+
+ private:
+  Src src_;
+  int av_, ah_, hov_ = -1;
+  std::function<void(int, int)> pick_;
+  QVector<SkShape> loops_;
+  QRectF box_;
+  bool post_ = false;
+  double roll_ = 0;
+  double k_ = 1;
+  QPointF c0_, cv_;
+  bool load() {
+    double deg = 0;
+    if (!src_ || !src_(loops_, box_, post_, deg) || box_.width() <= 0 || box_.height() <= 0) return false;
+    roll_ = deg * M_PI / 180;
+    QRectF b;
+    for (const QPointF& q : {box_.topLeft(), box_.topRight(), box_.bottomLeft(), box_.bottomRight()}) {
+      const QPointF v = view(q.x(), q.y());
+      b = b.isNull() ? QRectF(v, QSizeF(1e-9, 1e-9)) : b.united(QRectF(v, QSizeF(1e-9, 1e-9)));
+    }
+    k_ = std::min((width() - 36) / std::max(1.0, b.width()), (height() - 40) / std::max(1.0, b.height()));
+    cv_ = b.center();
+    c0_ = QPointF(width() / 2.0, (height() - 14) / 2.0);
+    return true;
+  }
+  // section x, y -> view (right, up): x runs left of the line looking along it, or east on the plan for a post
+  QPointF view(double x, double y) const {
+    const double c = std::cos(roll_), s = std::sin(roll_);
+    return QPointF((post_ ? 1 : -1) * (x * c - y * s), x * s + y * c);
+  }
+  QPointF screen(double x, double y) const {
+    const QPointF v = view(x, y);
+    return QPointF(c0_.x() + (v.x() - cv_.x()) * k_, c0_.y() - (v.y() - cv_.y()) * k_);
+  }
+  QPointF dot(int av, int ah) const {
+    const double y = av == 1 ? box_.bottom() : av == 2 ? box_.top() : box_.center().y();
+    const double xl = post_ ? box_.left() : box_.right(), xr = post_ ? box_.right() : box_.left();
+    return screen(ah == 1 ? xl : ah == 2 ? xr : box_.center().x(), y);
+  }
+  int nearest(const QPointF& m) const {
+    int best = -1;
+    double bd = 16;
+    for (int i = 0; i < 9; ++i) {
+      const double d = QLineF(dot(i / 3, i % 3), m).length();
+      if (d < bd) bd = d, best = i;
+    }
+    return best;
+  }
+  static QString name(int av, int ah) {
+    static const char* v[] = {"กลาง", "บน", "ล่าง"};
+    static const char* h[] = {"กึ่งกลาง", "ซ้าย", "ขวา"};
+    if (av == 0 && ah == 0) return "ศูนย์กลางหน้าตัด";
+    return QString("ขอบ%1 %2").arg(v[av], h[ah]);
+  }
+  void paintEvent(QPaintEvent*) override {
+    QPainter g(this);
+    g.setRenderHint(QPainter::Antialiasing);
+    g.fillRect(rect(), palette().base());
+    if (!load()) {
+      g.drawText(rect(), Qt::AlignCenter, "เลือกหน้าตัดก่อน");
+      return;
+    }
+    QPainterPath path;
+    path.setFillRule(Qt::OddEvenFill);
+    for (const SkShape& s : loops_) {
+      const QVector<QPointF> pts = Build::loopPoints(s);
+      if (pts.size() < 2) continue;
+      QPolygonF poly;
+      for (const QPointF& q : pts) poly << screen(q.x(), q.y());
+      path.addPolygon(poly);
+      path.closeSubpath();
+    }
+    g.setPen(QPen(palette().text().color(), 1.2));
+    g.setBrush(QColor(140, 155, 175, 110));
+    g.drawPath(path);
+    QPolygonF frame;
+    for (const QPointF& q : {box_.topLeft(), box_.topRight(), box_.bottomRight(), box_.bottomLeft()}) frame << screen(q.x(), q.y());
+    g.setPen(QPen(QColor(120, 120, 120), 1, Qt::DashLine));
+    g.setBrush(Qt::NoBrush);
+    g.drawPolygon(frame);
+    for (int i = 0; i < 9; ++i) {
+      const bool on = i / 3 == av_ && i % 3 == ah_;
+      g.setPen(QPen(Qt::white, 1));
+      g.setBrush(on ? QColor(255, 130, 20) : i == hov_ ? QColor(255, 190, 120) : QColor(70, 130, 220));
+      const double r = on ? 6.5 : 4.5;
+      g.drawEllipse(dot(i / 3, i % 3), r, r);
+    }
+    g.setPen(palette().text().color());
+    g.drawText(QRectF(0, height() - 16, width(), 16), Qt::AlignCenter,
+               QString("%1 · %2").arg(name(av_, ah_), post_ ? QString("มองจากบน") : QString("มองตามแนวที่วาด")));
+  }
+  void mouseMoveEvent(QMouseEvent* e) override {
+    if (!load()) return;
+    const int h = nearest(e->position());
+    if (h != hov_) hov_ = h, update();
+  }
+  void leaveEvent(QEvent*) override {
+    hov_ = -1;
+    update();
+  }
+  void mousePressEvent(QMouseEvent* e) override {
+    if (!load()) return;
+    const int i = nearest(e->position());
+    if (i < 0) return;
+    av_ = i / 3, ah_ = i % 3;
+    update();
+    if (pick_) pick_(av_, ah_);
+  }
+};
+}  // namespace
 
 static QString num(double v) {
   QString s = QString::number(v, 'f', 2);
@@ -292,6 +418,9 @@ bool MainWindow::assignParts(Feature& f) {
         // each size its own name and layer (a different piece is a different type)
         const QString sz = f.s("asz", QString("L%1x%2x%3").arg(f.p("a", 100)).arg(f.p("b", 100)).arg(f.p("t", 8)));
         f.body = mk("เหล็กฉาก " + sz, "steel_galv", "เหล็กฉากยึด " + sz);
+        // its bolts / anchors a part of their own (the angle's fab sheet stays the angle alone)
+        f.body2 = 0;
+        if (f.p("bolts", 1) > 0.5) f.body2 = mk("น็อต / พุก ยึดเหล็กฉาก", "steel_galv", "น็อต / พุก"), f.P["bolts"] = 1;
       }
       else if (f.s("kind") == "grille") f.body = mk(Model::featureTitle(f), "pla_gunmetal", "ชิ้นส่วน");
       else if (f.s("kind") == "ball") f.body = mk(Model::featureTitle(f), "abs_red", "ชิ้นส่วน");
@@ -1592,6 +1721,24 @@ void MainWindow::fillToolSettings() {
     });
     form->addRow(label, e);
   };
+  // the point of the section on the line / at the clicked point, picked on a drawing of the section
+  auto tanchor = [&](const QString& secKey, const QString& avKey, const QString& ahKey, bool post, const QString& rollKey) {
+    QLabel* hd = new QLabel("<b>จุดยึดบนหน้าตัด</b> · คลิกจุดสีฟ้า = จุดที่วางลงบนเส้น / จุดที่คลิก");
+    hd->setWordWrap(true);
+    form->addRow(hd);
+    AnchorPad::Src src = [this, secKey, post, rollKey](QVector<SkShape>& loops, QRectF& box, bool& standing, double& roll) {
+      standing = post;
+      roll = rollKey.isEmpty() ? 0 : view->tp.value(rollKey);
+      return Build::section(view->ts.value(secKey), model, nullptr, loops, box);
+    };
+    AnchorPad* pad = new AnchorPad(src, int(std::lround(view->tp.value(avKey))), int(std::lround(view->tp.value(ahKey))),
+                                   [this, avKey, ahKey, changed](int av, int ah) {
+                                     view->tp[avKey] = av;
+                                     view->tp[ahKey] = ah;
+                                     changed();
+                                   });
+    form->addRow(pad);
+  };
   auto tsec = [&](const QString& label, const QString& key, const QString& group) {
     QComboBox* cb = new QComboBox;
     cb->setEditable(true);
@@ -1890,7 +2037,8 @@ void MainWindow::fillToolSettings() {
       tsec("หน้าตัด", "scol.sec", "steel");
       tnum("ความสูง", "scol.h", 10, 1e6, 0, mm);
       tnum("โคนเสาที่ระดับ +", "scol.z0", -1e6, 1e6, 0, mm);
-      tchoice("หันปีก", "scol.roll", {"ปีกขนานแกน X", "ปีกขนานแกน Y"}, {0, 90});
+      tchoice("หันปีก", "scol.roll", {"ปีกขนานแกน X", "ปีกขนานแกน Y"}, {0, 90}, true);
+      tanchor("scol.sec", "scol.av", "scol.ah", true, "scol.roll");
       break;
     case Tool::Beam:
       tsec("หน้าตัด", "beam.sec", "concrete");
@@ -1911,9 +2059,11 @@ void MainWindow::fillToolSettings() {
       tchoice("วาดโดย", "sbeam.cad", {"คลิกจุดต้น-ปลาย", "คลิกเส้น CAD ให้วิ่งตามเส้น"}, {0, 1}, true);
       if (view->tp.value("sbeam.cad") > 0.5) {
         tchoice("ตามเส้น", "sbeam.chain", {"ทั้งแนวที่ต่อกัน (ผ่านมุม)", "เฉพาะเส้นที่คลิก"}, {1, 0});
-        tchoice("เส้น CAD อยู่ที่", "sbeam.anc", {"อัตโนมัติ (แปลน = หลังคาน, รูปด้าน = กึ่งกลาง)", "หลังคาน", "กึ่งกลางหน้าตัด", "ท้องคาน"}, {-1, 1, 0, 2});
+        if (view->tp.value("sbeam.kind") < 0.5)
+          tcheck("เส้นบนรูปตัด/รูปด้าน = กึ่งกลางหน้าตัดเสมอ", "sbeam.cadmid");
       }
-      tnum("หลังคานที่ระดับ (จาก ±0.00)", "sbeam.z", -1e6, 1e6, 0, mm);
+      tnum("ระดับเส้นที่วาด (จาก ±0.00)", "sbeam.z", -1e6, 1e6, 0, mm);
+      if (view->tp.value("sbeam.kind") < 0.5) tanchor("sbeam.sec", "sbeam.av", "sbeam.ah", false, "");
       break;
     case Tool::Plate:
       tnum("กว้าง", "plate.w", 10, 1e5, 0, mm);
@@ -1953,8 +2103,8 @@ void MainWindow::fillToolSettings() {
       tchoice("วาง", "alu.dir", {"เรียงตามแนวที่คลิก", "เสาตั้ง ณ จุดที่คลิก"}, {0, 1}, true);
       if (view->tp.value("alu.dir") > 0.5) tnum("ความสูงเสา", "alu.h", 10, 1e5, 0, mm);
       tnum("ที่ระดับ +", "alu.z", -1e6, 1e6, 0, mm);
-      tchoice("แนวที่คลิกอยู่ที่", "alu.anchor", {"กึ่งกลางหน้าตัด", "ขอบบนหน้าตัด", "ขอบล่างหน้าตัด"}, {0, 1, 2});
-      tchoice("หมุนหน้าตัด", "alu.roll", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270});
+      tchoice("หมุนหน้าตัด", "alu.roll", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270}, true);
+      tanchor("alu.sec", "alu.anchor", "alu.ah", view->tp.value("alu.dir") > 0.5, "alu.roll");
       propsLay->addLayout(form);
       form = nullptr;
       QHBoxLayout* row = new QHBoxLayout;
@@ -1991,6 +2141,8 @@ void MainWindow::fillToolSettings() {
       tsec("ทรานซัม", "cw.t", "transom");
       tchoice("หมุนหน้าตัดทรานซัม", "cw.trot", {"0°", "90°", "180°", "270°"}, {0, 90, 180, 270});
       tcheck("กลับด้านทรานซัม (บน ↔ ล่าง)", "cw.tflip");
+      if (!unit)
+        tchoice("บากปลายทรานซัมบน-ล่าง", "cw.en", {"ไม่บาก", "บากทั้งบนและล่าง", "บากเฉพาะทรานซัมล่าง", "บากเฉพาะทรานซัมบน"}, {0, 1, 2, 3});
       tchoice("มุมของแนว (เมื่อคลิกหักมุม)", "cw.corner", Build::cornerKinds(), {0, 1, 2}, true);
       tnum("ที่ระดับ +", "cw.z", -1e6, 1e6, 0, mm);
       break;
@@ -2885,6 +3037,14 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   QCheckBox* fc = new QCheckBox("กลับด้านหน้าตัด (Flip บน-ล่าง)");
   fc->setChecked(cut.opt.flip);
   form->addRow(fc);
+  QDoubleSpinBox* ob = new QDoubleSpinBox;
+  ob->setRange(-500, 500);
+  ob->setDecimals(1);
+  ob->setSuffix(mm);
+  ob->setValue(cut.opt.off);
+  ob->setToolTip(QString("เลื่อนทรานซัมตัวนี้เข้าไปทางอาคาร (+) หรือออกมาทางกระจก (−) เพิ่มจากที่ตั้งทั้งผนัง (ตอนนี้ทั้งผนัง %1 มม.)")
+                     .arg(c.dyT, 0, 'f', 1));
+  form->addRow("เลื่อนเข้า (+) / ออก (−)", ob);
   QComboBox* gc = new QComboBox;
   gc->addItems({"กระจกแบ่งช่องปกติ (ขอบตามหน้าตัดทรานซัม)", "กระจกวิ่งผ่านทรานซัม (แผ่นเดียวต่อเนื่อง)", "กระจกเข้าร่องในโปรไฟล์ (กินเนื้อตามที่ตั้ง)"});
   gc->setCurrentIndex(std::clamp(cut.opt.gl, 0, 2));
@@ -2932,7 +3092,7 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
   bl->addWidget(rs);
   form->addRow(bw);
   form->addRow(del);
-  auto apply = [this, fid, sd, bay, org, pc, zb, sc, base, rc, fc, gc, bt](int act) {
+  auto apply = [this, fid, sd, bay, org, pc, zb, sc, base, rc, fc, gc, bt, ob](int act) {
     Feature* g0 = model.feat(fid);
     if (!g0) return;
     Feature g = *g0;
@@ -2951,6 +3111,7 @@ bool MainWindow::transomEditor(int fid, int sd, int bay, double org0, QFormLayou
       o.flip = fc->isChecked();
       o.gl = gc->isEnabled() ? gc->currentIndex() : 0;
       o.bite = bt->value();
+      o.off = ob->value();
       Build::curtainSetTransom(g, row ? -1 : sd, row ? -1 : bay, org, zb->value() - base, prof, o);
     }
     emit view->editFeature(g, act == 1   ? QString("คืนทรานซัมเป็นค่าเดิม")
@@ -3171,6 +3332,25 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           form->addRow(f.p3.size() == 2 ? QString("ความยาว") : QString("ความยาวช่วง %1").arg(i), box);
         }
       }
+      // which point of the section is on the member's line: picked on a drawing of the section as it sits
+      auto anchorPad = [&](bool post) {
+        QLabel* hd = new QLabel("<b>จุดยึดบนหน้าตัด</b> · คลิกจุด = จุดที่อยู่บนแนวของท่อน");
+        hd->setWordWrap(true);
+        form->addRow(hd);
+        const QString sec = f.s("sec");
+        const double roll = f.p("roll");
+        AnchorPad::Src src = [this, sec, post, roll](QVector<SkShape>& loops, QRectF& box, bool& standing, double& r) {
+          standing = post;
+          r = roll;
+          return Build::section(sec, model, nullptr, loops, box);
+        };
+        form->addRow(new AnchorPad(src, std::clamp(int(std::lround(f.p("anchor"))), 0, 2), std::clamp(int(std::lround(f.p("ah"))), 0, 2),
+                                   [this, id, later](int av, int ah) {
+                                     later([this, id, av, ah] {
+                                       if (Feature* g = model.feat(id)) g->P["anchor"] = av, g->P["ah"] = ah;
+                                     });
+                                   }));
+      };
       if (vertical) {
         num2("ความสูง", f.p3[1].Z() - f.p3[0].Z(), -1e6, 1e6, 0, mm, [](Feature& g, double v) {
           if (g.p3.size() == 2 && std::abs(v) > 1e-6) g.p3[1].SetZ(g.p3[0].Z() + v);
@@ -3183,6 +3363,7 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         });
         choice("หมุนหน้าตัด", {"0°", "90°", "180°", "270°"}, int(std::round(f.p("roll") / 90.0)) & 3,
                [](Feature& g, int v) { g.P["roll"] = v * 90; });
+        anchorPad(true);
       } else {
         bool level = true;
         for (const gp_Pnt& p : f.p3) level &= std::abs(p.Z() - f.p3[0].Z()) < 1e-6;
@@ -3190,10 +3371,9 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           num2(f.p("anchor") == 1 ? "หลังคานที่ระดับ" : "แนวที่ระดับ", f.p3[0].Z(), -1e6, 1e6, 0, mm, [](Feature& g, double v) {
             for (gp_Pnt& p : g.p3) p.SetZ(v);
           });
-        choice("แนวที่คลิกอยู่ที่", {"กึ่งกลางหน้าตัด", "ขอบบนหน้าตัด (หลังคาน)", "ขอบล่างหน้าตัด"}, std::clamp(int(f.p("anchor")), 0, 2),
-               [](Feature& g, int v) { g.P["anchor"] = v; });
         choice("หมุนหน้าตัด", {"0°", "90°", "180°", "270°"}, int(std::round(f.p("roll") / 90.0)) & 3,
                [](Feature& g, int v) { g.P["roll"] = v * 90; });
+        anchorPad(false);
         if (f.p3.size() >= 3)
           choice("ปลายต่อกันเป็นกรอบปิด", {"ไม่", "ใช่ (ตัดมุม 45°)"}, f.p("closed") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["closed"] = v; });
       }
@@ -3879,7 +4059,10 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         choice("จมูกของหน้าตัด", {"ตามที่วาด", "หันเข้าหากระจกอัตโนมัติ"}, f.p("nauto", 1) > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["nauto"] = v; });
         if (L.noseM > 0)
           info(QString("ใช้จมูกของหน้าตัดมัลเลียน: ยื่น %1 กว้าง %2 มม.%3 · โปรแกรมไม่สร้างจมูกเพิ่ม · ทรานซัมบากชนจมูกนี้")
-                   .arg(QString::number(L.noseM, 'f', 1), QString::number(L.gb, 'f', 1), L.turnM ? QString(" (กลับหน้าตัดให้จมูกหันเข้ากระจกแล้ว)") : QString()));
+                   .arg(QString::number(L.noseM, 'f', 1), QString::number(L.gb, 'f', 1),
+                        L.quarterM ? QString(" (หมุนหน้าตัดให้ %1° ให้จมูกหันเข้ากระจกแล้ว)").arg(L.quarterM * 90)
+                        : L.turnM  ? QString(" (กลับหน้าตัดให้จมูกหันเข้ากระจกแล้ว)")
+                                   : QString()));
         else
           info("หน้าตัดมัลเลียนนี้ไม่มีจมูก: โปรแกรมเติมจมูกให้ (กว้างตาม \"จมูกกรอบรับกระจก\" ในหัวข้อกระจก)");
         pnum("เสายื่นใต้ทรานซัมล่าง", "me0", 0, 0, 5000, 0, mm);
@@ -3918,6 +4101,49 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       section("ทรานซัม", "t", "transom", "TR 65x100x2.2");
       choice("หมุนหน้าตัดทรานซัม", turns, (int(std::lround(f.p("trot") / 90.0)) % 4 + 4) % 4, [](Feature& g, int v) { g.P["trot"] = v * 90; });
       choice("กลับด้านทรานซัม", {"ปกติ", "กลับบน ↔ ล่าง"}, f.p("tflip") > 0.5 ? 1 : 0, [](Feature& g, int v) { g.P["tflip"] = v; });
+      // in / out: first its glass face put on the mullions' (the profile turned to the glass above), then moved by hand
+      if (!unit)
+        choice("หน้ากระจกทรานซัม", {"ตามที่วาด (ตัวทรานซัมชิดหน้าเสา)", "ให้ตรงหน้ากระจกเสาอัตโนมัติ"}, f.p("talign", 1) > 0.5 ? 1 : 0,
+               [](Feature& g, int v) { g.P["talign"] = v; });
+      pnum("เลื่อนทรานซัม เข้า (+) / ออก (−)", "toff", 0, -500, 500, 1, mm);
+      {
+        QStringList t;
+        if (L.quarterT) t << QString("โปรแกรมหมุนหน้าตัดให้ %1° ให้จมูกหันเข้ากระจก").arg(L.quarterT * 90);
+        if (std::abs(L.dyT) > 0.05) t << QString("ทรานซัม%1 %2 มม. จากหน้าเสา").arg(L.dyT > 0 ? "อยู่ลึกเข้าไป" : "ยื่นออกมา").arg(std::abs(L.dyT), 0, 'f', 1);
+        const double back = L.dyT + L.dT - L.dM;
+        const double front = -L.nose - (L.noseT > 0 ? L.dyT - L.noseT : std::min(L.dyT, -L.nose));
+        if (back > 0.5) t << QString("⚠ ทรานซัมลึกกว่าเสา ยื่นเลยหลังเสา %1 มม.").arg(back, 0, 'f', 1);
+        if (front > 0.5) t << QString("⚠ ทรานซัมยื่นเลยหน้ากระจกเสา %1 มม. (ชนกระจก) · เลื่อนเข้า (+)").arg(front, 0, 'f', 1);
+        if (back <= 0.5 && front <= 0.5) t << "ทรานซัมอยู่ในความลึกของเสา ไม่ล้นหน้า-หลัง";
+        info(t.join(" · "));
+      }
+      if (!unit) {
+        // the wall's bottom / top transoms notched on a face: at each end (dropped onto the cleats) or a leg routed off
+        // their whole length; where, how wide and how deep
+        const int en = std::clamp(int(std::lround(f.p("en", 0))), 0, 3);
+        choice("บากปลายทรานซัมบน-ล่าง", {"ไม่บาก", "บากทั้งบนและล่าง", "บากเฉพาะทรานซัมล่าง", "บากเฉพาะทรานซัมบน"}, en, [](Feature& g, int v) { g.P["en"] = v; });
+        if (en > 0) {
+          const int enp = std::clamp(int(std::lround(f.p("enp", 0))), 0, 1);
+          choice("รูปแบบบาก", {"บากปลายสองข้าง", "โกรกออกตลอดเส้น"}, enp, [](Feature& g, int v) { g.P["enp"] = v; });
+          choice("หน้าที่บาก", {"ด้านล่าง", "ด้านบน", "ด้านนอกขอบผนัง (ล่าง: ทรานซัมล่าง · บน: ทรานซัมบน)"}, std::clamp(int(std::lround(f.p("enf", 0))), 0, 2),
+                 [](Feature& g, int v) { g.P["enf"] = v; });
+          pnum("ห่างจากหน้าโปรไฟล์ (ด้านกระจก)", "ena", 11, 0, 1000, 1, mm);
+          pnum("ห่างจากหลังโปรไฟล์", "enb", 16, 0, 1000, 1, mm);
+          if (enp == 0) pnum("ยาวจากปลายแต่ละข้าง", "enl", 90, 1, 5000, 0, mm);
+          pnum("ลึกจากผิว (0 = ทะลุผนังโปรไฟล์)", "enh", 0, 0, 500, 1, mm);
+          Build::CwSec cs;
+          QRectF nr;
+          if (Build::cwSection(L.wallT, model, f, f.p("trot"), f.p("tflip") > 0.5, f.p("nauto", 1) > 0.5, true, cs)) {
+            Build::shiftSec(cs, L.trShift(cs.nose, 0));
+            if (L.endNotch(cs, en == 3, f.p("side", 1) >= 0 ? 1 : -1, nr))
+              info(QString("ทรานซัม %1: บากกว้าง %2 ลึก %3 มม.%4 · แสดงใน 3 มิติ แบบ Fab และรายการตัด")
+                       .arg(L.wallT, QString::number(nr.height(), 'f', 1), QString::number(nr.width() - 1, 'f', 1),
+                            enp == 0 ? QString(" ยาวปลายละ %1").arg(QString::number(f.p("enl", 90), 'f', 0)) : QString(" ตลอดเส้น")));
+            else
+              info("⚠ ระยะห่างหน้า + หลังเกินความลึกโปรไฟล์ ไม่มีที่ให้บาก");
+          }
+        }
+      }
       if (!unit && L.noseT > 0)
         info(QString("ใช้จมูกของหน้าตัดทรานซัม: ยื่น %1 มม.%2 · %3").arg(QString::number(L.noseT, 'f', 1), L.turnT ? QString(" (กลับหน้าตัดให้จมูกหันเข้ากระจกแล้ว)") : QString(),
                                                                   L.notch ? QString("ตัดตัวทรานซัมถอยถึงข้างเสา เหลือจมูกวิ่งไปชนจมูกเสา") : QString("ไม่บาก: ชนข้างเสา")));
@@ -4640,6 +4866,49 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           pnum("ยาวสลอต (0 = รูกลม)", QString("s") + leg, 0, 0, 500, 1, mm);
           const QString vk = QString("v") + leg;
           choice("แนวสลอต", {"ขวางขา (ปรับเข้า-ออก)", "ตามยาวฉาก (ปรับขึ้น-ลง)"}, f.p(vk) > 0.5 ? 1 : 0, [vk](Feature& g, int v) { g.P[vk] = v; });
+        }
+        {
+          // bolts in the holes: anchors through leg A, bolts through leg B; the size by hand (the holes follow) or by the hole
+          QLabel* hb = new QLabel("<b>น็อต / พุก ตามรู</b>");
+          form->addRow(hb);
+          choice("ใส่น็อต / พุก", {"ไม่ใส่", "ใส่ทุกรู (ขา A พุก · ขา B น็อต)"}, f.p("bolts", 1) > 0.5 ? 1 : 0, [this](Feature& g, int v) {
+            g.P["bolts"] = v;
+            if (v && !g.body2) {
+              g.body2 = model.addBody("น็อต / พุก ยึดเหล็กฉาก", "steel_galv");
+              if (Body* b = model.body(g.body2)) b->layer = "น็อต / พุก";
+            }
+          });
+          if (f.p("bolts", 1) > 0.5) {
+            static const double Ms[] = {8, 10, 12, 16, 20, 24};
+            for (const char* leg : {"a", "b"}) {
+              const QString mk = QString("m") + leg, dk = QString("d") + leg;
+              const double hole = f.p(dk, 14);
+              QStringList names{QString("ตามรู Ø%1 (M%2)").arg(hole).arg(Build::boltForHole(hole))};
+              int cur = 0;
+              for (int q = 0; q < 6; ++q) {
+                names << QString("M%1 (รู Ø%2)").arg(Ms[q]).arg(Ms[q] + (Ms[q] >= 12 ? 2 : 1));
+                if (std::abs(f.p(mk) - Ms[q]) < 0.01) cur = q + 1;
+              }
+              choice(QString(leg) == "a" ? "ขนาดพุก ขา A" : "ขนาดน็อต ขา B", names, cur, [mk, dk](Feature& g, int v) {
+                if (v <= 0) {
+                  g.P.remove(mk);
+                  return;
+                }
+                g.P[mk] = Ms[v - 1];
+                g.P[dk] = Ms[v - 1] + (Ms[v - 1] >= 12 ? 2 : 1);  // the holes made to suit
+              });
+            }
+            const Build::AngleBolts ab = Build::angleBolts(f);
+            pnum("พุกฝังลึก", "la", std::max(60.0, 8 * (ab.mA > 0 ? ab.mA : 12)), 20, 1000, 0, mm);
+            if (!f.S.contains("acw")) pnum("ความหนาชิ้นที่ขา B ยึด", "lg", 10, 1, 500, 0, mm);
+            QStringList parts;
+            if (ab.nA) parts << QString("พุก M%1 × %2 จำนวน %3 ตัว").arg(ab.mA).arg(ab.lenA).arg(ab.nA);
+            if (ab.nB)
+              parts << QString("%1 M%2 × %3 จำนวน %4 ชุด").arg(ab.through ? "น็อตทะลุเสา" : "น็อต + แหวน + หัวน็อต").arg(ab.mB).arg(ab.lenB).arg(ab.nB);
+            else if (f.S.contains("acw"))
+              parts << "ขา B: ไม่ได้เจาะเสา จึงไม่ใส่น็อต (เปิด 'เจาะรูเสาอลูมิเนียม' ด้านบน)";
+            info(parts.join(" · ") + " · นับในรายการอุปกรณ์ (BOM) ให้แล้ว · เลือกขนาดน็อตแล้วรูปรับตาม");
+          }
         }
         QLabel* fab = new QLabel("อยู่ในรายการผลิต (Cut list) เป็นชิ้นเหล็กฉาก พร้อมตำแหน่งรู/สลอตทุกรู · พิมพ์แบบผลิต PDF / ส่งออก DXF ได้ · ย้ายด้วยเครื่องมือย้าย/หมุน");
         fab->setObjectName("muted");

@@ -22,6 +22,7 @@ struct Mesh {
   QVector<int> face;                  // exports: per triangle, which face of the solid it came from (empty: not known)
   QVector<bool> flat;                 // exports: per face, whether it is flat
   QVector<int> surf;                  // exports: per face, the face of the solid it was cut from (empty: itself)
+  int group = -1;                     // exports: the part this piece belongs to (pieces of one part go out together)
 };
 
 // exports: a flat face with holes (a panel with windows) is cut into pieces without holes by straight lines

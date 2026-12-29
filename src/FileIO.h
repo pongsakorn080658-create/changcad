@@ -11,10 +11,12 @@
 
 namespace FileIO {
 
-// Export the visible bodies. fmt: step | iges | stl | dae | dxf3d | ifc | obj | glb | brep
+// Export the visible bodies. fmt: step | iges | stl | dae | dxf3d | dxfsolid | ifc | obj | glb | brep
+// dxfsolid: AutoCAD 3D solids (3DSOLID), one per solid · dae / dxf3d: SketchUp, one closed group per solid
 // assembled: put each part where it sits in the assembly instead of where it was modelled.
 bool exportModel(const Model& m, const QString& path, const QString& fmt, const QVector<int>& bodyIds, QString* err,
                  bool assembled = false);
+extern int lastSolids, lastMeshed;  // the last "dxfsolid" export: solids written, pieces that went as faces
 
 // Import a solid from STEP / IGES / STL / BREP.
 bool importShape(const QString& path, TopoDS_Shape& out, QString* err);

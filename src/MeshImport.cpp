@@ -1073,11 +1073,24 @@ bool writeDae(const QString& path, const QVector<Mesh>& parts, QString* err) {
     out << "</p></polylist></mesh></geometry>\n";
   }
   out << "</library_geometries>\n<library_visual_scenes><visual_scene id=\"Scene\" name=\"ChangCAD\">\n";
-  // every part keeps its place: its points are already where they are in the model (no node matrix)
-  for (int i = 0; i < parts.size(); ++i)
+  // every part keeps its place: its points are already where they are in the model (no node matrix). The pieces of one
+  // part (each a closed solid) are groups inside the part's group, so SketchUp sees each piece as a solid
+  auto pieceNode = [&](int i) {
     out << "<node id=\"n" << i << "\" name=\"" << xmlText(parts[i].name) << "\" type=\"NODE\"><instance_geometry url=\"#g" << i
         << "\"><bind_material><technique_common><instance_material symbol=\"surface\" target=\"#mat" << matOf.value(partKey(parts[i]))
         << "\"/></technique_common></bind_material></instance_geometry></node>\n";
+  };
+  for (int i = 0; i < parts.size();) {
+    int j = i + 1;
+    while (parts[i].group >= 0 && j < parts.size() && parts[j].group == parts[i].group) ++j;
+    if (j - i == 1) pieceNode(i);
+    else {
+      out << "<node id=\"p" << i << "\" name=\"" << xmlText(parts[i].name.section(" · ", 0, 0)) << "\" type=\"NODE\">\n";
+      for (int k = i; k < j; ++k) pieceNode(k);
+      out << "</node>\n";
+    }
+    i = j;
+  }
   out << "</visual_scene></library_visual_scenes>\n<scene><instance_visual_scene url=\"#Scene\"/></scene>\n</COLLADA>\n";
   out.flush();
   if (out.status() == QTextStream::Ok && file.commit()) return true;
@@ -1197,9 +1210,30 @@ bool writeDxf3d(const QString& path, const QVector<Mesh>& parts, QString* err) {
     }
     g(0, "ENDBLK"), g(8, "0");
   }
+  // the pieces of one part (each a closed solid) as blocks inside the part's block: SketchUp sees each piece as a solid
+  QVector<QPair<int, int>> runs;  // [first, last) pieces of each part
+  for (int i = 0; i < parts.size();) {
+    int j = i + 1;
+    while (parts[i].group >= 0 && j < parts.size() && parts[j].group == parts[i].group) ++j;
+    runs.push_back({i, j});
+    i = j;
+  }
+  QStringList outer;
+  for (const auto& r : runs) {
+    if (r.second - r.first == 1) {
+      outer << blocks[r.first];
+      continue;
+    }
+    const QString b = QString("G%1_%2").arg(r.first + 1, 3, 10, QChar('0')).arg(dxfName(parts[r.first].name.section(" · ", 0, 0))).left(31);
+    outer << b;
+    g(0, "BLOCK"), g(8, "0"), g(2, b), g(70, "0"), gn(10, 0), gn(20, 0), gn(30, 0), g(3, b);
+    for (int k = r.first; k < r.second; ++k) g(0, "INSERT"), g(8, "0"), g(62, "0"), g(2, blocks[k]), gn(10, 0), gn(20, 0), gn(30, 0);
+    g(0, "ENDBLK"), g(8, "0");
+  }
   g(0, "ENDSEC");
   g(0, "SECTION"), g(2, "ENTITIES");
-  for (int i = 0; i < parts.size(); ++i) g(0, "INSERT"), g(8, layerOf[i]), g(62, "256"), g(2, blocks[i]), gn(10, 0), gn(20, 0), gn(30, 0);
+  for (int k = 0; k < runs.size(); ++k)
+    g(0, "INSERT"), g(8, layerOf[runs[k].first]), g(62, "256"), g(2, outer[k]), gn(10, 0), gn(20, 0), gn(30, 0);
   g(0, "ENDSEC");
   g(0, "EOF");
   out.flush();

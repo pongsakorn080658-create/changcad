@@ -1553,7 +1553,11 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
           c = toolPoint(pos, levelPlane(toolZ(tp, cur)));
           z0 = c.Z();  // the level, or the height of the point snapped on a part (on top of a slab, a beam)
         }
-        if (steel) f.P["roll"] = tp.value("scol.roll", 0);
+        if (steel) {
+          f.P["roll"] = tp.value("scol.roll", 0);
+          f.P["anchor"] = tp.value("scol.av", 0);  // the point of the section on the clicked point (a corner, a face, ...)
+          f.P["ah"] = tp.value("scol.ah", 0);
+        }
       }
       f.p3 = {gp_Pnt(c.X(), c.Y(), z0), gp_Pnt(c.X(), c.Y(), z0 + H)};
       emit commit(f);
@@ -1566,6 +1570,8 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
         const double z0 = c.Z();
         Feature f = memberF(ts.value("alu.sec", "ALU 44.5x101.6x1.6"), {gp_Pnt(c.X(), c.Y(), z0), gp_Pnt(c.X(), c.Y(), z0 + tp.value("alu.h", 2400))}, "alu", "alu");
         f.P["roll"] = tp.value("alu.roll", 0);
+        f.P["anchor"] = tp.value("alu.anchor", 0);  // the point of the section on the clicked point
+        f.P["ah"] = tp.value("alu.ah", 0);
         emit commit(f);
         return true;
       }
@@ -1592,8 +1598,10 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
           return true;
         }
         Feature f = memberF(ts.value("sbeam.sec", "H 200x100x5.5x8"), pts, "beam", "steel");
-        const int anc = int(tp.value("sbeam.anc", -1));
-        f.P["anchor"] = anc >= 0 ? anc : standing ? 0 : 1;  // a plan: the top on the line · a drawn frame: its middle
+        // the point of the section picked to sit on the line (a drawn frame on a section / elevation: its middle)
+        const bool mid = standing && tp.value("sbeam.cadmid", 1) > 0.5;
+        f.P["anchor"] = mid ? 0 : tp.value("sbeam.av", 1);
+        f.P["ah"] = mid ? 0 : tp.value("sbeam.ah", 0);
         if (pts.size() >= 3 && pts.first().Distance(pts.last()) < 0.6) {
           pts.removeLast();
           f.p3 = pts;
@@ -1872,7 +1880,8 @@ void Viewer::buildClick(const gp_Pnt& p) {
     if (bpath.last().Distance(p) < 1e-6) return;
     bool steel = cur == Tool::SteelBeam;
     Feature f = memberF(steel ? ts.value("sbeam.sec", "H 200x100x5.5x8") : ts.value("beam.sec", "RECT 200x400"), {bpath.last(), p}, "beam", steel ? "steel" : "rc");
-    f.P["anchor"] = 1;
+    f.P["anchor"] = steel ? tp.value("sbeam.av", 1) : 1;  // the point of the section picked to be on the line
+    if (steel) f.P["ah"] = tp.value("sbeam.ah", 0);
     bpath = {p};
     emit commit(f);
     setStatus("ได้คานแล้ว · คลิกต่อเป็นคานช่วงถัดไป หรือ Enter / Esc จบ");
@@ -1895,6 +1904,7 @@ void Viewer::finishBuild(bool closed) {
       if (bpath.size() >= 2) {
         f = memberF(ts.value("alu.sec", "ALU 44.5x101.6x1.6"), bpath, "alu", "alu");
         f.P["anchor"] = tp.value("alu.anchor", 0);
+        f.P["ah"] = tp.value("alu.ah", 0);
         f.P["roll"] = tp.value("alu.roll", 0);
         if (closed && bpath.size() >= 3) f.P["closed"] = 1;
         ok = true;
@@ -1919,6 +1929,7 @@ void Viewer::finishBuild(bool closed) {
         if (ts.contains("cw.t")) f.S["t"] = ts.value("cw.t");
         for (const char* k : {"mrot", "mflip", "trot", "tflip", "nb", "last", "first", "corner", "sty", "lay"})
           if (tp.value(QString("cw.") + k) != 0) f.P[k] = tp.value(QString("cw.") + k);
+        if (!unit) f.P["en"] = tp.value("cw.en", 1);  // the bottom / top transoms notched at their ends (as set)
         ok = true;
       }
       break;
@@ -2218,13 +2229,14 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
 // default settings of the building tools
 void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
   tp = {{"col.h", 3000}, {"col.z0", 0}, {"col.auto", 1}, {"tcol.h", 3000}, {"tcol.z0", 0}, {"tcol.auto", 1}, {"scol.h", 3000}, {"scol.z0", 0}, {"scol.roll", 0},
-        {"beam.z", 3000}, {"sbeam.z", 3000}, {"sbeam.cad", 0}, {"sbeam.chain", 1}, {"sbeam.anc", -1}, {"sbeam.kind", 0}, {"truss.d", 800}, {"truss.p", 1000},
+        {"beam.z", 3000}, {"sbeam.z", 3000}, {"sbeam.cad", 0}, {"sbeam.chain", 1}, {"sbeam.cadmid", 1}, {"sbeam.av", 1}, {"sbeam.ah", 0},
+        {"scol.av", 0}, {"scol.ah", 0}, {"alu.ah", 0}, {"sbeam.kind", 0}, {"truss.d", 800}, {"truss.p", 1000},
         {"truss.web", 0}, {"truss.end", 1}, {"truss.down", 0}, {"plate.w", 300}, {"plate.h", 300}, {"plate.t", 12}, {"plate.e", 50},
         {"plate.bd", 16}, {"plate.bl", 300}, {"plate.nx", 2}, {"plate.ny", 2}, {"plate.rot", 0}, {"plate.bolts", 1},
         {"plate.center", 1}, {"slab.z", 3000}, {"slab.t", 150}, {"slab.bw", 0}, {"slab.bd", 0}, {"slab.auto", 1},
         {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
-        {"cw.gs", 200}, {"cw.br", 0}, {"ang.size", 10}, {"ang.h", 200}, {"ang.mode", 0}, {"ang.pair", 0}, {"ang.rot", 0}, {"ang.ov", 80}, {"ang.drill", 1}, {"ang.mdd", 14}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
+        {"cw.gs", 200}, {"cw.br", 0}, {"cw.en", 1}, {"ang.size", 10}, {"ang.h", 200}, {"ang.mode", 0}, {"ang.pair", 0}, {"ang.rot", 0}, {"ang.ov", 80}, {"ang.drill", 1}, {"ang.mdd", 14}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 3}, {"sheet.mode", 3}, {"acp.gf", 0}, {"sheet.gf", 0}, {"acp.gap", 2}, {"sheet.gap", 2},
         {"acp.spw", 1200}, {"acp.sph", 2400}, {"acp.sjw", 10}, {"acp.sfe", 25}, {"acp.sframe", 1}, {"acp.sfsp", 0},
         {"sheet.spw", 0}, {"sheet.sph", 0}, {"sheet.sjw", 10}, {"sheet.sfe", 0}, {"sheet.sframe", 0}, {"sheet.sfsp", 0},

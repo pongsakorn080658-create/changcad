@@ -156,6 +156,8 @@ struct Hole {
   QString face;
   double slot = 0;       // a slot: its length between the centres of its two ends (0 = round)
   bool slotAlong = false;  // the slot along the piece (else across it)
+  double deep = 0;         // a notch into one face only, this deep (0: right through)
+  bool fromMax = false;    // that face: the section's maximum side (x for a side one, y for a front one), else its minimum
   bool front = false;      // drilled through the front / back (section y): a circle seen from the front, off across x;
                            // else through the sides (section x): a circle seen from the side, off across y (depth)
 };

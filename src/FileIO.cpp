@@ -1,5 +1,6 @@
 // ChangCAD - import / export.
 #include "FileIO.h"
+#include "Sat.h"
 #include "Workshop.h"
 
 #include "Materials.h"
@@ -62,6 +63,8 @@
 
 namespace FileIO {
 
+int lastSolids = 0, lastMeshed = 0;
+
 static std::string nativePath(const QString& p) { return p.toUtf8().toStdString(); }
 
 static Quantity_Color qcol(const QColor& c) { return Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB); }
@@ -80,6 +83,22 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
   }
   std::string out = nativePath(path);
   try {
+    // CAD: every solid as a real 3DSOLID (exact faces and edges), on the part's layer, ready to edit further
+    if (fmt == "dxfsolid") {
+      QVector<Sat::Part> sp;
+      for (const auto& item : items) {
+        Sat::Part p;
+        p.name = item.first->name;
+        p.layer = item.first->layer.isEmpty() ? item.first->name : item.first->layer;
+        if (const Mat* mat = MatLib::get().find(item.first->mat)) p.color = mat->color;
+        p.shape = item.second;
+        sp.push_back(p);
+      }
+      Sat::Stats st;
+      const bool ok = Sat::writeDxf(path, sp, err, &st);
+      lastSolids = st.solids, lastMeshed = st.meshed;
+      return ok;
+    }
     if (fmt == "dae" || fmt == "ifc" || fmt == "dxf3d") {
       QHash<int,QString> type;
       if(fmt=="ifc") for(const Feature& f:m.feats) {
@@ -92,7 +111,9 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
       }
       QStringList classes;
       QVector<MeshImport::Mesh> parts;
+      int itemNo = 0;
       for (const auto& item : items) {
+        const int group = itemNo++;
         MeshImport::Mesh part;
         part.name = item.first->name;
         part.mat = item.first->mat;
@@ -116,7 +137,28 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
         mp.MinSize = 0.1;
         mp.InParallel = Standard_True;
         BRepMesh_IncrementalMesh mesh(own, mp);
-        for (TopExp_Explorer faces(own, TopAbs_FACE); faces.More(); faces.Next()) {
+        // the pieces: for IFC the part whole · for SketchUp each closed solid a group of its own inside the part's
+        // group (two pieces touching in one mesh would share faces and neither would count as a solid), loose faces
+        // one more
+        QVector<TopoDS_Shape> subs;
+        if (fmt == "ifc") subs << own;
+        else {
+          for (TopExp_Explorer ex(own, TopAbs_SOLID); ex.More(); ex.Next()) subs << ex.Current();
+          TopoDS_Compound rest;
+          BRep_Builder rb;
+          rb.MakeCompound(rest);
+          bool loose = false;
+          for (TopExp_Explorer ex(own, TopAbs_FACE, TopAbs_SOLID); ex.More(); ex.Next()) rb.Add(rest, ex.Current()), loose = true;
+          if (loose || subs.isEmpty()) subs << (subs.isEmpty() ? own : TopoDS_Shape(rest));
+        }
+        int made = 0;
+        for (int si = 0; si < subs.size(); ++si) {
+        MeshImport::Mesh piece = part;
+        piece.group = group;
+        if (subs.size() > 1) piece.name = part.name + QString(" · %1").arg(si + 1);
+        {
+        MeshImport::Mesh& part = piece;
+        for (TopExp_Explorer faces(subs[si], TopAbs_FACE); faces.More(); faces.Next()) {
           const auto& face = TopoDS::Face(faces.Current());
           TopLoc_Location loc;
           auto tri = BRep_Tool::Triangulation(face, loc);
@@ -138,12 +180,16 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
         MeshImport::weld(part);
         MeshImport::tidyForExport(part);
         MeshImport::splitHoledFaces(part);  // panels with windows: straight cuts, not lines corner to corner
-        if (part.tris.isEmpty()) {
+        }
+        if (piece.tris.isEmpty()) continue;
+        ++made;
+        classes<<type.value(item.first->id,"IFCBUILDINGELEMENTPROXY");
+        parts.push_back(std::move(piece));
+        }
+        if (!made) {
           if (err) *err = "สร้างผิวสามเหลี่ยมไม่ได้ / ไม่มีผิวสำหรับส่งออก: " + part.name;
           return false;
         }
-        classes<<type.value(item.first->id,"IFCBUILDINGELEMENTPROXY");
-        parts.push_back(std::move(part));
       }
       if(fmt=="ifc") return Workshop::ifc(path,parts,classes,err);
       if (fmt == "dxf3d") return MeshImport::writeDxf3d(path, parts, err);

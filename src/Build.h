@@ -101,7 +101,8 @@ struct CwTrOpt {
   bool flip = false;
   int gl = 0;
   double bite = 12;
-  bool any() const { return std::abs(rot) > 0.01 || flip || gl != 0; }
+  double off = 0;  // moved in (+, toward the building) / out (-, toward the glass), on top of the wall's setting
+  bool any() const { return std::abs(rot) > 0.01 || flip || gl != 0 || std::abs(off) > 0.01; }
 };
 struct CwCut {
   double zL = 0, zR = 0;  // centre height at the bay's left and right line (different = sloped)
@@ -143,7 +144,15 @@ struct CwSec {
   double w = 0, d = 0;          // the body's width across and depth behind the line
   double nose = 0, noseW = 0;   // the profile's own nose: how far it stands in front of the body, its width (0: none)
   bool turned = false;          // the nose was on the back: turned round to face the glass
+  int quarter = 0;              // drawn on its side: turned this many quarter turns to find its glass face (auto)
+  double dy = 0;                // moved in (+) / out (-) from the line (glass face put on the mullions', by hand)
+  // back to the profile as drawn: these loops = M (as drawn) + t, M a turn / mirror (row by row)
+  int mx[4] = {1, 0, 0, 1};
+  double tx = 0, ty = 0;
+  void turn(int q, bool flip);
+  QPointF toRaw(const QPointF& p) const;
 };
+void shiftSec(CwSec& s, double dy);
 bool cwSection(const QString& name, const Model& m, const Feature& f, double rot, bool flip, bool toGlass, bool detect, CwSec& out,
                QString* err = nullptr);
 
@@ -285,6 +294,19 @@ struct CwLayout {
   double nose = 0;                 // how far the nose (gb wide) stands in front of the members' face
   double noseM = 0, noseT = 0;     // the mullion's / transom's own nose drawn in its profile (0: none, one is added)
   bool turnM = false, turnT = false;  // that profile was turned round so its nose faces the glass
+  int quarterM = 0, quarterT = 0;     // drawn on its side: turned a quarter (auto) to face the glass
+  // the transoms in / out: talign puts a transom's own nose tip (its glass face) on the mullions' glass face, toff
+  // moves them all by hand (+ in toward the building); dyT the wall transom's shift as made
+  bool talign = true;
+  double toff = 0, dyT = 0;
+  double trShift(double secNose, double own) const;
+  // the bottom / top transoms notched on a face: en 0 none, 1 both, 2 bottom only, 3 top only; enf the face (0 bottom,
+  // 1 top, 2 the wall's edge side), enp 0 at each end (enl long) / 1 its whole length; ena / enb from the profile's
+  // front / back, enh deep (0: through that face's wall)
+  int en = 0, enf = 0, enp = 0;
+  double ena = 11, enb = 16, enl = 90, enh = 0;
+  // its outline on a transom's section as the wall makes it (x across the bar, y its depth); false: none there
+  bool endNotch(const CwSec& s, bool topEnd, double sideSign, QRectF& r, bool* full = nullptr, bool* bottomFace = nullptr) const;
   double ppW = 50, ppT = 3, capD = 15, gk = 3;  // stick cover: pressure plate width / thickness, cap depth, gasket
   double capFront() const { return gy + gt + gk + ppT + capD; }  // the cap's face in front of the mullion line
   // a transom's nose ends: notched to the mullion nose (four-sided) or at the mullion sides
@@ -488,6 +510,21 @@ struct AngleHole {
 void angleHoles(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB);
 // the same along the part as it is made (an angle on a mullion made from its far end: measured from there)
 void angleHolesPlaced(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB);
+// the bolts in an angle's holes (P "bolts" on/off): leg A anchors into what it sits on, leg B bolts through what it
+// holds (through the mullion when that is drilled). Size by hand (P "ma" / "mb", mm) or from the hole (Ø less the
+// clearance); anchor embedment P "la", the part held by leg B P "lg" thick
+struct AngleBolts {
+  int nA = 0, nB = 0;
+  double mA = 0, mB = 0;    // M size
+  double lenA = 0, lenB = 0;  // ordered length (rounded up to 10 mm)
+  bool through = false;     // leg B bolts go through a mullion
+};
+double boltForHole(double holeD);  // the largest standard bolt that goes through a hole this size
+// where a member's section sits on its line: P "anchor" up/down (0 middle, 1 top on the line, 2 bottom) and P "ah"
+// across (0 middle, 1 its left edge, 2 its right edge as seen looking along the line from its start; a post standing
+// up: as seen from above, on the plan), plus the offsets P "ox" / "oy". sx, sy: the shift of the section drawing
+void sectionAnchor(const Feature& f, const QRectF& box, double& sx, double& sy);
+AngleBolts angleBolts(const Feature& f);
 
 // ---------------------------------------------------------------- reinforcement steel inside a hollow profile
 // the free space inside a hollow section: its biggest chamber, in the section's own coordinates · false if solid

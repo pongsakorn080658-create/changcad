@@ -611,10 +611,8 @@ static Parts member(const Feature& f, const Model& m) {
   QVector<SkShape> loops;
   QRectF box;
   if (!section(f.s("sec"), m, &f, loops, box, &out.err)) return out;
-  int anchor = int(f.p("anchor", 0));
-  double sx = -box.center().x() + f.p("ox"), sy = -box.center().y() + f.p("oy");
-  if (anchor == 1) sy = -box.bottom() + f.p("oy");       // top of the section on the line (beams)
-  else if (anchor == 2) sy = -box.top() + f.p("oy");     // bottom on the line
+  double sx = 0, sy = 0;
+  sectionAnchor(f, box, sx, sy);  // which point of the section is on the line (top middle for beams, ...)
   QVector<SkShape> sec;
   for (const SkShape& s : loops) sec.push_back(moved(s, sx, sy));
   QVector<SkShape> env{rectS(box.left() + sx, box.top() + sy, box.width(), box.height())};
@@ -1007,6 +1005,79 @@ static double widthAt(const QVector<QVector<QPointF>>& polys, double y, double* 
   return b > a ? b - a : 0;
 }
 
+void shiftSec(CwSec& s, double dy) {
+  if (std::abs(dy) < 1e-6) return;
+  for (SkShape& sh : s.loops) sh = moved(sh, 0, dy);
+  s.dy += dy;
+  s.ty += dy;
+}
+
+void CwSec::turn(int q, bool flip) {
+  // as turnFlip: x mirrored first, then turned a quarter (x, y) -> (-y, x) q times
+  if (flip) mx[0] = -mx[0], mx[1] = -mx[1];
+  q = ((q % 4) + 4) % 4;
+  for (int k = 0; k < q; ++k) {
+    const int a = mx[0], b = mx[1];
+    mx[0] = -mx[2], mx[1] = -mx[3], mx[2] = a, mx[3] = b;
+  }
+}
+
+QPointF CwSec::toRaw(const QPointF& p) const {
+  // the map is a turn / mirror: its inverse is its transpose
+  const double x = p.x() - tx, y = p.y() - ty;
+  return {mx[0] * x + mx[2] * y, mx[1] * x + mx[3] * y};
+}
+
+// the points where a line across (y fixed) meets the section's outlines, in order
+static QVector<double> crossings(const QVector<SkShape>& loops, double y) {
+  QVector<double> xs;
+  for (const SkShape& sh : loops) {
+    const QVector<QPointF> p = skPoints(sh);
+    for (int i = 0, j = p.size() - 1; i < p.size(); j = i++) {
+      const QPointF& u = p[j];
+      const QPointF& v = p[i];
+      if ((u.y() > y) == (v.y() > y)) continue;
+      xs << u.x() + (v.x() - u.x()) * (y - u.y()) / (v.y() - u.y());
+    }
+  }
+  std::sort(xs.begin(), xs.end());
+  return xs;
+}
+
+bool CwLayout::endNotch(const CwSec& s, bool topEnd, double sideSign, QRectF& r, bool* full, bool* bottomFace) const {
+  if (unit || en <= 0 || (en == 2 && topEnd) || (en == 3 && !topEnd) || s.loops.isEmpty()) return false;
+  QRectF bx;
+  for (const SkShape& sh : s.loops)
+    for (const QPointF& p : skPoints(sh)) bx = bx.isNull() ? QRectF(p, QSizeF(1e-9, 1e-9)) : bx.united(QRectF(p, QSizeF(1e-9, 1e-9)));
+  const double ya = bx.top() + ena, yb = bx.bottom() - enb;
+  if (yb - ya < 1) return false;
+  // which face: the section's x runs down the bar when the wall's side is + (its x is -Z)
+  const bool bottom = enf == 0 || (enf == 2 && !topEnd);
+  const bool fromMax = bottom == (sideSign > 0);
+  double h = enh;
+  if (h <= 0) {
+    // through that face's wall: from the face in to the wall's inner side, the middle of what is found across
+    QVector<double> d;
+    for (int k = 0; k < 9; ++k) {
+      const QVector<double> xs = crossings(s.loops, ya + (k + 0.5) * (yb - ya) / 9);
+      if (xs.size() < 2) continue;
+      d << (fromMax ? bx.right() - xs[xs.size() - 2] : xs[1] - bx.left());
+    }
+    std::sort(d.begin(), d.end());
+    h = d.isEmpty() ? 3 : d[d.size() / 2] + 0.5;
+  }
+  h = std::clamp(h, 0.5, bx.width());
+  r = fromMax ? QRectF(QPointF(bx.right() - h, ya), QPointF(bx.right() + 1, yb)) : QRectF(QPointF(bx.left() - 1, ya), QPointF(bx.left() + h, yb));
+  if (full) *full = enp == 1;
+  if (bottomFace) *bottomFace = bottom;
+  return true;
+}
+
+double CwLayout::trShift(double secNose, double own) const {
+  const double a = talign && !unit && secNose > 0.5 && nose > 0.5 ? secNose - nose : 0;
+  return a + toff + own;
+}
+
 bool cwSection(const QString& name, const Model& m, const Feature& f, double rot, bool flip, bool toGlass, bool detect, CwSec& out,
                QString* err) {
   out = CwSec();
@@ -1023,24 +1094,29 @@ bool cwSection(const QString& name, const Model& m, const Feature& f, double rot
   if ((q % 4 != 0) || flip) {
     for (SkShape& sh : l) sh = turnFlip(sh, q, flip);
     b = boxOf(l);
+    out.turn(q, flip);
   }
   // a nose: the part at the front (or back) narrower than the body, from its tip to where the section gets full width
-  double dF = 0, dB = 0;
-  if (detect && b.height() > 6 && b.width() > 1) {
-    QVector<QVector<QPointF>> polys;
-    for (const SkShape& sh : l) polys.push_back(skPoints(sh));
-    const double W = b.width(), full = 0.8 * W, H = b.height();
+  // (wF / wB: the nose's widest over the body's width - a real nose is narrow)
+  auto noses = [&](const QVector<SkShape>& ls, const QRectF& bx, double& front, double& back, double* wF = nullptr, double* wB = nullptr) {
+    front = back = 0;
+    if (wF) *wF = 1;
+    if (wB) *wB = 1;
+    if (bx.height() <= 6 || bx.width() <= 1) return;
+    QVector<QVector<QPointF>> ps;
+    for (const SkShape& sh : ls) ps.push_back(skPoints(sh));
+    const double W = bx.width(), full = 0.8 * W, H = bx.height();
     const int n = std::clamp(int(H / 0.25), 40, 2400);
-    auto depth = [&](bool front) {
-      auto yAt = [&](double t) { return front ? b.top() + t : b.bottom() - t; };
+    auto depth = [&](bool fr) {
+      auto yAt = [&](double t) { return fr ? bx.top() + t : bx.bottom() - t; };
       double t0 = 0;
       for (int k = 0; k < n; ++k) {
         const double t = (k + 0.5) * H / n;
-        if (widthAt(polys, yAt(t)) >= full) {
+        if (widthAt(ps, yAt(t)) >= full) {
           double a = t0, c = t;  // narrow at a, full at c: find the step
           for (int it = 0; it < 30; ++it) {
             const double mid = (a + c) / 2;
-            (widthAt(polys, yAt(mid)) >= full ? c : a) = mid;
+            (widthAt(ps, yAt(mid)) >= full ? c : a) = mid;
           }
           return c;
         }
@@ -1048,14 +1124,53 @@ bool cwSection(const QString& name, const Model& m, const Feature& f, double rot
       }
       return 0.0;
     };
-    dF = depth(true);
-    dB = depth(false);
-    if (dF > H * 0.6) dF = 0;  // not a nose: a narrow profile all through
-    if (dB > H * 0.6) dB = 0;
+    auto widest = [&](bool fr, double d) {
+      double w = 0;
+      for (int k = 0; k < 40; ++k) w = std::max(w, widthAt(ps, fr ? bx.top() + (k + 0.5) * d / 40 : bx.bottom() - (k + 0.5) * d / 40));
+      return w / W;
+    };
+    front = depth(true);
+    back = depth(false);
+    if (front > H * 0.6) front = 0;  // not a nose: a narrow profile all through
+    if (back > H * 0.6) back = 0;
+    if (wF && front > 0) *wF = widest(true, front);
+    if (wB && back > 0) *wB = widest(false, back);
+  };
+  double dF = 0, dB = 0;
+  if (detect && b.height() > 6 && b.width() > 1) {
+    double wF = 1, wB = 1;
+    noses(l, b, dF, dB, &wF, &wB);
+    // the glass side found first: a profile drawn on its side (no narrow nose at its front or back, one at a side) is
+    // turned a quarter, the way that puts its nose to the glass
+    auto strong = [](double d, double w) { return d >= 3 && w <= 0.6; };
+    if (toGlass && !strong(dF, wF) && !strong(dB, wB)) {
+      int best = 0;
+      double bF = 0, bB = 0;
+      QVector<SkShape> bl;
+      QRectF bb;
+      for (int qq : {1, 3}) {
+        QVector<SkShape> t = l;
+        for (SkShape& sh : t) sh = turnFlip(sh, qq, false);
+        const QRectF tb = boxOf(t);
+        double f2 = 0, b2 = 0, w2f = 1, w2b = 1;
+        noses(t, tb, f2, b2, &w2f, &w2b);
+        const bool front = strong(f2, w2f) && f2 > b2 + 2;
+        if (front || (!best && strong(b2, w2b) && b2 > f2 + 2)) best = qq, bF = f2, bB = b2, bl = t, bb = tb;
+        if (front) break;
+      }
+      if (best) {
+        l = bl, b = bb, dF = bF, dB = bB;
+        out.quarter = best;
+        out.turn(best, false);
+      }
+    }
+    QVector<QVector<QPointF>> polys;
+    for (const SkShape& sh : l) polys.push_back(skPoints(sh));
     if (toGlass && dB >= 3 && dB > dF + 2) {
       // drawn the other way round: turn it so its nose faces the glass
       for (SkShape& sh : l) sh = turnFlip(sh, 2, true);  // y -> -y
       b = boxOf(l);
+      out.turn(2, true);
       std::swap(dF, dB);
       polys.clear();
       for (const SkShape& sh : l) polys.push_back(skPoints(sh));
@@ -1068,6 +1183,7 @@ bool cwSection(const QString& name, const Model& m, const Feature& f, double rot
   }
   const double dx = -b.center().x(), dy = -(b.top() + out.nose);
   for (const SkShape& sh : l) out.loops.push_back(moved(sh, dx, dy));
+  out.tx = dx, out.ty = dy;
   out.w = b.width();
   out.d = b.height() - out.nose;
   return true;
@@ -1085,6 +1201,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       c.dM = s.d;
       c.noseM = s.nose;
       c.turnM = s.turned;
+      c.quarterM = s.quarter;
       if (s.nose > 0) c.gb = s.noseW;  // the glass edge and the transoms' notch go by the nose drawn
     }
     c.wallT = f.s("t", "TR 65x100x2.2");
@@ -1093,6 +1210,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       c.dT = s.d;
       c.noseT = s.nose;
       c.turnT = s.turned;
+      c.quarterT = s.quarter;
     }
   }
   const double sp = std::max(200.0, f.p("sp", 1500)), fh = std::max(500.0, f.p("fh", 3500));
@@ -1139,6 +1257,7 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
       ch.opt.flip = q[6].trimmed().toInt() != 0;
       ch.opt.gl = std::clamp(q[7].trimmed().toInt(), 0, 2);
       ch.opt.bite = std::max(0.0, q[8].trimmed().toDouble());
+      if (q.size() > 9) ch.opt.off = std::clamp(q[9].trimmed().toDouble(), -500.0, 500.0);
     }
     c.changes.push_back(ch);
     const QString name = ch.prof.isEmpty() ? c.wallT : ch.prof;
@@ -1217,6 +1336,17 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   // the nose: up to the glass's back (four-sided), through the joint to the pressure plate (cover)
   // (a mullion with its own nose: the transoms without one get one as deep)
   c.nose = c.unit || c.gb < 1 ? 0 : c.noseM > 0 ? c.noseM : c.sty == 1 ? c.gy + c.gt + c.gk : std::max(0.0, c.gy);
+  // the transoms in / out: their glass face (own nose's tip) on the mullions' (auto), then moved by hand
+  c.en = std::clamp(int(std::lround(f.p("en", 0))), 0, 3);
+  c.enf = std::clamp(int(std::lround(f.p("enf", 0))), 0, 2);
+  c.enp = std::clamp(int(std::lround(f.p("enp", 0))), 0, 1);
+  c.ena = std::max(0.0, f.p("ena", 11));
+  c.enb = std::max(0.0, f.p("enb", 16));
+  c.enl = std::max(1.0, f.p("enl", 90));
+  c.enh = std::max(0.0, f.p("enh", 0));
+  c.talign = f.p("talign", 1) > 0.5;
+  c.toff = std::clamp(f.p("toff", 0), -500.0, 500.0);
+  c.dyT = c.trShift(c.noseT, 0);
   c.gs = f.p("gs", c.unit ? 250 : 200);
   c.ba = std::max(30.0, f.p("ba", 100));
   c.bt = std::clamp(f.p("bt", 8), 2.0, 40.0);
@@ -2453,10 +2583,11 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
   const CwLayout c = curtainLayout(f, m);
   // the sections as the wall sets them (turned, flipped, a nose drawn in a mullion / transom facing the glass), the
   // body's front face on the line
-  auto placed = [&](const QString& name, double rot, bool flip, QVector<SkShape>& l, QRectF& b, bool member = true) {
+  auto placed = [&](const QString& name, double rot, bool flip, QVector<SkShape>& l, QRectF& b, bool member = true, double trOff = NAN) {
     if (member) {
       CwSec s;
       if (!cwSection(name, m, f, rot, flip, f.p("nauto", 1) > 0.5, !c.unit, s)) return false;
+      if (!std::isnan(trOff)) shiftSec(s, c.trShift(s.nose, trOff));  // a transom: moved in / out as the wall sets it
       l = s.loops;
       b = QRectF();
       for (const SkShape& sh : l)
@@ -2560,7 +2691,8 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
     if (!curtainTransomAt(f, m, s, z, sd, bay, cut) || sd != i) continue;
     QVector<SkShape> lt;
     QRectF bt;
-    if (!placed(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, f.p("trot") + cut.opt.rot, (f.p("tflip") > 0.5) != cut.opt.flip, lt, bt))
+    if (!placed(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, f.p("trot") + cut.opt.rot, (f.p("tflip") > 0.5) != cut.opt.flip, lt, bt, true,
+                cut.opt.off))
       return fail("อ่านหน้าตัดทรานซัมไม่ได้");
     QRectF hole;
     if (!hollowOf(lt, hole)) return fail("หน้าตัดทรานซัมนี้ตัน ไม่มีช่องให้ใส่เหล็กเสริม");
@@ -2605,7 +2737,10 @@ void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, con
   }
   if (std::abs(z1 - org) > 0.05 || !prof.trimmed().isEmpty() || opt.any()) {
     QString e = QString("%1|%2|%3|%4|%5").arg(side).arg(bay).arg(QString::number(org, 'f', 1), QString::number(z1, 'f', 1), prof.trimmed());
-    if (opt.any()) e += QString("|%1|%2|%3|%4").arg(QString::number(opt.rot, 'f', 0)).arg(opt.flip ? 1 : 0).arg(opt.gl).arg(QString::number(opt.bite, 'f', 1));
+    if (opt.any()) {
+      e += QString("|%1|%2|%3|%4").arg(QString::number(opt.rot, 'f', 0)).arg(opt.flip ? 1 : 0).arg(opt.gl).arg(QString::number(opt.bite, 'f', 1));
+      if (std::abs(opt.off) > 0.01) e += "|" + QString::number(opt.off, 'f', 1);
+    }
     keep << e;
   }
   if (keep.isEmpty()) f.S.remove("to");
@@ -3794,6 +3929,50 @@ static TopoDS_Shape angleBracketMade(const gp_Pnt& heel, const gp_Dir& u1, const
   return op.IsDone() && !op.HasErrors() ? op.Shape() : body;
 }
 
+void sectionAnchor(const Feature& f, const QRectF& box, double& sx, double& sy) {
+  const int av = int(std::lround(f.p("anchor", 0))), ah = int(std::lround(f.p("ah", 0)));
+  sy = (av == 1 ? -box.bottom() : av == 2 ? -box.top() : -box.center().y()) + f.p("oy");
+  // the section's x runs to the left of the line looking along it (a post: x is east, looking down on the plan)
+  bool post = false;
+  if (f.p3.size() >= 2) {
+    const gp_Vec d(f.p3[0], f.p3[1]);
+    post = d.Magnitude() > 1e-9 && std::abs(d.Z()) / d.Magnitude() > 0.999;
+  }
+  const double leftEdge = post ? -box.left() : -box.right(), rightEdge = post ? -box.right() : -box.left();
+  sx = (ah == 1 ? leftEdge : ah == 2 ? rightEdge : -box.center().x()) + f.p("ox");
+}
+
+double boltForHole(double holeD) {
+  static const double M[] = {24, 20, 16, 14, 12, 10, 8, 6, 5, 4};
+  for (double m : M)
+    if (m <= holeD - (m >= 12 ? 2 : 1) + 1e-6) return m;
+  return 4;
+}
+
+AngleBolts angleBolts(const Feature& f) {
+  AngleBolts r;
+  if (f.p("bolts", 1) < 0.5) return r;
+  QVector<AngleHole> ha, hb;
+  angleHoles(f, ha, hb);
+  const double t = std::max(1.0, f.p("t", 8));
+  auto up10 = [](double v) { return std::ceil(v / 10 - 1e-9) * 10; };
+  if (!ha.isEmpty()) {
+    r.nA = ha.size();
+    r.mA = f.p("ma") > 0.5 ? f.p("ma") : boltForHole(ha[0].d);
+    r.lenA = up10(std::max(40.0, f.p("la", std::max(60.0, 8 * r.mA))) + t + 3 + 1.3 * r.mA);
+  }
+  const bool onMullion = f.S.contains("acw"), drilled = onMullion && f.p("mdrill", 1) > 0.5 && f.p("mw") > 1;
+  if (!hb.isEmpty() && (!onMullion || drilled)) {
+    r.nB = hb.size();
+    r.mB = f.p("mb") > 0.5 ? f.p("mb") : boltForHole(hb[0].d);
+    if (drilled) r.mB = std::min(r.mB, boltForHole(f.p("mdd", hb[0].d)));
+    r.through = drilled;
+    const double grip = drilled ? f.p("mw") + 2 * t : t + std::max(1.0, f.p("lg", 10));
+    r.lenB = up10(grip + 0.2 * r.mB + 0.8 * r.mB + 0.5 * r.mB + (drilled ? 0.2 * r.mB + 0.8 * r.mB : 0));
+  }
+  return r;
+}
+
 void angleHolesPlaced(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB) {
   angleHoles(f, legA, legB);
   if (f.p("aflip") < 0.5) return;
@@ -4241,6 +4420,8 @@ static Parts curtain(const Feature& f, const Model& m) {
     out.err = "ทรานซัม: " + e2;
     return out;
   }
+  const CwSec ct0 = ct;
+  shiftSec(ct, c.trShift(ct.nose, 0));  // in / out: its glass face on the mullions', then as moved by hand
   // sections turned / flipped as set by the user (e.g. a profile drawn on its side, or for the other hand)
   auto turnAll = [&](QVector<SkShape>& loops, QRectF& box, double deg, bool flip) {
     int q = int(std::lround(deg / 90.0));
@@ -4256,12 +4437,13 @@ static Parts curtain(const Feature& f, const Model& m) {
   const QVector<SkShape>& secM = cm.loops;
   // a profile given to one transom: its section as the wall's transom is set (turned, flipped), front face on the line
   QMap<QString, CwSec> secCache;
-  auto secOf = [&](const QString& name, double rot = 0, bool flip = false) -> const CwSec& {
-    const QString key = CwLayout::trKey(name, rot, flip);
+  auto secOf = [&](const QString& name, double rot = 0, bool flip = false, double off = 0) -> const CwSec& {
+    const QString key = CwLayout::trKey(name, rot, flip) + QString("|o%1").arg(off, 0, 'f', 1);
     auto it = secCache.find(key);
     if (it != secCache.end()) return it.value();
     CwSec s;
-    if (!cwSection(name, m, f, f.p("trot") + rot, (f.p("tflip") > 0.5) != flip, toGlass, !unit, s)) s = ct;
+    if (!cwSection(name, m, f, f.p("trot") + rot, (f.p("tflip") > 0.5) != flip, toGlass, !unit, s)) s = ct0;
+    shiftSec(s, c.trShift(s.nose, off));
     return secCache.insert(key, s).value();
   };
   const gp_Dir Z = f.pl.n;
@@ -4430,12 +4612,13 @@ static Parts curtain(const Feature& f, const Model& m) {
       TopoDS_Shape face = sectionFace({rectS(x0, y0, x1 - x0, y1 - y0, 0)}, pl);
       return face.IsNull() ? TopoDS_Shape() : BRepPrimAPI_MakePrism(face, run).Shape();
     };
-    auto withNose = [&](const TopoDS_Shape& bar, const Plane3& pl, const gp_Vec& run) {
-      if (c.nose < 0.5 || bar.IsNull()) return bar;
+    // (back: where the bar's body starts, moved in / out: the nose runs from the glass to it)
+    auto withNose = [&](const TopoDS_Shape& bar, const Plane3& pl, const gp_Vec& run, double back = 0) {
+      if (c.nose < 0.5 || bar.IsNull() || back <= -c.nose + 0.5) return bar;
       QElapsedTimer nt;
       nt.start();
       struct Acc { QElapsedTimer& t; qint64& a; ~Acc() { a += t.elapsed(); } } acc{nt, tNose};
-      TopoDS_Shape n = rectPrism(pl, run, -c.gb / 2, c.gb / 2, -c.nose, 0);
+      TopoDS_Shape n = rectPrism(pl, run, -c.gb / 2, c.gb / 2, -c.nose, std::max(0.0, back));
       if (n.IsNull()) return bar;
       BRepAlgoAPI_Fuse op(bar, n);
       return op.HasErrors() ? bar : op.Shape();
@@ -4604,16 +4787,16 @@ static Parts curtain(const Feature& f, const Model& m) {
       const double this_m0 = c.transomFrom(S, k), this_m1 = c.transomTo(S, k);
       if (this_m1 - this_m0 < 1) continue;
       // a straight or sloped member from mullion to mullion, centred at zL / zR on the bay lines
-      auto member = [&](const CwCut& cut) {
+      auto member = [&](const CwCut& cut, int endOf) {
         if (cut.byVent || cut.gone) return;  // the window's outer frame is there / taken out (an opening)
-        const bool turned = std::abs(cut.opt.rot) > 0.01 || cut.opt.flip;
-        const CwSec& cs = cut.prof.isEmpty() && !turned ? ct : secOf(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, cut.opt.rot, cut.opt.flip);
+        const bool turned = std::abs(cut.opt.rot) > 0.01 || cut.opt.flip || std::abs(cut.opt.off) > 0.01;
+        const CwSec& cs = cut.prof.isEmpty() && !turned ? ct : secOf(cut.prof.isEmpty() ? f.s("t", "TR 65x100x2.2") : cut.prof, cut.opt.rot, cut.opt.flip, cut.opt.off);
         const QVector<SkShape>& sec = cs.loops;
         const double slope = (cut.zR - cut.zL) / (s1 - s0);
         // ending on a corner post with the mitre: the bar (nose and all) runs on to the corner line, cut there to meet
         // the other side's transom, and notched round the post
         double r0 = 0, r1 = 0;
-        const double ylo = -std::max(cs.nose, c.nose) - 2, yhi = cs.d + 2;
+        const double ylo = std::min(cs.dy - cs.nose, -c.nose) - 2, yhi = cs.dy + cs.d + 2;
         const bool mt0 = cut.kind < 2 && c.mitreReach(i, k, true, ylo, yhi, r0), mt1 = cut.kind < 2 && c.mitreReach(i, k, false, ylo, yhi, r1);
         const double m0 = mt0 ? std::min(this_m0, r0 - 2) : this_m0, m1 = mt1 ? std::max(this_m1, r1 + 2) : this_m1;
         const double za = cut.zL + slope * (m0 - s0), zb = cut.zL + slope * (m1 - s0);
@@ -4643,7 +4826,7 @@ static Parts curtain(const Feature& f, const Model& m) {
         // added, no nose run on (the glass is not held on it)
         const bool behind = cut.opt.gl == 1 && !c.unit;
         const QByteArray key = "tr:" + loopsKey(sec) +
-                               numKey({cs.nose, cs.d, cs.w, c.nose, c.gb, side, slope, m1 - m0, nE0 - m0, nE1 - m0, xT.Z(), ax.Z(), behind ? 1.0 : 0.0});
+                               numKey({cs.nose, cs.d, cs.w, c.nose, c.gb, side, slope, m1 - m0, nE0 - m0, nE1 - m0, xT.Z(), ax.Z(), behind ? 1.0 : 0.0, cs.dy});
         QElapsedTimer bt;
         bt.start();
         ++nBar;
@@ -4666,8 +4849,8 @@ static Parts curtain(const Feature& f, const Model& m) {
               TopoDS_Shape longBar = BRepPrimAPI_MakePrism(fn, gp_Vec(q0, q1)).Shape();
               const double zr = cs.w + cs.d + std::abs(zn1 - zn0) + 200, zc = (zn0 + zn1) / 2;
               TopTools_ListOfShape tools;
-              if (n0 < m0 - 0.05) tools.Append(boxAt(A, dd, nn, n0 - 5, m0, 0, cs.d + 50, zc - zr, zc + zr));
-              if (n1 > m1 + 0.05) tools.Append(boxAt(A, dd, nn, m1, n1 + 5, 0, cs.d + 50, zc - zr, zc + zr));
+              if (n0 < m0 - 0.05) tools.Append(boxAt(A, dd, nn, n0 - 5, m0, cs.dy, cs.dy + cs.d + 50, zc - zr, zc + zr));
+              if (n1 > m1 + 0.05) tools.Append(boxAt(A, dd, nn, m1, n1 + 5, cs.dy, cs.dy + cs.d + 50, zc - zr, zc + zr));
               TopTools_ListOfShape args;
               args.Append(longBar);
               BRepAlgoAPI_Cut op;
@@ -4684,12 +4867,40 @@ static Parts curtain(const Feature& f, const Model& m) {
           const gp_Pnt q1 = A.Translated(gp_Vec(dd) * n1 + gp_Vec(Z) * (cut.zL + slope * (n1 - s0)));
           Plane3 pn = pl;
           pn.o = q0;
-          bar = withNose(bar, pn, gp_Vec(q0, q1));
+          bar = withNose(bar, pn, gp_Vec(q0, q1), cs.dy);
         }
         return bar;
         });
         tBar += bt.restart();
         if (bar.IsNull()) return;
+        // the top / bottom transom: notched on a face at each end (dropped onto the cleats), or a leg routed off its
+        // whole length
+        QRectF nr;
+        bool nFull = false;
+        if (endOf != 0 && cut.kind == 0 && !behind && c.endNotch(cs, endOf > 0, side, nr, &nFull)) {
+          const TopoDS_Shape uncut = bar;
+          const double L = std::min(c.enl, (m1 - m0) / 2);
+          bar = instanced(key + "|en:" + numKey({nr.left(), nr.top(), nr.right(), nr.bottom(), nFull ? 1.0 : 0.0, L}), p0, dd, nn, Z, [&] {
+            auto sweep = [&](double a0, double a1) {
+              Plane3 pb = pl;
+              pb.o = A.Translated(gp_Vec(dd) * a0 + gp_Vec(Z) * (cut.zL + slope * (a0 - s0)));
+              return rectPrism(pb, gp_Vec(dd) * (a1 - a0) + gp_Vec(Z) * (slope * (a1 - a0)), nr.left(), nr.right(), nr.top(), nr.bottom());
+            };
+            TopTools_ListOfShape args, tools;
+            args.Append(uncut);
+            if (nFull) {
+              tools.Append(sweep(std::min(m0, nE0) - 2, std::max(m1, nE1) + 2));
+            } else {
+              tools.Append(sweep(m0 - 2, m0 + L));
+              tools.Append(sweep(m1 - L, m1 + 2));
+            }
+            BRepAlgoAPI_Cut op;
+            op.SetArguments(args);
+            op.SetTools(tools);
+            op.Build();
+            return op.IsDone() && !op.HasErrors() ? op.Shape() : uncut;
+          });
+        }
         // stick cover: plate and cap between the mullions' caps (not where the glass runs on past)
         if (c.sty == 1 && cut.opt.gl != 1) {
           const double e = c.ppW / 2 + 2;
@@ -4774,7 +4985,8 @@ static Parts curtain(const Feature& f, const Model& m) {
       for (int bnd = 0; bnd < c.bands(); ++bnd) {
         const QVector<CwCut> cs = c.cuts(i, k, unit ? bnd : -1);
         tCuts += cu.restart();
-        for (const CwCut& cut : cs) member(cut);
+        // (the bottom one and the top one of the bay: the wall's bottom / top transoms)
+        for (int j = 0; j < cs.size(); ++j) member(cs[j], unit ? 0 : j == 0 ? -1 : j + 1 == cs.size() ? 1 : 0);
         cu.restart();
       }
       // short uprights splitting a cell left / right: the transom's section standing between the cell's transoms (one
@@ -6655,19 +6867,38 @@ static Parts quickPart(const Feature& f) {
     QVector<AngleHole> ha, hb;
     angleHolesPlaced(f, ha, hb);
     out.a = angleBracket(pl.o, X, Y, Z, a, b, t, h, ha, hb);
-    // held to a mullion and drilled through it: the bolt through the mullion, a nut each side
-    const double mw = f.p("mw");
-    if (!out.a.IsNull() && f.S.contains("acw") && f.p("mdrill", 1) > 0.5 && mw > 1) {
-      QVector<TopoDS_Shape> v{out.a};
-      for (const AngleHole& q : hb) {
-        const double bd = std::max(4.0, std::min(q.d, f.p("mdd", q.d)) - 2);
-        const double reach = mw + 2 * t;
-        const gp_Pnt c = pl.o.Translated(gp_Vec(Y) * q.x + gp_Vec(Z) * q.z + gp_Vec(X) * (t + 12));
-        const gp_Dir in(-gp_Vec(X));
-        v << cylAt(c, in, bd / 2, reach + 24);
-        v << cylAt(c, in, bd * 0.9, 10) << cylAt(c.Translated(gp_Vec(in) * (reach + 14)), in, bd * 0.9, 10);
-      }
-      out.a = compound(v);
+    // the bolts in its holes (a part of their own): anchors down through leg A into what it sits on, a washer and
+    // nut on top · bolts through leg B and what it holds (the mullion when drilled: a nut each side), head beyond it
+    const AngleBolts ab = angleBolts(f);
+    if (!out.a.IsNull() && (ab.nA || ab.nB)) {
+      QVector<TopoDS_Shape> v;
+      auto washerNut = [&](const gp_Pnt& c, const gp_Dir& n, const gp_Dir& x, double M) {
+        const double w = std::max(1.5, 0.2 * M);
+        v << cylAt(c, n, M, w) << hexPrism(c.Translated(gp_Vec(n) * w), n, x, 1.6 * M, 0.8 * M);
+        return w + 0.8 * M;
+      };
+      if (ab.nA)
+        for (const AngleHole& q : ha) {
+          const double M = ab.mA, emb = std::max(40.0, f.p("la", std::max(60.0, 8 * M)));
+          const gp_Pnt top = pl.o.Translated(gp_Vec(X) * q.x + gp_Vec(Z) * q.z + gp_Vec(Y) * t);
+          const double over = washerNut(top, Y, X, M);
+          v << cylAt(top.Translated(gp_Vec(Y) * -(t + emb)), Y, M / 2, t + emb + over + 0.5 * M);
+        }
+      if (ab.nB)
+        for (const AngleHole& q : hb) {
+          const double M = ab.mB;
+          const double grip = ab.through ? f.p("mw") + 2 * t : t + std::max(1.0, f.p("lg", 10));
+          const gp_Pnt in = pl.o.Translated(gp_Vec(Y) * q.x + gp_Vec(Z) * q.z + gp_Vec(X) * t);  // leg B's inner face
+          const gp_Dir out_{gp_Vec(X)}, back{-gp_Vec(X)};
+          const double over = washerNut(in, out_, Y, M);
+          const gp_Pnt far_ = in.Translated(gp_Vec(back) * grip);  // beyond what it holds
+          double tail = 0;
+          if (ab.through) tail = washerNut(far_, back, Y, M);
+          else v << hexPrism(far_, back, Y, 1.6 * M, 0.7 * M), tail = 0.7 * M;
+          v << cylAt(far_.Translated(gp_Vec(back) * (ab.through ? tail + 0.5 * M : 0)), out_, M / 2,
+                     grip + over + 0.5 * M + (ab.through ? tail + 0.5 * M : 0));
+        }
+      out.b = compound(v);
     }
   } else if (k == "pip") {
     double d = std::max(12.0, f.p("d", 30)), gap = std::max(0.3, f.p("gap", 0.5));

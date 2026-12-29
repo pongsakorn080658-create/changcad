@@ -809,8 +809,9 @@ QWidget* MainWindow::buildHeader() {
   ex->addAction("STEP (.step) – ส่งต่อโปรแกรม CAD", this, [this] { exportFile("step"); });
   ex->addAction("IGES (.igs)", this, [this] { exportFile("iges"); });
   ex->addAction("STL (.stl) – พิมพ์ 3D", this, [this] { exportFile("stl"); });
-  ex->addAction("SketchUp · COLLADA (.dae)", this, [this] { exportFile("dae"); });
-  ex->addAction("SketchUp Pro / CAD · DXF 3 มิติ (.dxf) – ตำแหน่งตรงเดิม", this, [this] { exportFile("dxf3d"); });
+  ex->addAction("AutoCAD / CAD · โซลิด 3 มิติ (.dxf) – ทำงานต่อได้ ตำแหน่งตรงเดิม", this, [this] { exportFile("dxfsolid"); });
+  ex->addAction("SketchUp · COLLADA (.dae) – ชิ้นละกลุ่ม เป็นโซลิด", this, [this] { exportFile("dae"); });
+  ex->addAction("SketchUp Pro · DXF ผิว 3 มิติ (.dxf)", this, [this] { exportFile("dxf3d"); });
   ex->addAction("OBJ + วัสดุ (.obj)", this, [this] { exportFile("obj"); });
   ex->addAction("GLB + วัสดุ (.glb)", this, [this] { exportFile("glb"); });
   ex->addAction("BREP (.brep)", this, [this] { exportFile("brep"); });
@@ -1932,6 +1933,13 @@ void MainWindow::rebuild(bool) {
   auto lap = [&](const char* what) {
     if (prof) fprintf(stderr, "PROF %s %lld ms\n", what, pt.restart());
   };
+  // angles made before their bolts were a part of their own: given one (once; taking it out later stays out)
+  for (Feature& f : model.feats)
+    if (f.type == FT::Part && f.s("kind") == "angle" && f.body && !f.body2 && !f.P.contains("bolts")) {
+      f.P["bolts"] = 1;
+      f.body2 = model.addBody("น็อต / พุก ยึดเหล็กฉาก", "steel_galv");
+      if (Body* b = model.body(f.body2)) b->layer = "น็อต / พุก";
+    }
   QApplication::setOverrideCursor(Qt::WaitCursor);
   model.rebuild();
   model.pruneJoints();
@@ -2265,7 +2273,7 @@ void MainWindow::importPath(const QString& path) {
 }
 
 void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
-  static const QMap<QString, QPair<QString, QString>> F{{"ifc", {"ifc", "IFC4 (*.ifc)"}}, {"dae", {"dae", "SketchUp COLLADA (*.dae)"}}, {"dxf3d", {"dxf", "DXF 3 มิติ (*.dxf)"}}, {"step", {"step", "STEP (*.step *.stp)"}}, {"iges", {"igs", "IGES (*.igs *.iges)"}},
+  static const QMap<QString, QPair<QString, QString>> F{{"ifc", {"ifc", "IFC4 (*.ifc)"}}, {"dae", {"dae", "SketchUp COLLADA (*.dae)"}}, {"dxf3d", {"dxf", "DXF 3 มิติ (*.dxf)"}}, {"dxfsolid", {"dxf", "DXF โซลิด 3 มิติ (*.dxf)"}}, {"step", {"step", "STEP (*.step *.stp)"}}, {"iges", {"igs", "IGES (*.igs *.iges)"}},
                                                        {"stl", {"stl", "STL (*.stl)"}},           {"obj", {"obj", "OBJ (*.obj)"}},
                                                        {"glb", {"glb", "glTF Binary (*.glb)"}},  {"brep", {"brep", "BREP (*.brep)"}}};
   auto it = F.find(fmtName);
@@ -2281,9 +2289,13 @@ void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
   QApplication::setOverrideCursor(Qt::WaitCursor);
   bool ok = FileIO::exportModel(model, path, fmtName, ids, &err, asmStage);
   QApplication::restoreOverrideCursor();
-  if (ok && fmtName == "dae")
+  if (ok && fmtName == "dxfsolid")
+    toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() + QString(" · โซลิด %1 ชิ้น").arg(FileIO::lastSolids) +
+          (FileIO::lastMeshed ? QString(" (ผิวที่ไม่ปิดเป็นก้อน %1 ชิ้นส่งเป็น 3D Face)").arg(FileIO::lastMeshed) : QString()) +
+          " · เปิดใน AutoCAD ได้เลย แก้ต่อด้วย UNION / SUBTRACT / SLICE / PRESSPULL ได้ · หน่วยมิลลิเมตร");
+  else if (ok && fmtName == "dae")
     toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
-          " · ผิวเรียบส่งเป็นหน้าเต็ม ไม่มีเส้นทแยงพาดหน้า · SketchUp: Import › Options ติ๊ก Merge coplanar faces ไว้ด้วยก็ดี · ถ้าโมเดลติดเมาส์ให้คลิกวางที่จุดกำเนิด (0,0,0) ตำแหน่งจะตรงกับในช่างแคด");
+          " · แต่ละชิ้นเป็นกลุ่มของตัวเองซ้อนในกลุ่มชิ้นงาน (Solid Group ใน SketchUp) · ผิวเรียบส่งเป็นหน้าเต็ม · SketchUp: Import › Options ติ๊ก Merge coplanar faces · ถ้าโมเดลติดเมาส์ให้คลิกวางที่จุดกำเนิด (0,0,0)");
   else if (ok && fmtName == "dxf3d")
     toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
           " · SketchUp Pro: Import › Options ติ๊ก Preserve drawing origin และ Merge coplanar faces หน่วยมิลลิเมตร · สีดูได้ด้วย Color by tag");

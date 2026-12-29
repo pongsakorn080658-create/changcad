@@ -22,7 +22,7 @@ add_library(changcore OBJECT
   src/Model.h src/Model.cpp src/ModelPlace.cpp
   src/Materials.h src/Materials.cpp
   src/Viewer.h src/Viewer.cpp src/ViewerTools.cpp src/ViewerPrs.h
-  src/FileIO.h src/FileIO.cpp
+  src/FileIO.h src/FileIO.cpp src/Sat.h src/Sat.cpp
   src/Workshop.cpp src/Workshop.h src/Exchange.cpp src/WorkshopUi.cpp
   src/Plan.h src/Plan.cpp
   src/Build.h src/Build.cpp

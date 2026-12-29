@@ -158,12 +158,17 @@ TopoDS_Shape barShape(const Alu::Piece& p, const QVector<SkShape>& loops, const 
       if (h.dia > 0 || h.w <= 0 || h.h <= 0) continue;
       const double u0 = h.at - h.w / 2;
       gp_Pnt a, b;
+      // (a notch into one face only: deep from that face, the section's max or min side)
       if (h.front) {
         const double c = box.center().x() + h.off;
-        a = gp_Pnt(u0, c - h.h / 2, z0), b = gp_Pnt(u0 + h.w, c + h.h / 2, z1);
+        double y0 = z0, y1 = z1;
+        if (h.deep > 0) (h.fromMax ? y0 : y1) = h.fromMax ? box.bottom() - h.deep : box.top() + h.deep;
+        a = gp_Pnt(u0, c - h.h / 2, y0), b = gp_Pnt(u0 + h.w, c + h.h / 2, y1);
       } else {
         const double c = box.center().y() + h.off;
-        a = gp_Pnt(u0, x0 - 10, c - h.h / 2), b = gp_Pnt(u0 + h.w, x1 + 10, c + h.h / 2);
+        double xa = x0 - 10, xb = x1 + 10;
+        if (h.deep > 0) (h.fromMax ? xa : xb) = h.fromMax ? x1 - h.deep : x0 + h.deep;
+        a = gp_Pnt(u0, xa, c - h.h / 2), b = gp_Pnt(u0 + h.w, xb, c + h.h / 2);
       }
       BRepAlgoAPI_Cut cut(s, BRepPrimAPI_MakeBox(a, b).Shape());
       if (cut.IsDone()) s = cut.Shape();
@@ -196,6 +201,7 @@ int buttCount(const Alu::Piece& p) {
 QString holeText(const Alu::Hole& h) {
   if (h.dia > 0 && h.slot > 0) return QString("สลอต Ø%1×%2").arg(n0(h.dia), n0(h.slot + h.dia));
   if (h.dia > 0) return QString("Ø%1").arg(n0(h.dia));
+  if (h.deep > 0) return QString("บาก %1×%2 ลึก %3").arg(n0(h.w), n0(h.h), QString::number(h.deep, 'f', 1));
   return QString("บาก %1×%2").arg(n0(h.w), n0(h.h));
 }
 int holeGroups(const QVector<Alu::Hole>& hs) {
@@ -686,7 +692,8 @@ Sheet pieceSheet(const Alu::Piece& p, const Model& m, const Info& in) {
       const QPointF t(c.x() + 6 + k * 2, yText + (up ? -1 : 1) * k * 4.2);
       d.line(e, t, Thin);
       d.arrow(e, e - t);
-      const QString s = QString("%1-%2 ทะลุ").arg(it.value().first).arg(it.key());
+      // a notch cut into one wall only is not through
+      const QString s = QString(hs[it.value().second].deep > 0 ? "%1-%2" : "%1-%2 ทะลุ").arg(it.value().first).arg(it.key());
       const double w = s.size() * 1.25;
       d.line(t, t + QPointF(w, 0), Thin);
       d.text(t + QPointF(0.5, -0.7), s, 2.3);
@@ -748,7 +755,10 @@ Sheet pieceSheet(const Alu::Piece& p, const Model& m, const Info& in) {
       for (int i = 0; i < std::min<int>(rows, p.holes.size()); ++i) {
         const Alu::Hole& h = p.holes[i];
         const double fromFace = h.front ? box.center().x() + h.off - box.left() : box.center().y() + h.off - box.top();
-        const QStringList cells{QString::number(i + 1), n0(h.at), n0(fromFace), holeText(h), h.front ? "หน้า-หลัง" : "ข้าง ทะลุ"};
+        const QStringList cells{QString::number(i + 1), n0(h.at), n0(fromFace), holeText(h),
+                                  h.deep > 0 ? (h.face.isEmpty() ? QString("ผนังเดียว") : h.face.section(' ', 0, 0)) + " ผนังเดียว"
+                                  : h.front  ? "หน้า-หลัง"
+                                             : "ข้าง ทะลุ"};
         x = tr.left();
         for (int c = 0; c < 5; ++c) {
           d.text({x + 0.8, tr.top() + rh * (i + 2) - 0.9}, cells[c], 2);

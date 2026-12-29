@@ -997,6 +997,7 @@ static int selftest(const QString& outDir) {
         g.P["mdrill"] = 1, g.P["mdd"] = 16;
         Build::angleOnMullion(am, g);
         g.body = am.addBody("angle", "steel_galv");
+        g.body2 = am.addBody("bolts", "steel_galv");
         g.id = am.newId();
         am.feats.push_back(g);
         am.rebuild();
@@ -1007,11 +1008,25 @@ static int selftest(const QString& outDir) {
           if (p.spec.startsWith("MUL"))
             for (const Alu::Hole& h : p.holes)
               if (std::abs(h.dia - 16) < 0.01) ++holes, hz = h.at, hoff = h.off;
-        Bnd_Box bb;
-        BRepBndLib::Add(am.shape[g.body], bb);
-        double x0, y0, z0, x1, y1, z1;
-        bb.Get(x0, y0, z0, x1, y1, z1);
-        const bool through = x0 < 1500 - L.wM / 2 - 5 && x1 >= 1500 + L.wM / 2 + 75 - 1;  // the bolt past the far side
+        Bnd_Box bb, ba;
+        if (am.shape.contains(g.body2)) BRepBndLib::Add(am.shape[g.body2], bb);
+        BRepBndLib::Add(am.shape[g.body], ba);
+        double x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0;
+        if (!bb.IsVoid()) bb.Get(x0, y0, z0, x1, y1, z1);
+        const bool through = x0 < 1500 - L.wM / 2 - 5 && x1 > 1500 + L.wM / 2 + 5;  // the bolt past both faces of the mullion
+        // the anchor in leg A goes down into the slab under it; both counted in the hardware list
+        double ax0, ay0, az0, ax1, ay1, az1;
+        ba.Get(ax0, ay0, az0, ax1, ay1, az1);
+        const bool anchored = !bb.IsVoid() && z0 < az0 - 50;
+        const Build::AngleBolts ab = Build::angleBolts(g);
+        double nAnch = 0, nThru = 0;
+        for (const Alu::HwRow& r : Alu::hardware(am)) {
+          if (r.item.contains("ขา A") && r.spec.startsWith("M12")) nAnch += r.qty;
+          if (r.item.contains("ทะลุเสา") && r.item.contains("ขา B")) nThru += r.qty;
+        }
+        check(ab.nA == 1 && ab.nB == 1 && ab.mA == 12 && ab.through && anchored && nAnch == 1 && nThru == 1,
+              QString("angle bolts in its holes: leg A %1 anchor M%2 × %3 (down to %4, angle from %5), leg B %6 M%7 through %8 · listed %9 + %10")
+                  .arg(ab.nA).arg(ab.mA).arg(ab.lenA).arg(z0, 0, 'f', 0).arg(az0, 0, 'f', 0).arg(ab.nB).arg(ab.mB).arg(ab.through).arg(nAnch).arg(nThru));
         gp_Trsf up;
         up.SetTranslation(gp_Vec(0, 0, 300));
         Feature moved, along;
@@ -1756,6 +1771,44 @@ static int selftest(const QString& outDir) {
                   .arg(chords).arg(diag).arg(ups).arg(topOff, 0, 'f', 1).arg(onChords).arg(pratt.size()).arg(built).arg(bars.size()).arg(listed));
       }
       {
+        // the point of the section on the line: a beam with its top-left edge on the line (looking along it, left is
+        // +y for a beam drawn along +x) lies below and to the right; a post with its north-west corner on the point
+        // lies east and south of it
+        Model am;
+        auto mem = [&](const QVector<gp_Pnt>& p3, int av, int ah) {
+          Feature f;
+          f.type = FT::Member;
+          f.id = am.newId();
+          f.S["sec"] = "H 200x100x5.5x8";
+          f.S["kind"] = "beam", f.S["group"] = "steel";
+          f.P["anchor"] = av, f.P["ah"] = ah;
+          f.p3 = p3;
+          f.body = am.addBody("m", "steel_primer");
+          am.feats.push_back(f);
+          return f.body;
+        };
+        const int bm = mem({gp_Pnt(0, 0, 3000), gp_Pnt(4000, 0, 3000)}, 1, 1);
+        const int pc = mem({gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 3000)}, 1, 1);
+        const int cc = mem({gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 3000)}, 0, 0);
+        am.rebuild();
+        auto box = [&](int b) {
+          Bnd_Box bb;
+          if (am.shape.contains(b)) BRepBndLib::Add(am.shape[b], bb);
+          double v[6] = {0, 0, 0, 0, 0, 0};
+          if (!bb.IsVoid()) bb.Get(v[0], v[1], v[2], v[3], v[4], v[5]);
+          return std::array<double, 6>{v[0], v[1], v[2], v[3], v[4], v[5]};
+        };
+        const auto b1 = box(bm), b2 = box(pc), b3 = box(cc);
+        auto near0 = [](double a, double b) { return std::abs(a - b) < 1.5; };
+        const bool beamOk = near0(b1[5], 3000) && near0(b1[2], 2800) && near0(b1[4], 0) && near0(b1[1], -100);
+        const bool postOk = near0(b2[0], 0) && near0(b2[4], 0) && b2[3] > 90 && b2[1] < -90;
+        const bool midOk = near0(b3[0] + b3[3], 0) && near0(b3[1] + b3[4], 0);
+        check(beamOk && postOk && midOk, QString("section on its line: beam top-left on the line spans y %1..%2 z %3..%4 · post north-west corner "
+                                                 "on the point spans x %5..%6 y %7..%8 · centred post %9")
+                                             .arg(b1[1], 0, 'f', 0).arg(b1[4], 0, 'f', 0).arg(b1[2], 0, 'f', 0).arg(b1[5], 0, 'f', 0)
+                                             .arg(b2[0], 0, 'f', 0).arg(b2[3], 0, 'f', 0).arg(b2[1], 0, 'f', 0).arg(b2[4], 0, 'f', 0).arg(midOk));
+      }
+      {
         // floor levels set one by one on a wall 20 m high (floors not alike): the wall's layout and its mullions follow them
         Model rm;
         Feature f = cwF(rm, 0, 0);
@@ -2209,6 +2262,137 @@ static int selftest(const QString& outDir) {
                       "notched %9, box mullion nose added %10 %11")
                   .arg(L.noseM).arg(L.turnM).arg(L.gb).arg(L.dM).arg(L.noseT).arg(L.turnT).arg(y1 - y0, 0, 'f', 2).arg(trLen, 0, 'f', 1).arg(notchNote)
                   .arg(L0.nose).arg(nm.feats[0].err));
+      }
+      {
+        // a transom drawn on its side (its nose pointing sideways) with a longer nose than the mullion's: turned a
+        // quarter so the nose faces the glass, then moved back so its nose tip (glass face) is on the mullion's; by hand
+        // the whole wall's transoms move in / out and one transom more
+        Model nm;
+        auto loop = [](const QVector<QPointF>& p) {
+          SkShape s;
+          s.t = "path";
+          for (int i = 0; i < p.size(); ++i) {
+            Seg g;
+            g.t = 'L';
+            g.a[0] = p[i].x(), g.a[1] = p[i].y(), g.a[2] = p[(i + 1) % p.size()].x(), g.a[3] = p[(i + 1) % p.size()].y();
+            s.segs.push_back(g);
+          }
+          return s;
+        };
+        ProfileDef mul;
+        mul.name = "NOSEMUL";
+        mul.loops = {loop({{-32.5, 0}, {32.5, 0}, {32.5, 150}, {10, 150}, {10, 175}, {-10, 175}, {-10, 150}, {-32.5, 150}}),
+                     loop({{-29.5, 3}, {29.5, 3}, {29.5, 147}, {-29.5, 147}})};
+        nm.profiles.push_back(mul);
+        ProfileDef side;  // lying: body 100 across, 65 high, a 30 long nose 20 wide out of its left side
+        side.name = "SIDETR";
+        side.loops = {loop({{0, -32.5}, {100, -32.5}, {100, 32.5}, {0, 32.5}, {0, 10}, {-30, 10}, {-30, -10}, {0, -10}}),
+                      loop({{3, -29.5}, {97, -29.5}, {97, 29.5}, {3, 29.5}})};
+        nm.profiles.push_back(side);
+        Feature f;
+        f.type = FT::Curtain;
+        f.pts = {{0, 0}, {3000, 0}};
+        f.h = 3500;
+        f.P["sp"] = 1500;
+        f.P["br"] = 0;
+        f.P["glass"] = 0;
+        f.S["m"] = "USER:NOSEMUL";
+        f.S["t"] = "USER:SIDETR";
+        f.body = nm.addBody("cw", "alu_white");
+        f.body2 = nm.addBody("cw glass", "glass_clear");
+        f.body3 = nm.addBody("cw br", "steel");
+        f.id = nm.newId();
+        nm.feats.push_back(f);
+        // the frame's depth across the wall (y), its front and back
+        auto across = [&](double& y0, double& y1) {
+          nm.rebuild();
+          Bnd_Box bb;
+          if (nm.shape.contains(f.body)) BRepBndLib::Add(nm.shape[f.body], bb);
+          double x0, z0, x1, z1;
+          y0 = y1 = 0;
+          if (!bb.IsVoid()) bb.Get(x0, y0, z0, x1, y1, z1);
+          return nm.feats[0].err;
+        };
+        const Build::CwLayout L = Build::curtainLayout(nm.feats[0], nm);
+        double a0, a1, b0, b1, c0, c1;
+        const QString e1 = across(a0, a1);
+        nm.feats[0].P["talign"] = 0;
+        const QString e2 = across(b0, b1);
+        nm.feats[0].P["talign"] = 1;
+        nm.feats[0].P["toff"] = 60;
+        Build::CwTrOpt out;
+        out.off = -100;
+        Build::curtainSetTransom(nm.feats[0], 0, 1, 1200, 1200, QString(), out);
+        const Build::CwLayout L2 = Build::curtainLayout(nm.feats[0], nm);
+        const QString e3 = across(c0, c1);
+        double offRead = 0;
+        for (const Build::CwLayout::TrChange& ch : L2.changes) offRead = ch.opt.off;
+        // auto: 175 deep (mullion 150 + nose 25, the transom's tip on the mullion's); as drawn: its 30 nose 5 past
+        // it (180); moved in 60 (back 5 + 60 + 100 = 165 behind the line) and one transom out 100 more (tip at -65)
+        check(L.quarterT != 0 && std::abs(L.noseT - 30) < 0.01 && std::abs(L.dT - 100) < 0.01 && std::abs(L.dyT - 5) < 0.01 &&
+                  std::abs((a1 - a0) - 175) < 0.5 && std::abs((b1 - b0) - 180) < 0.5 && std::abs((c1 - c0) - 230) < 0.5 &&
+                  std::abs(L2.dyT - 65) < 0.01 && std::abs(offRead + 100) < 0.01 && e1.isEmpty() && e2.isEmpty() && e3.isEmpty(),
+              QString("transom finds the glass, then in / out: turned %1 quarter, nose %2 depth %3, moved in %4 · frame depth auto %5, "
+                      "as drawn %6, wall +60 and one -100 %7 (wall %8, one %9) %10 %11 %12")
+                  .arg(L.quarterT).arg(L.noseT).arg(L.dT).arg(L.dyT).arg(a1 - a0, 0, 'f', 1).arg(b1 - b0, 0, 'f', 1).arg(c1 - c0, 0, 'f', 1)
+                  .arg(L2.dyT).arg(offRead).arg(e1, e2, e3));
+      }
+      {
+        // the bottom / top transoms notched on their bottom face at each end (11 from the front, 16 from the back, 90
+        // long, through the face's wall): what is cut out in 3D, the notches on their pieces; then routed full length
+        Model nm;
+        Feature f;
+        f.type = FT::Curtain;
+        f.pts = {{0, 0}, {3000, 0}};
+        f.h = 3500;
+        f.P["sp"] = 1500;
+        f.P["br"] = 0;
+        f.P["glass"] = 0;
+        f.S["m"] = "MUL 65x150x2.5";
+        f.S["t"] = "TR 64x133x2.5";
+        f.body = nm.addBody("cw", "alu_white");
+        f.body2 = nm.addBody("cw glass", "glass_clear");
+        f.body3 = nm.addBody("cw br", "steel");
+        f.id = nm.newId();
+        nm.feats.push_back(f);
+        auto vol = [&] {
+          nm.rebuild();
+          GProp_GProps g;
+          if (nm.shape.contains(f.body)) BRepGProp::VolumeProperties(nm.shape[f.body], g);
+          return g.Mass();
+        };
+        const double v0 = vol();
+        nm.feats[0].P["en"] = 1;
+        const double v1 = vol();
+        int notched = 0, holes = 0;
+        double nw = 0, nl = 0, nd = 0;
+        QString label;
+        for (const Alu::Piece& p : Alu::pieces(nm)) {
+          int k = 0;
+          for (const Alu::Hole& h : p.holes)
+            if (h.dia <= 0 && h.deep > 0) ++k, nw = h.h, nl = h.w, nd = h.deep;
+          if (k && label.isEmpty()) {
+            // its fab sheet, to look at
+            FabSheet::Info qi;
+            qi.job = "ผนังทดสอบ บากทรานซัม";
+            QImage im(2380, 1683, QImage::Format_RGB32);
+            im.fill(Qt::white);
+            QPainter g(&im);
+            FabSheet::paint(g, FabSheet::pieceSheet(p, nm, qi), QRectF(0, 0, im.width(), im.height()));
+            g.end();
+            im.save(outDir + "/fab_transom_notch.png");
+          }
+          if (k) notched += p.qty, holes += k * p.qty, label = p.sec;
+        }
+        nm.feats[0].P["enp"] = 1;
+        const double v2 = vol();
+        const Build::CwLayout L = Build::curtainLayout(nm.feats[0], nm);
+        const double span = 1500 - L.wM, ends = 4 * 2 * 90 * 106 * 2.5, full = 4 * span * 106 * 2.5;
+        check(std::abs((v0 - v1) - ends) < 0.03 * ends && std::abs((v0 - v2) - full) < 0.03 * full && notched == 4 && holes == 8 && std::abs(nw - 106) < 0.5 &&
+                  std::abs(nl - 90) < 0.5 && std::abs(nd - 3) < 0.05 && nm.feats[0].err.isEmpty(),
+              QString("bottom / top transoms notched: ends cut %1 cm³ (expect %2), full length %3 (expect %4) · %5 pieces, %6 notches %7 × %8 deep %9 · %10 %11")
+                  .arg((v0 - v1) / 1000, 0, 'f', 1).arg(ends / 1000, 0, 'f', 1).arg((v0 - v2) / 1000, 0, 'f', 1).arg(full / 1000, 0, 'f', 1).arg(notched).arg(holes)
+                  .arg(nl).arg(nw).arg(nd).arg(label, nm.feats[0].err));
       }
       {
         // moving parts moves their own placement (no move step): a transom is found where the wall is now; a copy is
@@ -3640,6 +3824,93 @@ static int selftest(const QString& outDir) {
               QString("panel with a window to SketchUp and CAD: %1 polygons, %2 loose triangles, %3 lines corner to corner "
                       "(%4 lines shown in the DXF)").arg(polys).arg(tris).arg(slanted).arg(shown));
       }
+      // AutoCAD: each solid a 3DSOLID (exact ACIS faces and edges), closed (every edge used by two faces); SketchUp: a
+      // part of two pieces is a group holding two groups
+      {
+        Model sx;
+        const int b1 = sx.addBody("panel", "acp_silver"), b2 = sx.addBody("tube", "steel_primer"), b3 = sx.addBody("two blocks", "alu_silver");
+        TopoDS_Shape pnl = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 3000, 20, 2400).Shape(),
+                                           BRepPrimAPI_MakeBox(gp_Pnt(900, -5, 700), 1000, 30, 1100).Shape()).Shape();
+        sx.shape[b1] = pnl;
+        sx.shape[b2] = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5000, 0, 0), gp::DZ()), 40, 600).Shape(),
+                                       BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(5000, 0, -1), gp::DZ()), 35, 602).Shape()).Shape();
+        TopoDS_Compound two;
+        BRep_Builder tb;
+        tb.MakeCompound(two);
+        tb.Add(two, BRepPrimAPI_MakeBox(gp_Pnt(7000, 0, 0), 100, 50, 200).Shape());
+        tb.Add(two, BRepPrimAPI_MakeBox(gp_Pnt(7100, 0, 0), 100, 50, 200).Shape());  // touching the first
+        sx.shape[b3] = two;
+        // a plate with a slot: each half-round end cut along its cylinder's seam line (one edge with two curves on the
+        // cylinder that the face uses once - a real edge, not a seam)
+        const int b4 = sx.addBody("slotted plate", "steel_galv");
+        {
+          const double cx = 9100, r = 9;
+          TopoDS_Shape slot = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(cx, 60, -1), gp::DZ(), gp::DX()), r, 10).Shape(),
+                                               BRepPrimAPI_MakeBox(gp_Pnt(cx - r, 60, -1), 2 * r, 60, 10).Shape()).Shape();
+          slot = BRepAlgoAPI_Fuse(slot, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(cx, 120, -1), gp::DZ(), gp::DX()), r, 10).Shape()).Shape();
+          sx.shape[b4] = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(9000, 0, 0), 200, 200, 8).Shape(), slot).Shape();
+        }
+        const QString sd = outDir + "/solids.dxf", sdae = outDir + "/pieces.dae";
+        const bool ok = FileIO::exportModel(sx, sd, "dxfsolid", {}, &e) && FileIO::exportModel(sx, sdae, "dae", {b3}, &e);
+        int solidsIn = 0, faces = 0, closed = 0, open = 0;
+        int wantFaces = 0;
+        for (int b : {b1, b2, b3, b4})
+          for (TopExp_Explorer fx(sx.shape[b], TopAbs_FACE); fx.More(); fx.Next()) ++wantFaces;
+        QFile df(sd);
+        if (ok && df.open(QIODevice::ReadOnly)) {
+          const QList<QByteArray> L = df.readAll().split('\n');
+          for (int i = 0; i + 1 < L.size(); i += 2) {
+            if (L[i].trimmed() != "0" || L[i + 1].trimmed() != "3DSOLID") continue;
+            ++solidsIn;
+            // the ACIS text back: groups 1 (a new line) and 3 (more of it), each character turned back (159 - c)
+            QByteArrayList lines;
+            for (int j = i + 2; j + 1 < L.size() && L[j].trimmed() != "0"; j += 2) {
+              const int code = L[j].trimmed().toInt();
+              if (code != 1 && code != 3) continue;
+              QByteArray dec;
+              const QByteArray& v = L[j + 1];
+              for (int k = 0; k < v.size(); ++k) {
+                const unsigned char c = static_cast<unsigned char>(v[k]);
+                if (c == ' ') dec += ' ';
+                else {
+                  dec += char(159 - c);
+                  if (c == '^' && k + 1 < v.size() && v[k + 1] == ' ') ++k;
+                }
+              }
+              if (code == 1) lines << dec;
+              else if (!lines.isEmpty()) lines.last() += dec;
+            }
+            // records after the 3 header lines: an edge's uses (coedges) point at each other in pairs
+            QVector<QByteArrayList> rec;
+            for (int k = 3; k < lines.size(); ++k)
+              if (lines[k].endsWith(" #")) rec << lines[k].split(' ');
+            QHash<int, int> uses;
+            bool pairs = true;
+            for (int k = 0; k < rec.size(); ++k) {
+              if (rec[k][0] == "face") ++faces;
+              if (rec[k][0] != "coedge" || rec[k].size() < 11) continue;
+              const int partner = rec[k][6].mid(1).toInt(), edge = rec[k][7].mid(1).toInt();
+              uses[edge]++;
+              pairs = pairs && partner >= 0 && partner < rec.size() && rec[partner][0] == "coedge" && rec[partner][6].mid(1).toInt() == k;
+            }
+            bool two = !uses.isEmpty();
+            for (int n : uses) two = two && n == 2;
+            (pairs && two ? closed : open)++;
+          }
+        }
+        int groupsInGroup = 0;
+        QFile pf(sdae);
+        if (ok && pf.open(QIODevice::ReadOnly)) {
+          const QString x = QString::fromUtf8(pf.readAll());
+          groupsInGroup = x.section("<visual_scene", 1).count("<instance_geometry");
+          if (!x.contains("<node id=\"p0\"")) groupsInGroup = 0;
+        }
+        check(ok && solidsIn == 5 && closed == 5 && open == 0 && faces == wantFaces && FileIO::lastSolids == 5 && FileIO::lastMeshed == 0 &&
+                  groupsInGroup == 2,
+              QString("export to AutoCAD as solids: %1 3DSOLIDs (%2 closed, %3 open), %4 faces of %5 · SketchUp: a part of 2 touching "
+                      "pieces is %6 groups in a group %7")
+                  .arg(solidsIn).arg(closed).arg(open).arg(faces).arg(wantFaces).arg(groupsInGroup).arg(e));
+      }
       TopoDS_Shape sq = FileIO::meshShape(loose, &e);
       solids = 0;
       for (TopExp_Explorer ex(sq, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
@@ -3794,7 +4065,8 @@ int changMain(int argc, char** argv) {
     out << (fails ? "KITS FAILED " : "KITS PASSED ") << fails << "\n";
     return fails ? 1 : 0;
   }
-  // --export IN.ccad OUT.ext: open a job and export it without the window (dae, dxf = 3D DXF, ifc, glb, obj, stl, step, igs)
+  // --export IN.ccad OUT.ext: open a job and export it without the window (dae, dxf = 3D solids (--faces: 3D faces), ifc,
+  // glb, obj, stl, step, igs)
   if (int xi = args.indexOf("--export"); xi >= 0 && xi + 2 < args.size()) {
     MatLib::get().init();
     QTextStream out(stdout);
@@ -3808,7 +4080,7 @@ int changMain(int argc, char** argv) {
     m.rebuild();
     const QString to = args[xi + 2];
     QString ext = QFileInfo(to).suffix().toLower();
-    if (ext == "dxf") ext = "dxf3d";
+    if (ext == "dxf") ext = args.contains("--faces") ? "dxf3d" : "dxfsolid";  // AutoCAD solids, or SketchUp faces
     if (ext == "igs") ext = "iges";
     if (ext == "stp") ext = "step";
     const bool ok = FileIO::exportModel(m, to, ext, {}, &e, args.contains("--assembled"));

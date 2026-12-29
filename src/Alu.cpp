@@ -282,10 +282,8 @@ Axis memberLocal(const Model& m, const Feature& f) {
   QVector<SkShape> loops;
   QRectF box;
   if (f.p3.size() < 2 || !Build::section(f.s("sec"), m, &f, loops, box, nullptr)) return a;
-  const int anchor = int(f.p("anchor", 0));
-  double sx = -box.center().x() + f.p("ox"), sy = -box.center().y() + f.p("oy");
-  if (anchor == 1) sy = -box.bottom() + f.p("oy");
-  else if (anchor == 2) sy = -box.top() + f.p("oy");
+  double sx = 0, sy = 0;
+  Build::sectionAnchor(f, box, sx, sy);
   for (const SkShape& s : loops) a.loops.push_back(movedS(s, sx, sy));
   a.env = box.translated(sx, sy);
   a.path = f.p3;
@@ -1075,6 +1073,16 @@ QVector<HwRow> hardware(const Model& m) {
   for (int idx = 0; idx < m.feats.size(); ++idx) {
     const Feature& f = m.feats[idx];
     if (f.off) continue;
+    if (f.type == FT::Part && f.s("kind") == "angle") {
+      // a standalone angle: the anchors in leg A's holes, the bolts in leg B's (through the mullion when drilled)
+      const Build::AngleBolts ab = Build::angleBolts(f);
+      const QString who = nameOf(f.body, "เหล็กฉาก");
+      if (ab.nA) add(G2, "พุกเหล็ก / พุกเคมี ยึดเหล็กฉาก (ขา A)", QString("M%1 × %2").arg(n0(ab.mA), n0(ab.lenA)), "ตัว", ab.nA, who);
+      if (ab.nB)
+        add(G2, ab.through ? "สลักเกลียว ทะลุเสา + แหวน + หัวน็อต 2 ตัว (ขา B)" : "สลักเกลียว + แหวน + หัวน็อต (ขา B)",
+            QString("M%1 × %2").arg(n0(ab.mB), n0(ab.lenB)), "ชุด", ab.nB, who);
+      continue;
+    }
     if (f.type == FT::Member && f.s("kind") == "arm" && f.p3.size() == 2) {
       // steel arms: anchors through the angle into the wall, bolts through the angle and the arm
       const Build::ArmGeo g = Build::armGeo(f, f.p3[0], f.p3[1], 25);
@@ -1764,8 +1772,12 @@ QVector<Piece> pieces(const Model& m) {
         for (int k = 0; k + 1 < S.pos.size(); ++k) {
           const double run = S.pos[k + 1] - S.pos[k], span = c.transomTo(S, k) - c.transomFrom(S, k);
           if (span < 1) continue;
-          for (int b = 0; b < c.bands(); ++b)
-            for (const Build::CwCut& cut : c.cuts(i, k, unit ? b : -1)) {
+          for (int b = 0; b < c.bands(); ++b) {
+            const QVector<Build::CwCut> bayCuts = c.cuts(i, k, unit ? b : -1);
+            for (int ci = 0; ci < bayCuts.size(); ++ci) {
+              const Build::CwCut& cut = bayCuts[ci];
+              // the bay's bottom / top one: the wall's bottom / top transom
+              const int endOf = unit ? 0 : ci == 0 ? -1 : ci + 1 == bayCuts.size() ? 1 : 0;
               if (cut.byVent || cut.gone) continue;  // a window's outer frame stands there / taken out (an opening)
               {
                 const double a0 = c.transomFrom(S, k), a1 = c.transomTo(S, k), sl = (cut.zR - cut.zL) / run;
@@ -1831,6 +1843,48 @@ QVector<Piece> pieces(const Model& m) {
                 }
                 if (thr.isEmpty() && (nA > 0.5 || nB > 0.5))
                   raw.last().sec = libLabel(spec) + QString(" (บากจมูกชนจมูกเสา: ตัดตัวทรานซัมออกปลายละ %1 เหลือจมูก)").arg(n0(std::max(nA, nB)));
+                // the top / bottom transom's notch on a face: at each end or its whole length, on its fab sheet as in the
+                // profile as drawn (the wall may have turned it)
+                if (thr.isEmpty() && endOf != 0 && cut.opt.gl != 1 && cut.kind == 0) {
+                  Build::CwSec cs;
+                  if (Build::cwSection(spec, m, f, f.p("trot") + cut.opt.rot, (f.p("tflip") > 0.5) != cut.opt.flip, f.p("nauto", 1) > 0.5, true, cs)) {
+                    Build::shiftSec(cs, c.trShift(cs.nose, cut.opt.off));
+                    QRectF nr;
+                    bool full = false, bottom = true;
+                    const SecProps sp = secProps(spec, m);
+                    if (sp.ok && c.endNotch(cs, endOf > 0, f.p("side", 1) >= 0 ? 1 : -1, nr, &full, &bottom)) {
+                      const QRectF rr = QRectF(cs.toRaw(nr.topLeft()), cs.toRaw(nr.bottomRight())).normalized();
+                      const QPointF nx = cs.toRaw(QPointF(1, 0)) - cs.toRaw(QPointF(0, 0));  // into the face, as drawn
+                      const QRectF& bx = sp.box;
+                      Hole h;
+                      h.front = std::abs(nx.y()) > 0.5;  // the face is the profile's front / back as drawn
+                      if (h.front) {
+                        h.off = rr.center().x() - bx.center().x(), h.h = rr.width(), h.deep = rr.height() - 1;
+                        h.fromMax = rr.bottom() > bx.bottom() + 0.5;
+                      } else {
+                        h.off = rr.center().y() - bx.center().y(), h.h = rr.height(), h.deep = rr.width() - 1;
+                        h.fromMax = rr.right() > bx.right() + 0.5;
+                      }
+                      const double sk = std::sqrt(1 + slope * slope), len = raw.last().len;
+                      const QString fc = bottom ? "หน้าล่าง" : "หน้าบน";
+                      h.face = QString("%1 ลึก %2").arg(fc, QString::number(h.deep, 'f', 1));
+                      if (full) {
+                        h.at = len / 2, h.w = len;
+                        raw.last().holes.push_back(h);
+                      } else {
+                        const double L = std::min(c.enl, (c.transomTo(S, k) - c.transomFrom(S, k)) / 2) * sk;
+                        h.w = L;
+                        h.at = (c.transomFrom(S, k) - e0) * sk + L / 2;
+                        raw.last().holes.push_back(h);
+                        h.at = (c.transomTo(S, k) - e0) * sk - L / 2;
+                        raw.last().holes.push_back(h);
+                      }
+                      raw.last().sec += full ? QString(" · โกรก%1ตลอดเส้น กว้าง %2 ลึก %3").arg(fc, n0(nr.height()), QString::number(h.deep, 'f', 1))
+                                             : QString(" · บาก%1ปลายละ %2 กว้าง %3 ลึก %4").arg(fc, n0(std::min(c.enl, (c.transomTo(S, k) - c.transomFrom(S, k)) / 2)),
+                                                                                             n0(nr.height()), QString::number(h.deep, 'f', 1));
+                    }
+                  }
+                }
                 if (mt0 || mt1) {
                   if (mt0) raw.last().angA = std::round(aA * 10) / 10;
                   if (mt1) raw.last().angB = std::round(aB * 10) / 10;
@@ -1860,6 +1914,7 @@ QVector<Piece> pieces(const Model& m) {
                 }
               }
             }
+          }
         }
       }
       // windows in cells: outer frame sides full height, top and bottom between them; the sash the same way
