@@ -1699,7 +1699,7 @@ static int selftest(const QString& outDir) {
         m.type = FT::Member;
         m.S["sec"] = "H 200x100x5.5x8";
         m.p3 = {gp_Pnt(0, 0, 3000), gp_Pnt(6000, 0, 3000)};
-        Feature a, b, j, k, far;
+        Feature a, b, j, k, apart;
         const bool cut = Build::memberSplit(m, gp_Pnt(2000, 60, 3000), a, b);
         const bool joined = cut && Build::memberJoin(b, a, j);
         Feature next = m;
@@ -1707,7 +1707,7 @@ static int selftest(const QString& outDir) {
         const bool gapJoin = Build::memberJoin(m, next, k);
         Feature off = m;
         off.p3 = {gp_Pnt(6500, 900, 3000), gp_Pnt(8000, 900, 3000)};
-        const bool noJoin = !Build::memberJoin(m, off, far);
+        const bool noJoin = !Build::memberJoin(m, off, apart);
         check(runOk && ringOk && r3 && one.size() == 2 && cut && std::abs(Build::memberLength(a) - 2000) < 0.5 &&
                   std::abs(Build::memberLength(b) - 4000) < 0.5 && joined && j.p3.size() == 2 && std::abs(Build::memberLength(j) - 6000) < 0.5 &&
                   gapJoin && k.p3.size() == 2 && std::abs(Build::memberLength(k) - 8000) < 0.5 && noJoin,
