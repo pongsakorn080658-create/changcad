@@ -2,6 +2,8 @@
 #include "Alu.h"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -1364,6 +1366,21 @@ QVector<Piece> pieces(const Model& m) {
       if (b.id == id) return b.name;
     return def;
   };
+  // a part's middle (for pieces that are a whole part)
+  auto boxLoc = [&](int body) {
+    Loc l;
+    l.body = body;
+    if (m.shape.contains(body) && !m.shape[body].IsNull()) {
+      Bnd_Box b;
+      BRepBndLib::Add(m.shape[body], b);
+      if (!b.IsVoid()) {
+        double x0, y0, z0, x1, y1, z1;
+        b.Get(x0, y0, z0, x1, y1, z1);
+        l.a = l.b = gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+      }
+    }
+    return l;
+  };
   // standalone steel angle brackets: a length of angle with its holes / slots on each leg
   for (const Feature& f : m.feats) {
     if (f.type != FT::Part || f.off || f.s("kind") != "angle" || !f.body || !m.shape.contains(f.body) || m.shape[f.body].IsNull()) continue;
@@ -1391,6 +1408,7 @@ QVector<Piece> pieces(const Model& m) {
         p.holes.push_back(k);
       }
     std::sort(p.holes.begin(), p.holes.end(), [](const Hole& x, const Hole& y) { return x.at < y.at; });
+    p.locs << boxLoc(f.body);
     raw.push_back(p);
   }
   // the angle at the wall end of each steel arm (one or both sides)
@@ -1417,6 +1435,7 @@ QVector<Piece> pieces(const Model& m) {
         p.holes.push_back(k);
       }
     std::sort(p.holes.begin(), p.holes.end(), [](const Hole& x, const Hole& y) { return x.at < y.at; });
+    p.locs << boxLoc(f.body2);
     raw.push_back(p);
   }
   // the steel frame behind composite panels drawn by their section: uprights and rails, by length
@@ -1433,6 +1452,7 @@ QVector<Piece> pieces(const Model& m) {
       p.qty = 1;
       p.from << nameOf(f.body2, "โครงเหล็กคอมโพสิต");
       p.kgm = kgm;
+      p.locs << boxLoc(f.body2);
       raw.push_back(p);
     }
   }
@@ -1492,6 +1512,7 @@ QVector<Piece> pieces(const Model& m) {
         p.holes.push_back(h);
       }
       std::sort(p.holes.begin(), p.holes.end(), [](const Hole& a, const Hole& b) { return a.at < b.at; });
+      if (ax.path.size() >= 2) p.locs << Loc{b.id, ax.path[0], ax.path[1], true};
       raw.push_back(p);
     } else {
       for (int i = 0; i < ax.segs(); ++i) {
@@ -1505,6 +1526,7 @@ QVector<Piece> pieces(const Model& m) {
         p.qty = 1;
         p.from << b.name;
         p.kgm = kgm;
+        p.locs << Loc{b.id, ax.path[i], ax.path[(i + 1) % ax.path.size()], true};
         raw.push_back(p);
       }
     }
@@ -1528,6 +1550,7 @@ QVector<Piece> pieces(const Model& m) {
         p.angB = b;
         p.qty = qty;
         p.from << who;
+        p.locs << boxLoc(f.body);
         raw.push_back(p);
       };
       const QString frame = QString("วงกบ %1×%2").arg(n0(L.fw), n0(fd));
@@ -1560,6 +1583,18 @@ QVector<Piece> pieces(const Model& m) {
       const QString ppSpec = QString("FLAT %1x%2").arg(n0(cl0.ppW), QString::number(cl0.ppT));
       const QString capSpec = QString("U %1x%2x2x2").arg(n0(cl0.capD), n0(cl0.ppW + 4));
       const Build::CwLayout c = Build::curtainLayout(f, m);
+      // where the next pieces are (on side i: s along it, y back from the wall line, z up), for pointing at them
+      Loc here;
+      bool useHere = false;
+      const gp_Dir Zw = f.pl.n;
+      auto P = [&](int i, double sAt, double y, double z) {
+        const Build::CwSide& S = c.sides[i];
+        return S.A.Translated(gp_Vec(S.d) * sAt + gp_Vec(S.n) * y + gp_Vec(Zw) * z);
+      };
+      auto at = [&](const gp_Pnt& a, const gp_Pnt& b) {
+        here = Loc{f.body, a, b, false};
+        useHere = true;
+      };
       auto piece = [&](const QString& name, const QString& spec, double kgm, double len, int qty, double ang = 90) {
         if (len < 1 || qty <= 0) return;
         Piece p;
@@ -1570,6 +1605,7 @@ QVector<Piece> pieces(const Model& m) {
         p.angA = p.angB = ang;
         p.qty = qty;
         p.from << who;
+        if (useHere) p.locs << here;
         raw.push_back(p);
       };
       int male = 0, female = 0;
@@ -1611,6 +1647,7 @@ QVector<Piece> pieces(const Model& m) {
               z0 = k == 0 ? mLo : std::max(l0, mLo);
               z1 = k + 1 == nl ? mHi : std::min(l1, mHi);
               if (z1 - z0 < 1) continue;
+              at(P(i, c.sides[i].pos[q], c.dM / 2, z0), P(i, c.sides[i].pos[q], c.dM / 2, z1));
               piece("", ms, pm.kgm, z1 - z0, 1);
               raw.last().holes = boltHoles(i, q, z0, z1, 0, c.dM);
               // the transoms coming in at its sides on this piece (both bays), drawn on its fab sheet
@@ -1637,6 +1674,7 @@ QVector<Piece> pieces(const Model& m) {
               std::sort(raw.last().butts.begin(), raw.last().butts.end(), [](const Butt& a, const Butt& b) { return a.at < b.at; });
               if (c.sty == 1) {
                 const double g0 = c.levels[k], g1 = k + 1 < nl ? c.levels[k + 1] : c.H;
+                useHere = false;
                 piece("เพรสเชอร์เพลท (มัลเลียน)", ppSpec, secProps(ppSpec, m).kgm, g1 - g0, 1);
                 piece("ฝาครอบ cover cap (มัลเลียน)", capSpec, secProps(capSpec, m).kgm, g1 - g0, 1);
               }
@@ -1645,9 +1683,11 @@ QVector<Piece> pieces(const Model& m) {
           z0 = k == 0 ? l0 - c.me0 : l0;
           z1 = k + 1 == nl ? l1 + c.me1 : l1;
         } else if (mf) {
+          useHere = false;
           piece("มัลเลียนยูนิต ตัวผู้ · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male);
           piece("มัลเลียนยูนิต ตัวเมีย · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, female);
         } else {
+          useHere = false;
           piece("ครึ่งมัลเลียนยูนิต · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male + female);
         }
         // corner posts (one section per corner, its turn in the name): a hole across for the bracket bolt
@@ -1657,6 +1697,7 @@ QVector<Piece> pieces(const Model& m) {
             if (!S.c0 || S.cpSpec.isEmpty()) continue;
             const double zz0 = z0, zz1 = z1;
             const int before = raw.size();
+            at(S.A.Translated(gp_Vec(S.pb) * (S.cpDepth / 2) + gp_Vec(Zw) * zz0), S.A.Translated(gp_Vec(S.pb) * (S.cpDepth / 2) + gp_Vec(Zw) * zz1));
             piece("เสามุม · " + (c.post.isEmpty() ? QString("มัลเลียนมุม %1×%2 (หักมุม %3°)").arg(n0(S.cpHalf * 2), n0(S.cpDepth), n0(S.cpTurn))
                                                       : libLabel(S.cpSpec)),
                   S.cpSpec, secProps(S.cpSpec, m).kgm, unit ? zz1 - zz0 - c.ug : zz1 - zz0, 1);
@@ -1689,6 +1730,7 @@ QVector<Piece> pieces(const Model& m) {
               auto zAt = [&](const Build::CwCut& q) { return q.zL + (q.zR - q.zL) * (x - s0) / (s1 - s0); };
               const Build::CwCut &b = cc[r.j0], &t = cc[r.j1 + 1];
               const double len = zAt(t) - (t.gone ? -t.half : t.half) - zAt(b) - (b.gone ? -b.half : b.half);
+              at(P(i, x, c.dT / 2, zAt(b)), P(i, x, c.dT / 2, zAt(t)));
               if (len > 20) piece(r.j1 > r.j0 ? QString("เสายืดผ่าน %1 ช่อง").arg(r.j1 - r.j0 + 1) : QString("เสาย่อยแบ่งช่อง"), ts, pt.kgm, len, 1);
             }
           }
@@ -1704,6 +1746,10 @@ QVector<Piece> pieces(const Model& m) {
           for (int b = 0; b < c.bands(); ++b)
             for (const Build::CwCut& cut : c.cuts(i, k, unit ? b : -1)) {
               if (cut.byVent || cut.gone) continue;  // a window's outer frame stands there / taken out (an opening)
+              {
+                const double a0 = c.transomFrom(S, k), a1 = c.transomTo(S, k), sl = (cut.zR - cut.zL) / run;
+                at(P(i, a0, c.dT / 2, cut.zL + sl * (a0 - S.pos[k])), P(i, a1, c.dT / 2, cut.zL + sl * (a1 - S.pos[k])));
+              }
               if (cut.kind == 2) {
                 piece("ซิลยูนิต (คานล่าง)", sill, ps.kgm, span, 1);
               } else if (cut.kind == 3) {
@@ -1741,6 +1787,7 @@ QVector<Piece> pieces(const Model& m) {
                   for (int q = 0; q <= thr.size(); ++q) {
                     const double to = q < thr.size() ? thr[q] - c.wT / 2 : e1;
                     if (to - from > 1) {
+                      at(P(i, from, c.dT / 2, cut.zL + slope * (from - S.pos[k])), P(i, to, c.dT / 2, cut.zL + slope * (to - S.pos[k])));
                       piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (to - from) * std::sqrt(1 + slope * slope), 1,
                             std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
                       raw.last().sec = libLabel(spec) + " (ทรานซัมขาดที่เสายืด)";
@@ -1774,8 +1821,11 @@ QVector<Piece> pieces(const Model& m) {
                   const double a0 = k == 0 && S.c0 && c.corner != 1 ? c.transomFrom(S, k) : std::max(c.transomFrom(S, k), S.pos[k] + e);
                   const double a1 = k + 2 == S.pos.size() && S.c1 && c.corner != 1 ? c.transomTo(S, k) : std::min(c.transomTo(S, k), S.pos[k + 1] - e);
                   const double cl = (a1 - a0) * std::sqrt(1 + slope * slope);
+                  const bool was = useHere;
+                  useHere = false;
                   piece("เพรสเชอร์เพลท (ทรานซัม)", ppSpec, secProps(ppSpec, m).kgm, cl, 1);
                   piece("ฝาครอบ cover cap (ทรานซัม)", capSpec, secProps(capSpec, m).kgm, cl, 1);
+                  useHere = was;
                 }
                 // ending on a corner post: that end is cut along the post's side (in plan)
                 if (c.corner == 2 && !mt0 && !mt1) {
@@ -1890,10 +1940,22 @@ QVector<Piece> pieces(const Model& m) {
     } else {
       Piece& q = out[it.value()];
       q.qty += p.qty;
+      q.locs += p.locs;
       for (const QString& w : p.from)
         if (!q.from.contains(w)) q.from << w;
     }
   }
+  // the places in each part's own frame put where the part is
+  for (Piece& p : out)
+    for (Loc& l : p.locs) {
+      if (l.world) continue;
+      for (const Body& bd : m.bodies)
+        if (bd.id == l.body && bd.place.Form() != gp_Identity) {
+          l.a.Transform(bd.place);
+          l.b.Transform(bd.place);
+        }
+      l.world = true;
+    }
   std::sort(out.begin(), out.end(), [](const Piece& a, const Piece& b) { return a.sec != b.sec ? a.sec < b.sec : a.len > b.len; });
   QMap<QString, QChar> letter;
   QMap<QString, int> count;
@@ -1905,6 +1967,28 @@ QVector<Piece> pieces(const Model& m) {
     p.mark = QString(letter[p.sec]) + QString::number(++count[p.sec]);
   }
   return out;
+}
+
+int pieceAt(const QVector<Piece>& ps, int body, const gp_Pnt& p, QVector<int>* alike) {
+  double best = 1e300;
+  int bi = -1;
+  QVector<QPair<double, int>> all;
+  for (int i = 0; i < ps.size(); ++i)
+    for (const Loc& l : ps[i].locs) {
+      if (l.body != body) continue;
+      const gp_Vec ab(l.a, l.b), ap(l.a, p);
+      const double L2 = ab.SquareMagnitude();
+      const double t = L2 > 1e-9 ? std::clamp(ap.Dot(ab) / L2, 0.0, 1.0) : 0.0;
+      const double d = p.Distance(l.a.Translated(ab * t));
+      all.push_back({d, i});
+      if (d < best) best = d, bi = i;
+    }
+  if (alike) {
+    alike->clear();
+    for (const auto& q : all)
+      if (q.first < best + 1 && !alike->contains(q.second)) alike->push_back(q.second);
+  }
+  return bi;
 }
 
 QVector<Bar> barPlan(const QVector<Piece>& ps, double stock, double kerf) {

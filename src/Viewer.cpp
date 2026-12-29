@@ -21,7 +21,11 @@
 #include <QEasingCurve>
 #include <QtMath>
 
+#include <QToolTip>
 #include <AIS_Shape.hxx>
+#include <AIS_TextLabel.hxx>
+#include <Graphic3d_AspectText3d.hxx>
+#include <Prs3d_TextAspect.hxx>
 #include <AIS_ManipulatorOwner.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepBndLib.hxx>
@@ -991,6 +995,28 @@ Viewer::Hit Viewer::hitTest(const QPoint& pos) {
   return h;
 }
 
+// ---------------------------------------------------------------- fab marks on the pieces
+void Viewer::setMarkLabels(const QVector<QPair<gp_Pnt, QString>>& labels) {
+  if (ctx.IsNull()) return;
+  for (const auto& o : markObjs) ctx->Remove(o, Standard_False);
+  markObjs.clear();
+  for (const auto& l : labels) {
+    Handle(AIS_TextLabel) t = new AIS_TextLabel();
+    t->SetText(TCollection_ExtendedString(l.second.toUtf8().constData(), Standard_True));
+    t->SetPosition(l.first);
+    t->SetHeight(15);
+    t->SetColor(Quantity_Color(0.05, 0.12, 0.45, Quantity_TOC_RGB));
+    t->SetHJustification(Graphic3d_HTA_CENTER);
+    t->SetVJustification(Graphic3d_VTA_CENTER);
+    t->Attributes()->TextAspect()->Aspect()->SetDisplayType(Aspect_TODT_SUBTITLE);
+    t->Attributes()->TextAspect()->Aspect()->SetColorSubTitle(Quantity_Color(1.0, 0.97, 0.75, Quantity_TOC_RGB));
+    t->SetZLayer(Graphic3d_ZLayerId_Topmost);
+    ctx->Display(t, 0, -1, Standard_False);
+    markObjs.push_back(t);
+  }
+  redraw(false);
+}
+
 // ---------------------------------------------------------------- previews
 void Viewer::showPreview(const TopoDS_Shape& s, bool solid, const Quantity_Color& c) {
   if (ctx.IsNull()) return;
@@ -1375,6 +1401,13 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
               }
           showCwSel();
           emit pickMany({b}, 0);
+          // its fab mark where it was clicked
+          if (markText && hasP)
+            if (const QString t = markText(b, hp); !t.isEmpty()) {
+              QToolTip::showText(QCursor::pos() + QPoint(16, 12), t, this);
+              markTipLast = t;
+              emit status(t);
+            }
         }
         // a click only selects: parts are moved with the Move (M) / Copy commands, never by dragging them
         dragArmed = false;
@@ -1752,7 +1785,17 @@ void Viewer::mouseMoveEvent(QMouseEvent* e) {
   } else {
     // the same snap marker as every other tool shows where the first click lands
     if (sketchTool()) showSnap(snapAt(pos, nullptr, nullptr), nullptr);
-    hitTest(pos);  // hover highlight
+    const Hit h = hitTest(pos);  // hover highlight
+    // the fab mark of the piece under the mouse
+    if (cur == Tool::Select && markText) {
+      const QString t = h.body && h.hasP ? markText(h.body, h.p) : QString();
+      if (t.isEmpty()) {
+        if (!markTipLast.isEmpty()) QToolTip::hideText();
+      } else if (t != markTipLast || !QToolTip::isVisible()) {
+        QToolTip::showText(e->globalPosition().toPoint() + QPoint(16, 12), t, this);
+      }
+      markTipLast = t;
+    }
   }
   redraw(false);
 }

@@ -842,6 +842,27 @@ static int selftest(const QString& outDir) {
         }
         check(okC && okW, QString("own title block from a DXF: in the corner %1, as the whole sheet %2").arg(okC).arg(okW));
       }
+      // pointing at a piece in the model gives its mark: a mullion half way up, a transom at its middle
+      {
+        const QVector<Alu::Piece> ps = Alu::pieces(cm);
+        const int mi = Alu::pieceAt(ps, w.body, gp_Pnt(1500, 75, 2000));
+        int ti = -1, want = -1;
+        for (int i = 0; i < ps.size() && want < 0; ++i)
+          if (ps[i].spec.startsWith("TR") && !ps[i].locs.isEmpty()) {
+            want = i;
+            const Alu::Loc& l = ps[i].locs.first();
+            QVector<int> alike;
+            Alu::pieceAt(ps, w.body, gp_Pnt((l.a.XYZ() + l.b.XYZ()) / 2), &alike);
+            if (alike.contains(i)) ti = i;
+          }
+        int located = 0, all = 0;
+        for (const Alu::Piece& q : ps)
+          if (q.spec.startsWith("MUL") || q.spec.startsWith("TR")) all += q.qty, located += q.locs.size();
+        check(mi >= 0 && ps[mi].spec.startsWith("MUL") && std::abs(ps[mi].len - 3500) < 0.5 && ti >= 0 && ti == want && located == all,
+              QString("fab mark under the mouse: mullion %1 (%2 %3), transom %4, every copy placed %5 of %6")
+                  .arg(mi >= 0 ? ps[mi].mark : QString("-"), mi >= 0 ? ps[mi].spec : QString()).arg(mi >= 0 ? ps[mi].len : 0)
+                  .arg(ti >= 0 ? ps[ti].mark : QString("-")).arg(located).arg(all));
+      }
       check(midButts >= 2 && endButts == 2, QString("cutting forms from a wall: mullion met by %1 transoms, transom between %2 mullions").arg(midButts).arg(endButts));
       check(hidden >= 4 && outline >= 4 && circles == 5 && phantom >= 2 && len && texts > 30 && dxf,
             QString("cutting form: %1 hidden, %2 outline, %3 hole circles, %4 butting sections, %5 texts, DXF %6 %7")

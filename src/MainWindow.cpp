@@ -873,6 +873,16 @@ QWidget* MainWindow::buildHeader() {
     QSettings().setValue("ui/steps", on);
     if (bottomStack) bottomStack->setVisible(asmStage || showSteps);
   });
+  {
+    QAction* mk = m->addAction("แสดงเบอร์ Fab บนชิ้นงาน");
+    mk->setCheckable(true);
+    mk->setToolTip("เบอร์ชิ้นงานตามรายการผลิต (A1, B2 ...) บนเสา ทรานซัม เหล็กฉาก โปรไฟล์ · ชี้เมาส์หรือคลิกชิ้นงานก็ขึ้นเบอร์");
+    connect(mk, &QAction::toggled, this, [this](bool on) {
+      marksOn = on;
+      showMarkLabels();
+      toast(on ? "แสดงเบอร์ Fab บนชิ้นงานแล้ว · ชี้เมาส์ที่ชิ้นงานเพื่อดูเบอร์ ขนาด และความยาว" : "ซ่อนเบอร์ Fab แล้ว (ชี้เมาส์ยังขึ้นเบอร์)");
+    });
+  }
   gridAct = m->addAction("แสดงเส้นกริด\tF7");
   gridAct->setCheckable(true);
   gridAct->setChecked(QSettings().value("ui/grid", true).toBool());
@@ -1475,6 +1485,21 @@ QWidget* MainWindow::buildCenter() {
   l->addWidget(bar);
 
   view = new Viewer;
+  // the fab mark of the piece the mouse is on (as in the production list)
+  view->markText = [this](int body, const gp_Pnt& at) -> QString {
+    const QVector<Alu::Piece>& ps = markList();
+    QVector<int> alike;
+    const int i = Alu::pieceAt(ps, body, at, &alike);
+    if (i < 0) return QString();
+    const Alu::Piece& p = ps[i];
+    QString t = QString("เบอร์ Fab %1 · %2 · ยาว %3 มม. · ทั้งหมด %4 ท่อน").arg(p.mark, p.sec).arg(p.len, 0, 'f', std::abs(p.len - std::round(p.len)) < 0.05 ? 0 : 1).arg(p.qty);
+    if (alike.size() > 1) {
+      QStringList o;
+      for (int k : alike) o << ps[k].mark;
+      t += " (ตรงนี้: " + o.join(", ") + ")";
+    }
+    return t;
+  };
   {
     // easy on the eyes (menu: View > มุมมองสบายตา)
     static const double speeds[] = {0.55, 0.8, 1.0};
@@ -1826,6 +1851,26 @@ void MainWindow::redo() {
   rebuild();
 }
 
+const QVector<Alu::Piece>& MainWindow::markList() {
+  if (!markValid) {
+    markPieces = Alu::pieces(model);
+    markValid = true;
+  }
+  return markPieces;
+}
+
+void MainWindow::showMarkLabels() {
+  QVector<QPair<gp_Pnt, QString>> ls;
+  if (marksOn)
+    for (const Alu::Piece& p : markList())
+      for (const Alu::Loc& l : p.locs) {
+        const Body* b = model.body(l.body);
+        if (b && !model.bodyShown(*b)) continue;
+        ls.push_back({gp_Pnt((l.a.XYZ() + l.b.XYZ()) / 2), p.mark});
+      }
+  view->setMarkLabels(ls);
+}
+
 void MainWindow::rebuild(bool) {
   if (pumping) {  // asked while a build is still drawing its progress: do it after
     QTimer::singleShot(60, this, [this] { rebuild(); });
@@ -1842,6 +1887,7 @@ void MainWindow::rebuild(bool) {
   model.pruneJoints();
   QApplication::restoreOverrideCursor();
   lap("model");
+  markValid = false;
   if (selBody && !model.body(selBody)) selBody = 0;
   for (int i = selMany.size() - 1; i >= 0; --i)
     if (!model.body(selMany[i])) selMany.remove(i);
@@ -1850,6 +1896,7 @@ void MainWindow::rebuild(bool) {
   if (selFeature && !model.feat(selFeature)) selFeature = 0;
   view->setSelectedBodies(selMany);
   view->refresh();
+  if (marksOn) showMarkLabels();
   lap("view");
   fillTree();
   lap("tree");

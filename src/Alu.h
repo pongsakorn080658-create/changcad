@@ -167,6 +167,12 @@ struct Butt {
   int side = 0;       // comes in from the left (-1), the right (+1) or both (0)
   bool end = false;   // the piece butts into it at an end (the section stands past the end)
 };
+// where one of a piece's copies is in the model: the part (body) it is in, its axis from a to b (world, placed)
+struct Loc {
+  int body = 0;
+  gp_Pnt a, b;
+  bool world = false;  // a / b already placed (else in the body's own frame, placed at the end)
+};
 struct Piece {
   QString mark;       // A1, A2, B1 ...
   QString sec;        // name shown
@@ -178,8 +184,11 @@ struct Piece {
   QVector<Hole> holes;
   QVector<Butt> butts;  // members that meet it (front faces flush: the glass side, the section's y minimum)
   double kgm = 0;
+  QVector<Loc> locs;  // each copy in the model (not every kind of piece knows: only those that can be pointed at)
 };
 QVector<Piece> pieces(const Model& m);
+// the piece under a point on a part (the nearest copy's axis); -1 none. alike: every piece that close (same place)
+int pieceAt(const QVector<Piece>& ps, int body, const gp_Pnt& p, QVector<int>* alike = nullptr);
 // steel inside the biggest chamber of an aluminium member, along its whole path · false + why
 bool memberReinf(const Model& m, int body, const Build::ReinfOpt& o, Feature& out, QString* why);
 

@@ -8,6 +8,7 @@
 #include <functional>
 
 #include "Build.h"
+#include "Alu.h"
 #include "Model.h"
 #include "Viewer.h"
 
@@ -262,6 +263,11 @@ private:
   void fitRibbonLater();
   QStackedWidget* bottomStack = nullptr;
   bool showSteps = false;  // the bar of build steps under the view (off: click a part to edit it)
+  // fab marks: the pieces as listed for production (kept until the next rebuild), labels on every piece in the view
+  QVector<Alu::Piece> markPieces;
+  bool markValid = false, marksOn = false;
+  const QVector<Alu::Piece>& markList();
+  void showMarkLabels();
   QTimer* playTimer = nullptr;
   QElapsedTimer playClock;
   double playT = 0, playRate = 1;

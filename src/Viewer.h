@@ -327,7 +327,13 @@ public:
   int cwBrkK = -1, cwBrkLv = -1, cwBrkSd = 0;  // the bracket picked (divide tool, brackets): its line, level, angle
   QString cwFamilyName() const;  // the window / door set the divide tool puts into a stick wall's cell
   void showCwSel();
+  // fab marks: the mark of the piece at a point on a part (empty: none), shown by the mouse and on a click; labels on
+  // every piece (empty: none)
+  std::function<QString(int body, const gp_Pnt& p)> markText;
+  void setMarkLabels(const QVector<QPair<gp_Pnt, QString>>& labels);
 private:
+  QVector<Handle(AIS_InteractiveObject)> markObjs;
+  QString markTipLast;
   double cwS = 0, cwZ = 0;
   int curtainHit(const QPoint& pos, double& s, double& z);
   // a two-point transom's point: snapped (CAD lines of a plan / section / elevation, corners, mid points) on the wall's
