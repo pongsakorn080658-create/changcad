@@ -142,9 +142,9 @@ TopoDS_Shape barShape(const Alu::Piece& p, const QVector<SkShape>& loops, const 
     auto wedge = [&](bool atB, double ang) {
       if (ang >= 89.5 || ang < 1) return;
       const double c = 1 / std::tan(ang * M_PI / 180);
-      const double far = W * c + 50;
+      const double back = W * c + 50;
       auto P = [&](double u, double y) { return gp_Pnt(atB ? p.len - u : u, y, z0); };
-      BRepBuilderAPI_MakePolygon mp(P(-10 * c, x0 - 10), P((W + 10) * c, x1 + 10), P(-far, x1 + 10), P(-far, x0 - 10), Standard_True);
+      BRepBuilderAPI_MakePolygon mp(P(-10 * c, x0 - 10), P((W + 10) * c, x1 + 10), P(-back, x1 + 10), P(-back, x0 - 10), Standard_True);
       BRepBuilderAPI_MakeFace mf(mp.Wire(), Standard_True);
       if (!mf.IsDone()) return;
       const TopoDS_Shape cutter = BRepPrimAPI_MakePrism(mf.Face(), gp_Vec(0, 0, z1 - z0)).Shape();
