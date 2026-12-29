@@ -356,7 +356,9 @@ QVector<Preset> presets(const QString& group) {
             {"BOX 50x100x3.2", "กล่อง 50×100×3.2"},         {"BOX 100x150x4.5", "กล่อง 100×150×4.5"}, {"C 100x50x20x2.3", "ตัวซี 100×50×20×2.3"},
             {"C 150x50x20x3.2", "ตัวซี 150×50×20×3.2"},     {"U 100x50x5x7.5", "รางน้ำ 100×50"},   {"U 150x75x6.5x10", "รางน้ำ 150×75"},
             {"L 50x50x5", "เหล็กฉาก 50×50×5"},              {"L 65x65x6", "เหล็กฉาก 65×65×6"},     {"L 100x100x10", "เหล็กฉาก 100×100×10"},
-            {"PIPE 60.5x3.2", "ท่อกลม 2\" (60.5×3.2)"},     {"PIPE 114.3x4.5", "ท่อกลม 4\" (114.3×4.5)"}, {"FLAT 50x6", "แบน 50×6"},
+            {"PIPE 34x2.3", "ท่อกลม 1\" (34×2.3)"},        {"PIPE 42.7x2.3", "ท่อกลม 1¼\" (42.7×2.3)"}, {"PIPE 48.6x2.3", "ท่อกลม 1½\" (48.6×2.3)"},
+            {"PIPE 60.5x3.2", "ท่อกลม 2\" (60.5×3.2)"},     {"PIPE 76.3x3.2", "ท่อกลม 2½\" (76.3×3.2)"}, {"PIPE 89.1x3.2", "ท่อกลม 3\" (89.1×3.2)"},
+            {"PIPE 114.3x4.5", "ท่อกลม 4\" (114.3×4.5)"}, {"FLAT 50x6", "แบน 50×6"},
             {"T 100x100x6x8", "ตัวที 100×100"}};
   if (group == "concrete")
     return {{"RECT 200x200", "200×200"}, {"RECT 200x400", "200×400"}, {"RECT 200x500", "200×500"}, {"RECT 250x500", "250×500"},
@@ -1109,7 +1111,8 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   c.ug = std::max(2.0, f.p("ug", 12));
   c.sillH = std::max(30.0, f.p("sh", 70));
   c.gutH = std::max(30.0, f.p("gh", 90));
-  for (double z = 0; z < c.H - 1; z += fh) c.levels.push_back(z);
+  (void)fh;
+  c.levels = curtainFloors(f);
   for (double z : nums(f.s("tr", "1200")))
     if (z > c.wT && z < c.H - c.wT) c.trs.push_back(z);
   std::sort(c.trs.begin(), c.trs.end());
@@ -2662,6 +2665,200 @@ QVector<CwLayout::Pane> CwLayout::panes(bool all) const {
   return out;
 }
 
+QVector<TrussBar> trussBars(const gp_Pnt& A, const gp_Pnt& B, double depth, double panel, int web, bool endPosts, bool down) {
+  QVector<TrussBar> out;
+  const gp_Vec ab(A, B);
+  const double L = ab.Magnitude();
+  if (L < 100 || depth < 10) return out;
+  const gp_Dir d(ab);
+  // up in the upright plane through the chord, square to it
+  gp_Vec up = gp_Vec(0, 0, 1) - gp_Vec(d) * d.Z();
+  if (up.Magnitude() < 1e-6) up = gp_Vec(1, 0, 0) - gp_Vec(d) * d.X();
+  up.Normalize();
+  if (down) up.Reverse();
+  const gp_Vec h = up * depth;
+  const int n = std::max(1, int(std::lround(L / std::max(100.0, panel))));
+  auto bot = [&](int i) { return gp_Pnt(A.XYZ() + ab.XYZ() * (double(i) / n)); };
+  auto top = [&](int i) { return bot(i).Translated(h); };
+  out.push_back({A, B, 0});
+  out.push_back({A.Translated(h), B.Translated(h), 1});
+  QSet<int> uprights;
+  if (endPosts) uprights << 0 << n;
+  switch (web) {
+    case 0:
+    case 1:
+      // zigzag: bottom and top nodes in turn
+      for (int i = 0; i < n; ++i) {
+        const bool fromBottom = i % 2 == 0;
+        out.push_back({fromBottom ? bot(i) : top(i), fromBottom ? top(i + 1) : bot(i + 1), 2});
+        if (web == 1 && i > 0) uprights << i;
+      }
+      break;
+    case 2:
+    case 3:
+      // Pratt: diagonals falling to the middle (pulled) · Howe: rising to it (pushed); uprights at every node
+      for (int i = 0; i < n; ++i) {
+        const bool left = (i + 0.5) < n / 2.0;
+        const bool fallIn = web == 2;
+        // left half: Pratt top(i) -> bot(i+1); Howe bot(i) -> top(i+1); the right half mirrored
+        const bool topFirst = left == fallIn;
+        out.push_back({topFirst ? top(i) : bot(i), topFirst ? bot(i + 1) : top(i + 1), 2});
+      }
+      for (int i = 1; i < n; ++i) uprights << i;
+      break;
+    default:
+      for (int i = 1; i < n; ++i) uprights << i;
+      break;
+  }
+  QList<int> us = uprights.values();
+  std::sort(us.begin(), us.end());
+  for (int i : us) out.push_back({bot(i), top(i), 3});
+  return out;
+}
+
+double memberLength(const Feature& f) {
+  double L = 0;
+  for (int i = 1; i < f.p3.size(); ++i) L += f.p3[i - 1].Distance(f.p3[i]);
+  if (f.p("closed") > 0.5 && f.p3.size() >= 3) L += f.p3.last().Distance(f.p3.first());
+  return L;
+}
+
+gp_Pnt memberPointAt(const Feature& f, double s) {
+  QVector<gp_Pnt> p = f.p3;
+  if (f.p("closed") > 0.5 && p.size() >= 3) p << p.first();
+  if (p.isEmpty()) return gp_Pnt();
+  for (int i = 1; i < p.size(); ++i) {
+    const double L = p[i - 1].Distance(p[i]);
+    if (s <= L || i + 1 == p.size()) {
+      const double t = L < 1e-9 ? 0 : std::clamp(s / L, 0.0, 1.0);
+      return gp_Pnt(p[i - 1].XYZ() + (p[i].XYZ() - p[i - 1].XYZ()) * t);
+    }
+    s -= L;
+  }
+  return p.last();
+}
+
+bool memberSplit(const Feature& f, const gp_Pnt& at, Feature& first, Feature& second, QString* why) {
+  const bool ring = f.p("closed") > 0.5 && f.p3.size() >= 3;
+  QVector<gp_Pnt> p = f.p3;
+  if (ring) p << p.first();
+  if (p.size() < 2) {
+    if (why) *why = "ท่อนนี้ไม่มีแนว";
+    return false;
+  }
+  // the nearest point on the path
+  int seg = -1;
+  double best = 1e300, tBest = 0, along = 0, s = 0;
+  for (int i = 1; i < p.size(); ++i) {
+    const gp_Vec d(p[i - 1], p[i]);
+    const double L2 = d.SquareMagnitude();
+    if (L2 < 1e-12) continue;
+    const double t = std::clamp(gp_Vec(p[i - 1], at).Dot(d) / L2, 0.0, 1.0);
+    const gp_Pnt q(p[i - 1].XYZ() + d.XYZ() * t);
+    if (q.Distance(at) < best) best = q.Distance(at), seg = i, tBest = t, along = s + std::sqrt(L2) * t;
+    s += std::sqrt(L2);
+  }
+  if (seg < 0) return false;
+  const gp_Pnt P(p[seg - 1].XYZ() + (p[seg].XYZ() - p[seg - 1].XYZ()) * tBest);
+  // what comes before and after the cut (a point on a corner belongs to both)
+  QVector<gp_Pnt> a = p.mid(0, seg), b = p.mid(seg);
+  if (a.last().Distance(P) > 0.5) a << P;
+  if (b.first().Distance(P) > 0.5) b.prepend(P);
+  first = f;
+  first.P.remove("closed");
+  if (ring) {
+    // a ring opens where it is cut: one piece from the cut round to the cut
+    QVector<gp_Pnt> o = b;
+    for (int i = 1; i < a.size(); ++i) o << a[i];
+    first.p3 = o;
+    second = Feature();
+    if (why) *why = QString("เปิดวงที่จุดตัด · ยาว %1 มม. (ตัดอีกครั้งเพื่อแบ่งเป็น 2 ท่อน)").arg(memberLength(first), 0, 'f', 0);
+    return true;
+  }
+  if (along < 5 || s - along < 5) {
+    if (why) *why = "ตรงปลายท่อนพอดี: ไม่มีอะไรให้ตัด";
+    return false;
+  }
+  first.p3 = a;
+  second = f;
+  second.id = 0, second.body = 0, second.body2 = 0, second.body3 = 0;
+  second.err.clear();
+  second.p3 = b;
+  if (why) *why = QString("ตัดแล้ว: ท่อน 1 ยาว %1 · ท่อน 2 ยาว %2 มม.").arg(memberLength(first), 0, 'f', 0).arg(memberLength(second), 0, 'f', 0);
+  return true;
+}
+
+bool memberJoin(const Feature& a, const Feature& b, Feature& out, QString* why) {
+  if (a.type != FT::Member || b.type != FT::Member || a.p3.size() < 2 || b.p3.size() < 2) return false;
+  if (a.p("closed") > 0.5 || b.p("closed") > 0.5) {
+    if (why) *why = "ท่อนที่เป็นวงปิดต่อไม่ได้";
+    return false;
+  }
+  if (a.s("sec") != b.s("sec")) {
+    if (why) *why = QString("หน้าตัดไม่เหมือนกัน (%1 กับ %2)").arg(a.s("sec"), b.s("sec"));
+    return false;
+  }
+  QVector<gp_Pnt> pa = a.p3, pb = b.p3;
+  // ends that meet: the pair closest together, turned so a runs into b
+  struct Way {
+    bool ra, rb;
+    double d;
+  };
+  QVector<Way> ways{{false, false, pa.last().Distance(pb.first())},
+                    {false, true, pa.last().Distance(pb.last())},
+                    {true, false, pa.first().Distance(pb.first())},
+                    {true, true, pa.first().Distance(pb.last())}};
+  std::sort(ways.begin(), ways.end(), [](const Way& x, const Way& y) { return x.d < y.d; });
+  const Way w = ways.first();
+  if (w.ra) std::reverse(pa.begin(), pa.end());
+  if (w.rb) std::reverse(pb.begin(), pb.end());
+  if (w.d > 1) {
+    // apart: only when both lie on one straight line (the gap filled)
+    const gp_Vec da(pa[pa.size() - 2], pa.last()), db(pb.first(), pb[1]), gap(pa.last(), pb.first());
+    const bool inLine = da.Magnitude() > 1e-9 && db.Magnitude() > 1e-9 && da.IsParallel(db, 1e-4) && da.Dot(db) > 0 &&
+                        gap.Dot(da) > 0 && gap.Crossed(da).Magnitude() / da.Magnitude() < 1;
+    if (!inLine) {
+      if (why) *why = QString("ปลายไม่ชนกัน (ห่าง %1 มม.) และไม่อยู่แนวเดียวกัน").arg(w.d, 0, 'f', 0);
+      return false;
+    }
+  }
+  QVector<gp_Pnt> p = pa;
+  for (int i = w.d > 1 ? 0 : 1; i < pb.size(); ++i) p << pb[i];
+  // a point where the line runs straight on is dropped: one straight piece, not two
+  QVector<gp_Pnt> q;
+  for (const gp_Pnt& x : p) {
+    if (q.size() >= 2) {
+      const gp_Vec u(q[q.size() - 2], q.last()), v(q.last(), x);
+      if (u.Magnitude() > 1e-9 && v.Magnitude() > 1e-9 && u.IsParallel(v, 1e-6) && u.Dot(v) > 0) {
+        q.last() = x;
+        continue;
+      }
+    }
+    if (!q.isEmpty() && q.last().Distance(x) < 0.5) continue;
+    q << x;
+  }
+  out = a;
+  out.p3 = q;
+  if (why) *why = QString("ต่อเป็นท่อนเดียว ยาว %1 มม.").arg(memberLength(out), 0, 'f', 0);
+  return true;
+}
+
+QVector<double> curtainFloors(const Feature& f) {
+  const double H = std::max(300.0, f.h);
+  QVector<double> v{0};
+  if (f.p("lvlset") > 0.5) {
+    // floor levels set one by one (from the wall's base), for walls of many floors that are not all alike
+    QVector<double> z = nums(f.s("lvls"));
+    std::sort(z.begin(), z.end());
+    for (double x : z)
+      if (x > 100 && x < H - 100 && x - v.last() > 50) v << x;
+  } else {
+    const double fh = std::max(500.0, f.p("fh", 3500));
+    for (double z = fh; z < H - 1; z += fh) v << z;
+  }
+  return v;
+}
+
 double curtainBase(const Feature& f) {
   if (f.pts.isEmpty()) return 0;
   const gp_Pnt A = f.pl.at(f.pts[0].x(), f.pts[0].y());
@@ -3597,6 +3794,14 @@ static TopoDS_Shape angleBracketMade(const gp_Pnt& heel, const gp_Dir& u1, const
   return op.IsDone() && !op.HasErrors() ? op.Shape() : body;
 }
 
+void angleHolesPlaced(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB) {
+  angleHoles(f, legA, legB);
+  if (f.p("aflip") < 0.5) return;
+  const double h = std::max(10.0, f.p("h", 150));
+  for (QVector<AngleHole>* v : {&legA, &legB})
+    for (AngleHole& q : *v) q.z = h - q.z;
+}
+
 void angleHoles(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB) {
   const double t = std::max(1.0, f.p("t", 8)), h = std::max(10.0, f.p("h", 150));
   auto leg = [&](const QString& k, double width, QVector<AngleHole>& out) {
@@ -3862,14 +4067,86 @@ QString angleOnMullion(const Model& m, Feature& g) {
   }
   // the part is made with its length along x × y: the other way, start from the far end
   const gp_Vec w0 = gp_Vec(u1).Crossed(gp_Vec(u2));
+  g.P["aflip"] = 0;
   if (w0.Dot(gp_Vec(w)) < 0) {
     heel.Translate(gp_Vec(w) * h);
     w.Reverse();
+    g.P["aflip"] = 1;  // its holes are set from the start (the mullion end): measured from the other end here
   }
   g.pl.o = heel;
   g.pl.x = u1;
   g.pl.n = w;
+  g.P["mw"] = 2 * half;  // the mullion's width (the through bolt's reach)
   return QString();
+}
+
+bool angleAt(const Model& m, const Feature& g, const gp_Trsf& t, Feature& out) {
+  const Feature* cw = wallOf(m, g);
+  if (!cw) return false;
+  const CwLayout L = curtainLayout(*cw, m);
+  const int side = int(std::lround(g.p("aside"))), line = int(std::lround(g.p("aline")));
+  if (side < 0 || side >= L.sides.size() || line < 0 || line >= L.sides[side].pos.size()) return false;
+  const CwSide& S = L.sides[side];
+  const gp_Dir up = cw->pl.n;
+  const double az = g.p("az"), ay = g.p("ay", L.dM - 80);
+  // the point it turns about (the mullion's middle at its level and depth), moved
+  gp_Pnt Q = S.A.Translated(gp_Vec(S.d) * S.pos[line] + gp_Vec(up) * az + gp_Vec(S.n) * ay);
+  Q.Transform(t);
+  // the mullion nearest where it went, along the whole wall
+  int s2 = -1, l2 = -1;
+  double best = 1e18;
+  for (int i = 0; i < L.sides.size(); ++i) {
+    const CwSide& T = L.sides[i];
+    const gp_Vec r(T.A, Q);
+    const double along = r.Dot(gp_Vec(T.d)), off = std::abs(r.Dot(gp_Vec(T.n)) - ay);
+    for (int j = 0; j < T.pos.size(); ++j) {
+      if (j < T.mull.size() && !T.mull[j]) continue;
+      const double d = std::hypot(along - T.pos[j], off);
+      if (d < best) best = d, s2 = i, l2 = j;
+    }
+  }
+  if (s2 < 0 || best > std::max(300.0, L.wM * 3)) return false;
+  const CwSide& T = L.sides[s2];
+  const gp_Vec r(T.A, Q);
+  out = g;
+  out.P["aside"] = s2, out.P["aline"] = l2;
+  out.P["az"] = std::round(r.Dot(gp_Vec(up)) * 10) / 10;
+  out.P["ay"] = std::round(r.Dot(gp_Vec(T.n)) * 10) / 10;
+  // turned about the up line: the turn added (a side of its own wall side changes nothing)
+  gp_Vec d0(S.d), d1(S.d);
+  d1.Transform(t);
+  double turn = std::atan2(d0.Crossed(d1).Dot(gp_Vec(up)), d0.Dot(d1)) * 180 / M_PI;
+  turn -= std::atan2(gp_Vec(S.d).Crossed(gp_Vec(T.d)).Dot(gp_Vec(up)), gp_Vec(S.d).Dot(gp_Vec(T.d))) * 180 / M_PI;
+  double rot = g.p("arot") + turn;
+  while (rot > 180) rot -= 360;
+  while (rot <= -180) rot += 360;
+  out.P["arot"] = std::abs(rot) < 0.05 ? 0 : std::round(rot * 10) / 10;
+  return angleOnMullion(m, out).isEmpty();
+}
+
+QVector<MullHole> angleMullHoles(const Feature& g, const Model& m) {
+  QVector<MullHole> out;
+  if (g.type != FT::Part || g.off || g.s("kind") != "angle" || g.p("mdrill", 1) < 0.5) return out;
+  const Feature* cw = wallOf(m, g);
+  if (!cw) return out;
+  const CwLayout L = curtainLayout(*cw, m);
+  const int side = int(std::lround(g.p("aside"))), line = int(std::lround(g.p("aline")));
+  if (side < 0 || side >= L.sides.size() || line < 0 || line >= L.sides[side].pos.size()) return out;
+  const CwSide& S = L.sides[side];
+  QVector<AngleHole> ha, hb;
+  angleHolesPlaced(g, ha, hb);
+  const gp_Dir X = g.pl.x, Z = g.pl.n, Y(gp_Vec(Z).Crossed(gp_Vec(X)));
+  for (const AngleHole& q : hb) {
+    const gp_Pnt c = g.pl.o.Translated(gp_Vec(Y) * q.x + gp_Vec(Z) * q.z);
+    const gp_Vec r(S.A, c);
+    MullHole h;
+    h.side = side, h.line = line;
+    h.z = r.Dot(gp_Vec(cw->pl.n));
+    h.y = r.Dot(gp_Vec(S.n));
+    h.dia = std::max(1.0, g.p("mdd", q.d));
+    if (h.y > 3 && h.y < L.dM - 3) out.push_back(h);
+  }
+  return out;
 }
 
 bool hollowOf(const QVector<SkShape>& loops, QRectF& hole) {
@@ -6376,8 +6653,22 @@ static Parts quickPart(const Feature& f) {
     const double t = std::max(1.0, f.p("t", 8));
     const double a = std::max(t + 5, f.p("a", 100)), b = std::max(t + 5, f.p("b", 100)), h = std::max(10.0, f.p("h", 150));
     QVector<AngleHole> ha, hb;
-    angleHoles(f, ha, hb);
+    angleHolesPlaced(f, ha, hb);
     out.a = angleBracket(pl.o, X, Y, Z, a, b, t, h, ha, hb);
+    // held to a mullion and drilled through it: the bolt through the mullion, a nut each side
+    const double mw = f.p("mw");
+    if (!out.a.IsNull() && f.S.contains("acw") && f.p("mdrill", 1) > 0.5 && mw > 1) {
+      QVector<TopoDS_Shape> v{out.a};
+      for (const AngleHole& q : hb) {
+        const double bd = std::max(4.0, std::min(q.d, f.p("mdd", q.d)) - 2);
+        const double reach = mw + 2 * t;
+        const gp_Pnt c = pl.o.Translated(gp_Vec(Y) * q.x + gp_Vec(Z) * q.z + gp_Vec(X) * (t + 12));
+        const gp_Dir in(-gp_Vec(X));
+        v << cylAt(c, in, bd / 2, reach + 24);
+        v << cylAt(c, in, bd * 0.9, 10) << cylAt(c.Translated(gp_Vec(in) * (reach + 14)), in, bd * 0.9, 10);
+      }
+      out.a = compound(v);
+    }
   } else if (k == "pip") {
     double d = std::max(12.0, f.p("d", 30)), gap = std::max(0.3, f.p("gap", 0.5));
     TopoDS_Shape r1 = BRepPrimAPI_MakeTorus(gp_Ax2(pl.o.Translated(gp_Vec(Z) * 5), Z, X), d / 2, 4).Shape();

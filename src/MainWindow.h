@@ -267,6 +267,17 @@ private:
   QVector<Alu::Piece> markPieces;
   bool markValid = false, marksOn = false;
   const QVector<Alu::Piece>& markList();
+  // angles on mullions among parts moved by t: their level etc. follow (a note for the message)
+  QString followAngles(const QVector<int>& bodies, const gp_Trsf& t);
+  class QDoubleSpinBox* drawLvBox = nullptr;  // the drawing level (from ±0.00)
+  // piece types (fab marks): every copy of a type, as solids where they are; a part that is one piece: its type
+  QVector<TopoDS_Shape> typeCopies(int mark, QString* what);
+  QString fabTypeOf(int body);
+  // steel members: cut where clicked / at a distance / into equal pieces; pieces picked joined into one
+  void cutMember(int body, const gp_Pnt& at);
+  void cutMemberEqual(int body, int pieces);
+  void joinMembers(const QVector<int>& bodies);
+  Feature* memberOf(int body);
   void showMarkLabels();
   QTimer* playTimer = nullptr;
   QElapsedTimer playClock;

@@ -137,6 +137,7 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
         }
         MeshImport::weld(part);
         MeshImport::tidyForExport(part);
+        MeshImport::splitHoledFaces(part);  // panels with windows: straight cuts, not lines corner to corner
         if (part.tris.isEmpty()) {
           if (err) *err = "สร้างผิวสามเหลี่ยมไม่ได้ / ไม่มีผิวสำหรับส่งออก: " + part.name;
           return false;

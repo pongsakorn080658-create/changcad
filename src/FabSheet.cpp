@@ -410,9 +410,12 @@ Sheet pieceSheet(const Alu::Piece& p, const Model& m, const Info& in) {
   frontAt = uniq(frontAt);
 
   // scales: along so the piece fills the width; across so the section reads (not to scale for long pieces)
-  double sA = std::clamp(75.0 / std::max(W, D), 0.05, 3.0);
+  double sA = std::clamp(58.0 / std::max(W, D), 0.05, 3.0);
   for (const auto& b : bsp) endW = std::max(endW, b.ok ? b.box.width() : 0.0);
-  const double room = views.width() - 40 - (endA ? endW * sA + 4 : 0) - (endB ? endW * sA + 4 : 0) - (shh.isEmpty() && fh.isEmpty() ? 0 : 14);
+  // the end section beside each view (seen from end A, the arrow on the side each view is seen from): a column on the
+  // left, as wide as the section turned either way at this scale (it only gets smaller below)
+  const double secCol = std::max(W, D) * sA + 16;
+  const double room = views.width() - 40 - secCol - (endA ? endW * sA + 4 : 0) - (endB ? endW * sA + 4 : 0) - (shh.isEmpty() && fh.isEmpty() ? 0 : 14);
   double sL = room / std::max(1.0, p.len);
   bool nts = true;
   if (sL > sA) {
@@ -437,7 +440,7 @@ Sheet pieceSheet(const Alu::Piece& p, const Model& m, const Info& in) {
     if (!nts) sL = sA;
   }
   const double lenW = p.len * sL;
-  const double xA = views.left() + 22 + (endA ? endW * sA + 4 : 0) + std::max(0.0, (room - lenW) / 2);
+  const double xA = views.left() + 22 + secCol + (endA ? endW * sA + 4 : 0) + std::max(0.0, (room - lenW) / 2);
 
   // ---- front view
   View vf;
@@ -479,6 +482,49 @@ Sheet pieceSheet(const Alu::Piece& p, const Model& m, const Info& in) {
   };
   drawView(vf, true);
   drawView(vs, false);
+  // ---- the end section beside each view, as seen from end A (third angle: on its left), lined up with the view
+  // across, and an arrow on the side the view is looked at from: the front view from the glass, the side view from
+  // the side (section x small)
+  {
+    const double colL = views.left() + 2;
+    auto endSection = [&](const View& v, bool front) {
+      // front: up = section x, right = section y · side: up = section y, right = -section x
+      const double wPaper = (front ? D : W) * sA;
+      const double cx = front ? colL + 12 + wPaper / 2 : colL + 2 + wPaper / 2;
+      auto toPaper = [&](QPointF s) {
+        return front ? QPointF(cx + (s.y() - box.center().y()) * v.sA, v.Y(s.x())) : QPointF(cx - (s.x() - box.center().x()) * v.sA, v.Y(s.y()));
+      };
+      QVector<QVector<QPointF>> os;
+      int big = 0;
+      double bigA = 0;
+      for (const SkShape& lp : loops) {
+        QVector<QPointF> o;
+        for (const QPointF& s : Build::loopPoints(lp)) o << toPaper(s);
+        double a = 0;
+        for (int i = 0; i < o.size(); ++i) a += o[i].x() * o[(i + 1) % o.size()].y() - o[(i + 1) % o.size()].x() * o[i].y();
+        if (std::abs(a) > bigA) bigA = std::abs(a), big = os.size();
+        os << o;
+      }
+      for (int i = 0; i < os.size(); ++i) d.fill(os[i], i == big ? QColor(0xc9, 0xce, 0xd6) : Qt::white);
+      for (const auto& o : os) d.poly(o, Outline, true);
+      // projection lines across to the view (its two faces)
+      for (double yy : {v.top(), v.bottom()}) d.line({cx + wPaper / 2 + (front ? 0 : 10) + 1, yy}, {v.X(0) - (endA ? endW * sA + 6 : 5), yy}, Thin);
+      // the arrow: from outside the section toward it, on the side the view is seen from
+      const double ay = v.yMid, len = 8, head = 2.6;
+      const double tip = front ? cx - wPaper / 2 - 1.5 : cx + wPaper / 2 + 1.5;
+      const double tail = front ? tip - len : tip + len;
+      const double dir = front ? 1 : -1;
+      d.line({tail, ay}, {tip - dir * head, ay}, Outline);
+      d.fill({{tip, ay}, {tip - dir * head, ay - head * 0.45}, {tip - dir * head, ay + head * 0.45}}, Qt::black, Outline);
+      // the view's name boxed under the section
+      const QString nm = front ? "FRONT" : "SIDE";
+      const QPointF lc(cx, v.bottom() + 4.2);
+      d.rect(QRectF(lc.x() - 7, lc.y() - 2.4, 14, 4.8), Thin);
+      d.text(lc, nm, 2.4, 1, 1, 0, true);
+    };
+    endSection(vf, true);
+    endSection(vs, false);
+  }
   if (p.angA < 89.5) d.text({vs.X(0), vs.bottom() + 4}, QString("ตัด %1°").arg(n0(p.angA)), 2.4, 1, 2);
   if (p.angB < 89.5) d.text({vs.X(p.len), vs.bottom() + 4}, QString("ตัด %1°").arg(n0(p.angB)), 2.4, 1, 2);
 
@@ -665,8 +711,8 @@ Sheet pieceSheet(const Alu::Piece& p, const Model& m, const Info& in) {
     d.text({sb.left(), sb.top()}, "หน้าตัด " + p.spec, 2.4, 0, 0, 0, true);
     const QRectF fit = sb.adjusted(10, 7, -2, -13);
     const double k = std::min(fit.width() / W, fit.height() / D);
-    const QPointF o(fit.center().x() - box.center().x() * k, fit.center().y() - box.center().y() * k);
-    auto at = [&](QPointF q) { return QPointF(o.x() + q.x() * k, o.y() + q.y() * k); };
+    const QPointF o(fit.center().x() - box.center().x() * k, fit.center().y() + box.center().y() * k);
+    auto at = [&](QPointF q) { return QPointF(o.x() + q.x() * k, o.y() - q.y() * k); };
     QVector<QVector<QPointF>> polys;
     double bigA = 0;
     int big = 0;
@@ -680,7 +726,7 @@ Sheet pieceSheet(const Alu::Piece& p, const Model& m, const Info& in) {
     }
     for (int i = 0; i < polys.size(); ++i) d.fill(polys[i], i == big ? QColor(0xc9, 0xce, 0xd6) : Qt::white);
     for (const auto& q : polys) d.poly(q, Outline, true);
-    const QRectF pb(at(box.topLeft()), at(box.bottomRight()));
+    const QRectF pb(at(box.bottomLeft()), at(box.topRight()));
     d.dimH(pb.left(), pb.right(), pb.bottom() + 5, pb.bottom(), pb.bottom(), n0(W), 2.2);
     d.dimV(pb.bottom(), pb.top(), pb.left() - 5, pb.left(), pb.left(), n0(D), 2.2);
     d.text({pb.center().x(), pb.top() - 0.8}, "ด้านใน", 1.8, 1, 0);

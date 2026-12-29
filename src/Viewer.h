@@ -282,6 +282,10 @@ private:
   void commitMove(int body, const gp_Trsf& t, bool copy);
   void previewMove(int body, const gp_Trsf& t, bool copy);
   void endMovePreview();
+  // the CAD line under the mouse (and the lines joined on to it) in the model: a plan's lines on level z, a
+  // section's or elevation's where they stand
+  bool planChain(const QPoint& pos, double z, bool whole, QVector<gp_Pnt>& out, bool* standing = nullptr);
+  QVector<Feature> trussFeatures(const gp_Pnt& A, const gp_Pnt& B);  // the bars of a truss as steel members, one group
   bool planLoop(const QPoint& pos, SkShape& out, double maxArea, double* area = nullptr, gp_Pnt* centre = nullptr,
                 const Plane3* plane = nullptr);
   QStringList planHidden(const PlanRef& r) const;
@@ -331,7 +335,21 @@ public:
   // every piece (empty: none)
   std::function<QString(int body, const gp_Pnt& p)> markText;
   void setMarkLabels(const QVector<QPair<gp_Pnt, QString>>& labels);
+  // a click on a piece inside a part of many pieces (a curtain wall's frame): every copy of that piece type (same fab
+  // mark), placed, and what it is · empty: the whole part as before
+  std::function<QVector<TopoDS_Shape>(int body, const gp_Pnt& p, QString* what)> typeShapes;
+  bool pointOnBody(int body, const QPoint& pos, gp_Pnt& p) {
+    Hit h;
+    if (!faceOn({body}, pos, h) || !h.hasP) return false;
+    p = h.p;
+    return true;
+  }
+  int typeHiBody = 0;  // the part whose piece type is picked (shown alone, not the whole part)
+  QString typeHiWhat;
+  void clearTypeHi();
 private:
+  Handle(AIS_Shape) typeHi;
+  void showTypeHi(int body, const QVector<TopoDS_Shape>& shapes);
   QVector<Handle(AIS_InteractiveObject)> markObjs;
   QString markTipLast;
   double cwS = 0, cwZ = 0;

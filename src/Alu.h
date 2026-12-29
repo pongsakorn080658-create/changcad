@@ -188,6 +188,7 @@ struct Piece {
 };
 QVector<Piece> pieces(const Model& m);
 // the piece under a point on a part (the nearest copy's axis); -1 none. alike: every piece that close (same place)
+QVector<TopoDS_Shape> pieceShapes(const Piece& p, const Model& m);
 int pieceAt(const QVector<Piece>& ps, int body, const gp_Pnt& p, QVector<int>* alike = nullptr);
 // steel inside the biggest chamber of an aluminium member, along its whole path · false + why
 bool memberReinf(const Model& m, int body, const Build::ReinfOpt& o, Feature& out, QString* why);

@@ -355,6 +355,8 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
       g.P["a"] = sz.a, g.P["b"] = sz.b, g.P["t"] = sz.t, g.P["h"] = std::round(h);
       g.P["aside"] = side, g.P["aline"] = line, g.P["amode"] = mode, g.P["az"] = std::round(az), g.P["ay"] = std::round(ay);
       g.P["arot"] = tp.value("ang.rot");
+      g.P["mdrill"] = tp.value("ang.drill", 1) > 0.5 ? 1 : 0;
+      g.P["mdd"] = tp.value("ang.mdd", 14);
       // holes: anchors through the leg on the support (slots to take up the slab edge), a bolt through the mullion
       const double ov = std::max(30.0, L.dM - ay);
       g.P["na"] = 1, g.P["da"] = 14, g.P["sa"] = 30, g.P["va"] = 0;

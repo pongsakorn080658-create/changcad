@@ -720,6 +720,162 @@ int tidyForExport(Mesh& m, double tol) {
   return dropped;
 }
 
+int splitHoledFaces(Mesh& m) {
+  if (m.face.size() != m.tris.size() || m.tris.isEmpty()) return 0;
+  const int nF = int(m.flat.size());
+  if (m.surf.size() != nF) {
+    m.surf.resize(nF);
+    for (int i = 0; i < nF; ++i) m.surf[i] = i;
+  }
+  auto ekey = [](int a, int b) { return (quint64(quint32(std::min(a, b))) << 32) | quint32(std::max(a, b)); };
+  QHash<int, QVector<int>> byFace;
+  for (int i = 0; i < m.tris.size(); ++i)
+    if (m.face[i] >= 0 && m.face[i] < nF && m.flat[m.face[i]]) byFace[m.face[i]] << i;
+  QSet<int> drop;
+  QVector<std::array<int, 3>> addT;
+  QVector<int> addF;
+  int split = 0;
+  for (auto it = byFace.cbegin(); it != byFace.cend(); ++it) {
+    const QVector<int>& T = it.value();
+    if (T.size() < 4) continue;
+    // the face's edge: sides used by one triangle, in the triangles' own direction
+    QHash<quint64, int> uses;
+    for (int t : T)
+      for (int k = 0; k < 3; ++k) ++uses[ekey(m.tris[t][k], m.tris[t][(k + 1) % 3])];
+    QHash<int, int> next;
+    bool ok = true;
+    gp_XYZ nrm(0, 0, 0);
+    for (int t : T) {
+      const gp_Pnt& a = m.pts[m.tris[t][0]];
+      nrm += gp_Vec(a, m.pts[m.tris[t][1]]).Crossed(gp_Vec(a, m.pts[m.tris[t][2]])).XYZ();
+      for (int k = 0; k < 3; ++k) {
+        const int a0 = m.tris[t][k], b0 = m.tris[t][(k + 1) % 3];
+        if (uses.value(ekey(a0, b0)) != 1) continue;
+        if (next.contains(a0)) ok = false;  // the edge touches itself: leave this face as it is
+        next[a0] = b0;
+      }
+    }
+    if (!ok || nrm.Modulus() < 1e-9) continue;
+    const gp_Dir n(nrm);
+    QVector<QVector<int>> loops;
+    QSet<int> seen;
+    for (auto e = next.cbegin(); e != next.cend() && ok; ++e) {
+      if (seen.contains(e.key())) continue;
+      QVector<int> L;
+      int v = e.key();
+      while (!seen.contains(v)) {
+        seen.insert(v);
+        L << v;
+        v = next.value(v, -1);
+        if (v < 0) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && v == e.key() && L.size() >= 3) loops << L;
+    }
+    if (!ok || loops.size() < 2) continue;
+    auto area = [&](const QVector<int>& L) {
+      gp_XYZ s(0, 0, 0);
+      for (int i = 0; i < L.size(); ++i) s += m.pts[L[i]].XYZ().Crossed(m.pts[L[(i + 1) % L.size()]].XYZ());
+      return 0.5 * s.Dot(n.XYZ());
+    };
+    // across the face: level on a standing face (the cuts then stand upright, as panel joints do), else along its
+    // longest side
+    gp_Dir u;
+    if (std::abs(n.Z()) < 0.95) {
+      u = gp_Dir(gp_Vec(0, 0, 1).Crossed(gp_Vec(n)));
+    } else {
+      double best = -1;
+      for (const QVector<int>& L : loops)
+        if (area(L) > 0)
+          for (int i = 0; i < L.size(); ++i) {
+            const gp_Vec e(m.pts[L[i]], m.pts[L[(i + 1) % L.size()]]);
+            const gp_Vec ip = e - gp_Vec(n) * e.Dot(gp_Vec(n));
+            if (ip.Magnitude() > best && ip.Magnitude() > 1e-6) best = ip.Magnitude(), u = gp_Dir(ip);
+          }
+      if (best < 0) continue;
+    }
+    auto U = [&](int i) { return m.pts[i].XYZ().Dot(u.XYZ()); };
+    double u0 = 1e300, u1 = -1e300;
+    for (int t : T)
+      for (int k = 0; k < 3; ++k) u0 = std::min(u0, U(m.tris[t][k])), u1 = std::max(u1, U(m.tris[t][k]));
+    QVector<double> cuts;
+    for (const QVector<int>& L : loops) {
+      if (area(L) >= 0) continue;  // the outside of the face (or a second piece of it), not a hole
+      double a = 1e300, b = -1e300;
+      for (int v : L) a = std::min(a, U(v)), b = std::max(b, U(v));
+      if (L.size() <= 8) cuts << a << b;  // a window: along both its sides
+      else cuts << (a + b) / 2;           // a round hole: through its middle
+    }
+    std::sort(cuts.begin(), cuts.end());
+    QVector<double> c;
+    for (double x : cuts)
+      if (x > u0 + 0.5 && x < u1 - 0.5 && (c.isEmpty() || x - c.last() > 0.5)) c << x;
+    if (c.isEmpty()) continue;
+    // each triangle clipped into the strips between the cuts; a point made on a side is shared by both triangles
+    QHash<QPair<quint64, int>, int> made;
+    auto cross = [&](int a, int b, int ci) {
+      const int lo = std::min(a, b), hi = std::max(a, b);
+      const auto key = qMakePair(ekey(lo, hi), ci);
+      if (auto f = made.constFind(key); f != made.cend()) return f.value();
+      const double ua = U(lo), ub = U(hi);
+      const double s = std::abs(ub - ua) < 1e-12 ? 0.5 : std::clamp((c[ci] - ua) / (ub - ua), 0.0, 1.0);
+      m.pts.push_back(gp_Pnt(m.pts[lo].XYZ() + (m.pts[hi].XYZ() - m.pts[lo].XYZ()) * s));
+      const int id = int(m.pts.size()) - 1;
+      made.insert(key, id);
+      return id;
+    };
+    auto clip = [&](const QVector<int>& P, int ci, bool keepAbove) {
+      QVector<int> out;
+      const double x = c[ci];
+      auto in = [&](int v) { return keepAbove ? U(v) >= x - 1e-9 : U(v) <= x + 1e-9; };
+      for (int i = 0; i < P.size(); ++i) {
+        const int a = P[i], b = P[(i + 1) % P.size()];
+        const bool ia = in(a), ib = in(b);
+        if (ia) out << a;
+        if (ia != ib) {
+          const double da = U(a) - x, db = U(b) - x;
+          if (std::abs(da) > 1e-9 && std::abs(db) > 1e-9) out << cross(a, b, ci);
+        }
+      }
+      return out;
+    };
+    const int base = int(m.flat.size());
+    for (int s = 0; s <= c.size(); ++s) {
+      m.flat.push_back(true);
+      m.surf.push_back(m.surf[it.key()]);
+    }
+    for (int t : T) {
+      for (int s = 0; s <= c.size(); ++s) {
+        QVector<int> P{m.tris[t][0], m.tris[t][1], m.tris[t][2]};
+        if (s > 0) P = clip(P, s - 1, true);
+        if (s < c.size() && P.size() >= 3) P = clip(P, s, false);
+        if (P.size() < 3) continue;
+        for (int k = 1; k + 1 < P.size(); ++k) {
+          if (P[0] == P[k] || P[k] == P[k + 1] || P[0] == P[k + 1]) continue;
+          const gp_Vec ar = gp_Vec(m.pts[P[0]], m.pts[P[k]]).Crossed(gp_Vec(m.pts[P[0]], m.pts[P[k + 1]]));
+          if (ar.Magnitude() < 1e-8) continue;
+          addT.push_back({P[0], P[k], P[k + 1]});
+          addF.push_back(base + s);
+        }
+      }
+      drop.insert(t);
+    }
+    ++split;
+  }
+  if (!split) return 0;
+  QVector<std::array<int, 3>> tris;
+  QVector<int> face;
+  for (int i = 0; i < m.tris.size(); ++i)
+    if (!drop.contains(i)) tris << m.tris[i], face << m.face[i];
+  tris += addT;
+  face += addF;
+  m.tris = tris;
+  m.face = face;
+  return split;
+}
+
 void facePolygons(const Mesh& m, QVector<QVector<int>>& polys, QVector<int>& loose) {
   polys.clear(), loose.clear();
   if (m.face.size() != m.tris.size()) {
@@ -1015,6 +1171,7 @@ bool writeDxf3d(const QString& path, const QVector<Mesh>& parts, QString* err) {
     // sides between two triangles of one face of the solid are hidden (edge flags), so only the real edges show
     const Mesh& pm = parts[i];
     const bool known = pm.face.size() == pm.tris.size();
+    auto surfOf = [&pm](int f) { return f >= 0 && f < pm.surf.size() ? pm.surf[f] : f; };
     QHash<quint64, QVector<int>> side;
     auto ekey = [](int a, int b) { return (quint64(quint32(std::min(a, b))) << 32) | quint32(std::max(a, b)); };
     if (known)
@@ -1028,7 +1185,7 @@ bool writeDxf3d(const QString& path, const QVector<Mesh>& parts, QString* err) {
         for (int e = 0; e < 3; ++e) {
           bool inner = false;
           for (int o : side.value(ekey(t[e], t[(e + 1) % 3])))
-            if (o != k && pm.face[o] == pm.face[k]) inner = true;
+            if (o != k && surfOf(pm.face[o]) == surfOf(pm.face[k])) inner = true;
           if (inner) hide |= e == 0 ? 1 : e == 1 ? 2 : 8;  // a-b, b-c, and c-a (the 4th side: the 3rd is c-c)
         }
       g(0, "3DFACE"), g(8, "0"), g(62, "0");  // colour by block

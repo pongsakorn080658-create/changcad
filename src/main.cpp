@@ -13,6 +13,10 @@
 #include <QElapsedTimer>
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -26,6 +30,8 @@
 #include <QFileInfo>
 #include <Bnd_Box.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <gp_Lin.hxx>
 
 #include "Build.h"
 #include "Fab.h"
@@ -765,6 +771,26 @@ static int selftest(const QString& outDir) {
       img.save(outDir + "/fabsheet.png");
       QString e;
       const bool dxf = FabSheet::saveDxf({sh, sh}, outDir + "/fabsheet.dxf", &e) && QFileInfo(outDir + "/fabsheet.dxf").size() > 20000;
+      // which side each view is seen from (the sheet's arrows say so): an L along X, its section x along world Y and y
+      // along world Z; the corner line inside the L is hidden from the outside of the leg in front of it
+      {
+        const double a = 60, b = 40, t = 5;
+        BRepBuilderAPI_MakePolygon lp;
+        for (const gp_Pnt& q : {gp_Pnt(0, 0, 0), gp_Pnt(0, a, 0), gp_Pnt(0, a, t), gp_Pnt(0, t, t), gp_Pnt(0, t, b), gp_Pnt(0, 0, b)}) lp.Add(q);
+        lp.Close();
+        const TopoDS_Shape fuShape = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(lp.Wire()).Face(), gp_Vec(100, 0, 0)).Shape();
+        auto has = [](const QVector<QVector<QPointF>>& ls, double y) {
+          for (const auto& l : ls)
+            if (l.size() >= 2 && std::abs(l.first().y() - y) < 0.01 && std::abs(l.last().y() - y) < 0.01 && std::abs(l.last().x() - l.first().x()) > 50) return true;
+          return false;
+        };
+        QVector<QVector<QPointF>> vs, hs, vf, hf;
+        Fab::viewEdges(fuShape, gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, -1, 0), gp_Dir(1, 0, 0)), vs, &hs);
+        Fab::viewEdges(fuShape, gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, -1), gp_Dir(1, 0, 0)), vf, &hf);
+        // side: the line at section y = t is hidden when seen from section x min; front: at 2D y = -t, from section y min
+        const bool sideFromXmin = has(hs, t) && !has(vs, t), frontFromYmin = has(hf, -t) && !has(vf, -t);
+        check(sideFromXmin && frontFromYmin, QString("fab views seen from: side %1 (x min), front %2 (y min, the glass)").arg(sideFromXmin).arg(frontFromYmin));
+      }
       // from a real wall: a mullion met by transoms, a transom drawn between the mullion sections at its ends
       Model cm;
       Feature w;
@@ -862,6 +888,24 @@ static int selftest(const QString& outDir) {
               QString("fab mark under the mouse: mullion %1 (%2 %3), transom %4, every copy placed %5 of %6")
                   .arg(mi >= 0 ? ps[mi].mark : QString("-"), mi >= 0 ? ps[mi].spec : QString()).arg(mi >= 0 ? ps[mi].len : 0)
                   .arg(ti >= 0 ? ps[ti].mark : QString("-")).arg(located).arg(all));
+        // picking that mullion type: every copy of it as its own solid, each as long as the piece, and nothing else
+        if (mi >= 0) {
+          const QVector<TopoDS_Shape> ts = Alu::pieceShapes(ps[mi], cm);
+          int right = 0;
+          double maxLen = 0;
+          for (const TopoDS_Shape& s : ts) {
+            Bnd_Box bx;
+            BRepBndLib::Add(s, bx);
+            double x0, y0, z0, x1, y1, z1;
+            bx.Get(x0, y0, z0, x1, y1, z1);
+            const double L = std::max({x1 - x0, y1 - y0, z1 - z0});
+            maxLen = std::max(maxLen, L);
+            right += std::abs(L - ps[mi].len) < 30;
+          }
+          check(ts.size() == ps[mi].qty && right == ts.size(),
+                QString("select by type: mullion %1 picks %2 solids of %3 copies, %4 of them %5 mm long (longest %6)")
+                    .arg(ps[mi].mark).arg(ts.size()).arg(ps[mi].qty).arg(right).arg(ps[mi].len).arg(maxLen, 0, 'f', 0));
+        }
       }
       check(midButts >= 2 && endButts == 2, QString("cutting forms from a wall: mullion met by %1 transoms, transom between %2 mullions").arg(midButts).arg(endButts));
       check(hidden >= 4 && outline >= 4 && circles == 5 && phantom >= 2 && len && texts > 30 && dxf,
@@ -915,6 +959,7 @@ static int selftest(const QString& outDir) {
           g.P["h"] = std::max(200.0, face + 80 - ay);
           g.P["aside"] = side, g.P["aline"] = line, g.P["amode"] = mode, g.P["aface"] = sg;
           g.P["az"] = mode == 0 ? top : bot, g.P["ay"] = ay;
+          g.P["mdrill"] = 0;  // its own size here (drilled, the bolt through the mullion comes with it: below)
           placed = placed && Build::angleOnMullion(am, g).isEmpty();
           g.body = am.addBody("angle", "steel_galv");
           g.id = am.newId();
@@ -935,6 +980,52 @@ static int selftest(const QString& outDir) {
           placed = placed && xs && zs && ys;
           got += QString(" [m%1 s%2: x %3..%4 y %5..%6 z %7..%8]").arg(mode).arg(sg).arg(x0, 0, 'f', 0).arg(x1, 0, 'f', 0).arg(y0, 0, 'f', 0).arg(y1, 0, 'f', 0).arg(z0, 0, 'f', 0).arg(z1, 0, 'f', 0);
         }
+      }
+      // drilled: the mullion's piece gets the bolt hole (Ø as set) where the angle's leg is on its side, and the bolt
+      // goes through the mullion; moved up 300 its level follows, moved along the wall it goes to the next mullion
+      {
+        for (Feature& g : am.feats)
+          if (g.type == FT::Part) g.off = true;
+        Feature g;
+        g.type = FT::Part;
+        g.S["kind"] = "angle";
+        g.S["acw"] = QString::number(am.feats[0].id);
+        g.P["a"] = 75, g.P["b"] = 75, g.P["t"] = 6, g.P["h"] = 300;
+        g.P["aside"] = side, g.P["aline"] = line, g.P["amode"] = 0, g.P["aface"] = 1;
+        g.P["az"] = top, g.P["ay"] = L.dM - 80;
+        g.P["nb"] = 1, g.P["db"] = 14, g.P["eb"] = 40, g.P["cb"] = 40;
+        g.P["mdrill"] = 1, g.P["mdd"] = 16;
+        Build::angleOnMullion(am, g);
+        g.body = am.addBody("angle", "steel_galv");
+        g.id = am.newId();
+        am.feats.push_back(g);
+        am.rebuild();
+        const QVector<Build::MullHole> mh = Build::angleMullHoles(g, am);
+        int holes = 0;
+        double hz = -1, hoff = 0;
+        for (const Alu::Piece& p : Alu::pieces(am))
+          if (p.spec.startsWith("MUL"))
+            for (const Alu::Hole& h : p.holes)
+              if (std::abs(h.dia - 16) < 0.01) ++holes, hz = h.at, hoff = h.off;
+        Bnd_Box bb;
+        BRepBndLib::Add(am.shape[g.body], bb);
+        double x0, y0, z0, x1, y1, z1;
+        bb.Get(x0, y0, z0, x1, y1, z1);
+        const bool through = x0 < 1500 - L.wM / 2 - 5 && x1 >= 1500 + L.wM / 2 + 75 - 1;  // the bolt past the far side
+        gp_Trsf up;
+        up.SetTranslation(gp_Vec(0, 0, 300));
+        Feature moved, along;
+        const bool m1 = Build::angleAt(am, g, up, moved);
+        gp_Trsf side2;
+        side2.SetTranslation(gp_Vec(1500, 0, 0));
+        const bool m2 = Build::angleAt(am, g, side2, along);
+        const bool okH = mh.size() == 1 && std::abs(mh[0].z - (top + 40 * 0 + 40)) < 1.5 && holes == 1 && through;
+        const bool okM = m1 && std::abs(moved.p("az") - (top + 300)) < 0.5 && int(moved.p("aline")) == line && m2 && int(along.p("aline")) == line + 1 &&
+                         std::abs(along.p("az") - top) < 0.5;
+        check(okH && okM, QString("angle drills the mullion: %1 hole Ø16 at %2 (wall z %3, off %4), bolt through %5 · moved up 300: level %6 → %7, "
+                                  "along 1500: mullion %8 → %9")
+                              .arg(holes).arg(hz).arg(mh.isEmpty() ? -1 : mh[0].z).arg(hoff).arg(through).arg(top).arg(moved.p("az"))
+                              .arg(line).arg(along.p("aline")));
       }
       check(placed && side == 0 && line == 1 && Build::mullionKind(L, 0, 1) == 0 && Build::mullionKind(L, 0, 0) == 1 &&
                 Build::angleSizes().size() >= 20,
@@ -1584,6 +1675,109 @@ static int selftest(const QString& outDir) {
         check(parsed && std::abs(L.gt - 24) < 1e-6 && solids == 2 * (n - 1) + 3 && igu == n - 1 && lam == 1 && gm.feats[0].err.isEmpty(),
               QString("glass make-ups: parsed %1, %2 panes -> %3 slabs, listed insulated %4 laminated %5 · %6 · %7 · %8")
                   .arg(parsed).arg(n).arg(solids).arg(igu).arg(lam).arg(l1.label(), i1.label(), i3.layers()));
+      }
+      {
+        // steel along CAD lines: a chord drawn in two pieces with a web leaving it is one straight run; a frame of four
+        // lines goes round its corners and closes; then cut in two and joined back, and a piece on the same line joined
+        QByteArray dx = "0\nSECTION\n2\nENTITIES\n";
+        auto line = [&](double x0, double y0, double x1, double y1) {
+          dx += QString("0\nLINE\n8\nSTEEL\n10\n%1\n20\n%2\n30\n0\n11\n%3\n21\n%4\n31\n0\n").arg(x0).arg(y0).arg(x1).arg(y1).toLatin1();
+        };
+        line(0, 0, 3000, 0), line(3000, 0, 6000, 0), line(3000, 0, 1500, 1500);
+        line(10000, 0, 14000, 0), line(14000, 0, 14000, 3000), line(14000, 3000, 10000, 3000), line(10000, 3000, 10000, 0);
+        dx += "0\nENDSEC\n0\nEOF\n";
+        PlanData pd;
+        QString pe;
+        QVector<QPointF> run, ring, one;
+        const bool parsed = Plan::parse(dx, 1, pd, &pe);
+        const bool r1 = parsed && pd.chainAt(QPointF(1000, 8), 50, {}, true, run);
+        const bool r2 = parsed && pd.chainAt(QPointF(12000, -6), 50, {}, true, ring);
+        const bool r3 = parsed && pd.chainAt(QPointF(1000, 8), 50, {}, false, one);
+        const bool runOk = r1 && run.size() == 2 && QLineF(run.first(), run.last()).length() > 5999;
+        const bool ringOk = r2 && ring.size() == 5 && QLineF(ring.first(), ring.last()).length() < 1;
+        Feature m;
+        m.type = FT::Member;
+        m.S["sec"] = "H 200x100x5.5x8";
+        m.p3 = {gp_Pnt(0, 0, 3000), gp_Pnt(6000, 0, 3000)};
+        Feature a, b, j, k, far;
+        const bool cut = Build::memberSplit(m, gp_Pnt(2000, 60, 3000), a, b);
+        const bool joined = cut && Build::memberJoin(b, a, j);
+        Feature next = m;
+        next.p3 = {gp_Pnt(6500, 0, 3000), gp_Pnt(8000, 0, 3000)};
+        const bool gapJoin = Build::memberJoin(m, next, k);
+        Feature off = m;
+        off.p3 = {gp_Pnt(6500, 900, 3000), gp_Pnt(8000, 900, 3000)};
+        const bool noJoin = !Build::memberJoin(m, off, far);
+        check(runOk && ringOk && r3 && one.size() == 2 && cut && std::abs(Build::memberLength(a) - 2000) < 0.5 &&
+                  std::abs(Build::memberLength(b) - 4000) < 0.5 && joined && j.p3.size() == 2 && std::abs(Build::memberLength(j) - 6000) < 0.5 &&
+                  gapJoin && k.p3.size() == 2 && std::abs(Build::memberLength(k) - 8000) < 0.5 && noJoin,
+              QString("steel along CAD lines: straight run %1 points (%2 mm), frame %3 points closed %4 · cut 2000 + 4000: %5 · "
+                      "joined back %6 mm · joined on the line %7 mm · apart not joined %8")
+                  .arg(run.size()).arg(run.size() >= 2 ? QLineF(run.first(), run.last()).length() : 0, 0, 'f', 0).arg(ring.size()).arg(ringOk)
+                  .arg(cut).arg(Build::memberLength(j), 0, 'f', 0).arg(Build::memberLength(k), 0, 'f', 0).arg(noJoin));
+      }
+      {
+        // a sloped truss: chords parallel 800 apart, zigzag webs from chord to chord, end posts; built as steel members
+        // in one group, each listed for cutting
+        const gp_Pnt A(0, 0, 3000), B(6000, 0, 4000);
+        const QVector<Build::TrussBar> bars = Build::trussBars(A, B, 800, 1000, 0, true);
+        const QVector<Build::TrussBar> pratt = Build::trussBars(A, B, 800, 1000, 2, true);
+        int chords = 0, diag = 0, ups = 0;
+        bool onChords = true;
+        const gp_Lin bottom(A, gp_Dir(gp_Vec(A, B)));
+        double topOff = 0;
+        for (const Build::TrussBar& b : bars) {
+          (b.role <= 1 ? chords : b.role == 2 ? diag : ups)++;
+          if (b.role == 1) topOff = bottom.Distance(b.a);
+          if (b.role >= 2) {
+            const double da = bottom.Distance(b.a), db = bottom.Distance(b.b);
+            onChords = onChords && (da < 0.5 || std::abs(da - 800) < 0.5) && (db < 0.5 || std::abs(db - 800) < 0.5) && std::abs(da - db) > 799;
+          }
+        }
+        Model tm;
+        for (const Build::TrussBar& b : bars) {
+          Feature f;
+          f.type = FT::Member;
+          f.id = tm.newId();
+          f.S["sec"] = b.role <= 1 ? "PIPE 60.5x3.2" : "PIPE 34x2.3";
+          f.S["kind"] = "truss", f.S["group"] = "steel";
+          f.p3 = {b.a, b.b};
+          f.body = tm.addBody("truss", "steel_primer");
+          tm.feats.push_back(f);
+        }
+        tm.rebuild();
+        int built = 0, listed = 0;
+        for (const Feature& f : tm.feats) built += f.err.isEmpty() && tm.shape.contains(f.body) && !tm.shape[f.body].IsNull();
+        for (const Alu::Piece& p : Alu::pieces(tm)) listed += p.qty;
+        check(chords == 2 && diag == 6 && ups == 2 && onChords && std::abs(topOff - 800) < 0.5 && pratt.size() == 2 + 6 + 7 &&
+                  built == bars.size() && listed == bars.size(),
+              QString("truss: %1 chords, %2 zigzag webs, %3 end posts, top chord %4 mm off, webs chord to chord %5 · Pratt %6 bars · "
+                      "built %7 of %8, cut list %9 pieces")
+                  .arg(chords).arg(diag).arg(ups).arg(topOff, 0, 'f', 1).arg(onChords).arg(pratt.size()).arg(built).arg(bars.size()).arg(listed));
+      }
+      {
+        // floor levels set one by one on a wall 20 m high (floors not alike): the wall's layout and its mullions follow them
+        Model rm;
+        Feature f = cwF(rm, 0, 0);
+        f.h = 20000;
+        f.P["lvlset"] = 1;
+        f.S["lvls"] = "4500, 8000, 11500, 15000, 18500";
+        const Build::CwLayout L = Build::curtainLayout(f, rm);
+        const QVector<double> fl = Build::curtainFloors(f);
+        f.id = rm.newId();
+        rm.feats.push_back(f);
+        rm.rebuild();
+        QSet<int> lens;
+        for (const Alu::Piece& p : Alu::pieces(rm))
+          if (p.spec.startsWith("MUL")) lens.insert(int(std::lround(p.len)));
+        auto has = [&](int want) {
+          for (int x : lens)
+            if (std::abs(x - want) <= 30) return true;
+          return false;
+        };
+        check(fl.size() == 6 && L.levels == fl && has(4500) && has(3500) && has(1500),
+              QString("floor levels one by one: %1 floors, layout floors %2, mullion lengths %3")
+                  .arg(fl.size()).arg(L.levels.size()).arg([&] { QStringList t; for (int x : lens) t << QString::number(x); t.sort(); return t.join(" "); }()));
       }
       {
         // brackets set by the row and one by one: the bottom row 3 anchors and 2 through bolts per bracket, one bracket
@@ -3381,6 +3575,70 @@ static int selftest(const QString& outDir) {
         check(ok && tris == 0 && polys >= 6 && polys < 60 && std::abs(area - want) < want * 0.01,
               QString("SketchUp export: whole faces, no lines across flat faces (%1 polygons, %2 loose triangles, area %3 of %4)")
                   .arg(polys).arg(tris).arg(area, 0, 'f', 0).arg(want, 0, 'f', 0));
+      }
+      // a standing panel with a window, turned 30°: in the SketchUp and the CAD file only level and upright lines show
+      // (the window's sides carried to the panel's edges), none corner to corner
+      {
+        Model px;
+        const int pb = px.addBody("panel", "acp_silver");
+        TopoDS_Shape pnl = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 3000, 20, 2400).Shape(),
+                                           BRepPrimAPI_MakeBox(gp_Pnt(900, -5, 700), 1000, 30, 1100).Shape()).Shape();
+        gp_Trsf rz;
+        rz.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp::DZ()), 30 * M_PI / 180);
+        rz.SetTranslationPart(gp_Vec(250000, 180000, 0));
+        px.shape[pb] = BRepBuilderAPI_Transform(pnl, rz, true).Shape();
+        const QString pd = outDir + "/panel.dae", px3 = outDir + "/panel_3d.dxf";
+        bool ok = FileIO::exportModel(px, pd, "dae", {pb}, &e) && FileIO::exportModel(px, px3, "dxf3d", {pb}, &e);
+        int polys = 0, tris = 0, slanted = 0, shown = 0;
+        auto slant = [](const gp_Pnt& a, const gp_Pnt& b) {
+          const double dz = std::abs(a.Z() - b.Z()), dh = std::hypot(a.X() - b.X(), a.Y() - b.Y());
+          return dz > 0.05 && dh > 0.05;
+        };
+        QFile pf(pd);
+        if (ok && pf.open(QIODevice::ReadOnly)) {
+          const QString x = QString::fromUtf8(pf.readAll());
+          QVector<gp_Pnt> P;
+          const QStringList fa = x.section("<float_array", 1).section(">", 1).section("</float_array>", 0, 0).split(' ', Qt::SkipEmptyParts);
+          for (int i = 0; i + 2 < fa.size(); i += 3) P << gp_Pnt(fa[i].toDouble(), fa[i + 1].toDouble(), fa[i + 2].toDouble());
+          const QStringList vc = x.section("<vcount>", 1).section("</vcount>", 0, 0).split(' ', Qt::SkipEmptyParts);
+          const QStringList ix = x.section("<p>", 1).section("</p>", 0, 0).split(' ', Qt::SkipEmptyParts);
+          int at = 0;
+          for (const QString& n : vc) {
+            const int k = n.toInt();
+            (k > 3 ? polys : tris)++;
+            for (int j = 0; j < k && at + j < ix.size(); ++j) {
+              const int a = ix[at + j].toInt(), b = ix[at + (j + 1) % k].toInt();
+              if (a < P.size() && b < P.size() && slant(P[a], P[b])) ++slanted;
+            }
+            at += k;
+          }
+        }
+        // 3D DXF: the sides of each 3DFACE not flagged hidden
+        QFile df(px3);
+        if (ok && df.open(QIODevice::ReadOnly)) {
+          const QStringList L = QString::fromLatin1(df.readAll()).split("\r\n");
+          for (int i = 0; i + 1 < L.size(); ++i) {
+            if (L[i].trimmed() != "0" || L[i + 1].trimmed() != "3DFACE") continue;
+            int hide = 0;
+            gp_Pnt q[4];
+            for (int j = i + 2; j + 1 < L.size() && L[j].trimmed() != "0"; j += 2) {
+              const int code = L[j].trimmed().toInt();
+              const double v = L[j + 1].toDouble();
+              if (code == 70) hide = int(v);
+              if (code >= 10 && code <= 13) q[code - 10].SetX(v);
+              if (code >= 20 && code <= 23) q[code - 20].SetY(v);
+              if (code >= 30 && code <= 33) q[code - 30].SetZ(v);
+            }
+            for (int k = 0; k < 4; ++k)
+              if (!(hide & (1 << k)) && q[k].Distance(q[(k + 1) % 4]) > 1e-6) {
+                ++shown;
+                if (slant(q[k], q[(k + 1) % 4])) ++slanted;
+              }
+          }
+        }
+        check(ok && tris == 0 && polys >= 10 && polys <= 20 && slanted == 0 && shown > 0,
+              QString("panel with a window to SketchUp and CAD: %1 polygons, %2 loose triangles, %3 lines corner to corner "
+                      "(%4 lines shown in the DXF)").arg(polys).arg(tris).arg(slanted).arg(shown));
       }
       TopoDS_Shape sq = FileIO::meshShape(loose, &e);
       solids = 0;

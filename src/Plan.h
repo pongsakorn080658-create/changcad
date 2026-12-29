@@ -64,6 +64,9 @@ struct PlanData {
   PlanSnap snap(const QPointF& q, double r, const QStringList& hidden);
   // the smallest closed outline around q (polyline, circle, or lines that close up)
   bool loopAt(const QPointF& q, const QStringList& hidden, QVector<Seg>& out);
+  // the drawn line nearest q (within r) as points along it; whole: with the lines joined on end to end (through
+  // corners, straight on where lines branch, stopping where it turns back or meets nothing), arcs as short chords
+  bool chainAt(const QPointF& q, double r, const QStringList& hidden, bool whole, QVector<QPointF>& out);
 };
 
 namespace Plan {

@@ -1,5 +1,7 @@
 // ChangCAD - aluminium fabrication (see Alu.h).
 #include "Alu.h"
+#include <TopLoc_Location.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
@@ -1632,6 +1634,24 @@ QVector<Piece> pieces(const Model& m) {
         }
         return hs;
       };
+      // the angles placed on its mullions drill them for their bolts (when set to)
+      QVector<Build::MullHole> angH;
+      for (const Feature& g : m.feats)
+        if (g.type == FT::Part && !g.off && g.s("acw").toInt() == f.id) angH += Build::angleMullHoles(g, m);
+      auto angleHolesIn = [&](int side, int line, double z0, double z1, QVector<Hole>& hs) {
+        for (const Build::MullHole& a : angH) {
+          if (a.side != side || a.line != line || a.z < z0 || a.z >= z1) continue;
+          Hole h;
+          h.at = std::round((a.z - z0) * 10) / 10;
+          h.off = std::round((a.y - c.dM / 2) * 10) / 10;
+          h.dia = a.dia;
+          h.face = "ข้าง (ทะลุซ้าย-ขวา) · น็อตเหล็กฉาก";
+          bool there = false;
+          for (const Hole& o : hs) there |= std::abs(o.at - h.at) < 1 && std::abs(o.off - h.off) < 1 && !o.front;
+          if (!there) hs.push_back(h);
+        }
+        std::sort(hs.begin(), hs.end(), [](const Hole& x, const Hole& y) { return x.at < y.at; });
+      };
       const int nl = c.levels.size();
       for (int k = 0; k < nl; ++k) {
         double z0 = c.levels[k], z1 = k + 1 < nl ? c.levels[k + 1] : c.H;
@@ -1650,6 +1670,7 @@ QVector<Piece> pieces(const Model& m) {
               at(P(i, c.sides[i].pos[q], c.dM / 2, z0), P(i, c.sides[i].pos[q], c.dM / 2, z1));
               piece("", ms, pm.kgm, z1 - z0, 1);
               raw.last().holes = boltHoles(i, q, z0, z1, 0, c.dM);
+              angleHolesIn(i, q, z0, z1, raw.last().holes);
               // the transoms coming in at its sides on this piece (both bays), drawn on its fab sheet
               for (int bay : {q - 1, q}) {
                 if (bay < 0 || bay + 1 >= c.sides[i].pos.size()) continue;
@@ -1965,6 +1986,70 @@ QVector<Piece> pieces(const Model& m) {
       letter[p.sec] = n < 26 ? QChar('A' + n) : QChar('a' + (n - 26) % 26);
     }
     p.mark = QString(letter[p.sec]) + QString::number(++count[p.sec]);
+  }
+  return out;
+}
+
+// every copy of a piece type as solids where they stand (the whole solid, or this piece's length of a longer one)
+QVector<TopoDS_Shape> pieceShapes(const Piece& p, const Model& model) {
+  QVector<TopoDS_Shape> out;
+  const Alu::SecProps sp = secProps(p.spec, model);
+  const double R = sp.ok ? std::max(sp.box.width(), sp.box.height()) : 200;
+  QHash<int, QVector<QPair<TopoDS_Shape, Bnd_Box>>> solids;  // each part's solids where they are
+  int n = 0;
+  for (const Loc& l : p.locs) {
+    if (++n > 400) break;
+    const Body* b = nullptr;
+    for (const Body& x : model.bodies)
+      if (x.id == l.body) b = &x;
+    if (!b || !model.shape.contains(l.body) || model.shape[l.body].IsNull()) continue;
+    if (!solids.contains(l.body)) {
+      QVector<QPair<TopoDS_Shape, Bnd_Box>>& v = solids[l.body];
+      for (TopExp_Explorer e(model.shape[l.body], TopAbs_SOLID); e.More(); e.Next()) {
+        TopoDS_Shape s = e.Current();
+        if (b->place.Form() != gp_Identity) s = s.Moved(TopLoc_Location(b->place));
+        Bnd_Box bx;
+        BRepBndLib::Add(s, bx);
+        if (!bx.IsVoid()) v.push_back({s, bx});
+      }
+    }
+    const double L = l.a.Distance(l.b);
+    if (L < 1) {
+      // a whole part (its middle): every solid of it
+      for (const auto& q : solids[l.body]) out << q.first;
+      continue;
+    }
+    const gp_Dir u(gp_Vec(l.a, l.b));
+    for (const auto& q : solids[l.body]) {
+      double x0, y0, z0, x1, y1, z1;
+      q.second.Get(x0, y0, z0, x1, y1, z1);
+      const gp_Pnt c((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+      const gp_Vec ac(l.a, c);
+      const double along = ac.Dot(gp_Vec(u));
+      if ((ac - gp_Vec(u) * along).Magnitude() > R) continue;  // not on this piece's axis
+      double t0 = 1e300, t1 = -1e300;
+      for (int k = 0; k < 8; ++k) {
+        const gp_Pnt cn(k & 1 ? x1 : x0, k & 2 ? y1 : y0, k & 4 ? z1 : z0);
+        const double t = gp_Vec(l.a, cn).Dot(gp_Vec(u));
+        t0 = std::min(t0, t), t1 = std::max(t1, t);
+      }
+      if (t1 < 5 || t0 > L - 5) continue;
+      if (t0 >= -R && t1 <= L + R) {
+        out << q.first;  // the solid is this piece
+        continue;
+      }
+      // a longer solid (a mullion through several floors): only this piece's length of it
+      try {
+        const gp_Dir v1 = std::abs(u.Z()) < 0.9 ? gp_Dir(gp_Vec(u).Crossed(gp_Vec(0, 0, 1))) : gp_Dir(1, 0, 0);
+        const gp_Dir v2(gp_Vec(u).Crossed(gp_Vec(v1)));
+        const double w = R + 50;
+        const gp_Pnt o = l.a.Translated(-gp_Vec(v1) * w - gp_Vec(v2) * w);
+        const TopoDS_Shape box = BRepPrimAPI_MakeBox(gp_Ax2(o, u, v1), 2 * w, 2 * w, L).Shape();
+        BRepAlgoAPI_Common cm(q.first, box);
+        if (cm.IsDone() && !cm.Shape().IsNull()) out << cm.Shape();
+      } catch (...) {
+      }
+    }
   }
   return out;
 }

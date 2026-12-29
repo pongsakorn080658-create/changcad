@@ -21,7 +21,13 @@ struct Mesh {
   QString matName;                    // exports: that material's name as people see it
   QVector<int> face;                  // exports: per triangle, which face of the solid it came from (empty: not known)
   QVector<bool> flat;                 // exports: per face, whether it is flat
+  QVector<int> surf;                  // exports: per face, the face of the solid it was cut from (empty: itself)
 };
+
+// exports: a flat face with holes (a panel with windows) is cut into pieces without holes by straight lines
+// through the holes' sides (upright on a standing face), so each piece goes out as one polygon and no lines run
+// corner to corner across it. The pieces keep the face they came from in surf (CAD hides the lines between them).
+int splitHoledFaces(Mesh& m);
 
 // exports: the triangles of each flat face joined into as few polygons as it takes (one for a face without holes),
 // each a simple loop of points round its edge, so programs such as SketchUp get whole faces with no lines across

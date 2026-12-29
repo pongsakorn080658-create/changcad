@@ -3,6 +3,9 @@
 #include "ToyKit.h"
 #include "Edition.h"
 #include "Build.h"
+#include <TopLoc_Location.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 #include "Alu.h"
 
 #include "FileIO.h"
@@ -1446,21 +1449,23 @@ QWidget* MainWindow::buildCenter() {
   QLabel* lvL = new QLabel("ระดับวาด");
   lvL->setObjectName("muted");
   QDoubleSpinBox* lv = new QDoubleSpinBox;
+  drawLvBox = lv;
   lv->setRange(-1e6, 1e6);
   lv->setDecimals(0);
   lv->setSingleStep(100);
   lv->setSuffix(" มม.");
   lv->setValue(0);  // the view is made after this bar
   lv->setKeyboardTracking(false);
-  lv->setToolTip("ระดับที่ทุกเครื่องมือใช้วาด / สร้างชิ้นงานใหม่ (นับจากแปลนที่เปิดอยู่) · เส้นกริดย้ายไปอยู่ที่ระดับนี้ · "
-                 "เช่น 3000 = วาดบนชั้น 2 · ค่าระดับของแต่ละเครื่องมือ (เช่น ระดับคาน) นับต่อจากระดับนี้");
+  lv->setToolTip("ระดับที่ทุกเครื่องมือใช้วาด / สร้างชิ้นงานใหม่ นับจาก ±0.00 (ฐานอ้างอิงของงาน · แบบ CAD ไม่ใช่ฐาน) · "
+                 "เส้นกริดย้ายไปอยู่ที่ระดับนี้ · เช่น 3000 = วาดบนชั้น 2 · ค่าระดับของแต่ละเครื่องมือ (เช่น ระดับคาน) นับต่อจากระดับนี้ "
+                 "(ระดับวาด 0 = นับจาก ±0.00 ตรงๆ)");
   QCheckBox* lf = new QCheckBox("สแนปทุกระดับ");
   lf->setChecked(true);
   lf->setToolTip("จุดแรกที่สแนปบนชิ้นงาน (มุม ปลาย กึ่งกลาง ศูนย์กลาง) ให้ชิ้นใหม่อยู่ที่ความสูงของจุดนั้นเลย "
                  "เช่น วางเสาบนพื้นชั้นบน วาดผนัง/คาน/โปรไฟล์ต่อจากหัวเสา · ปิด = วาดที่ระดับวาดเสมอ (สแนปแค่ตำแหน่ง)");
   auto applyLv = [this, lv, lf] {
     view->setDrawLevel(lv->value(), lf->isChecked());
-    toast(QString("วาดที่ระดับ +%1 มม.%2").arg(QString::number(lv->value(), 'f', 0), lf->isChecked() ? " · สแนปจุดบนชิ้นงานได้ทุกระดับ" : ""));
+    toast(QString("วาดที่ระดับ %1 (จาก ±0.00)%2").arg(Build::levelText(lv->value()), lf->isChecked() ? " · สแนปจุดบนชิ้นงานได้ทุกระดับ" : ""));
   };
   connect(lv, &QDoubleSpinBox::valueChanged, this, [applyLv](double) { applyLv(); });
   connect(lv, &QDoubleSpinBox::editingFinished, this, [this] { view->setFocus(); });
@@ -1485,6 +1490,12 @@ QWidget* MainWindow::buildCenter() {
   l->addWidget(bar);
 
   view = new Viewer;
+  // a click on a piece of a many-piece part (a wall's frame): that piece type alone
+  view->typeShapes = [this](int body, const gp_Pnt& at, QString* what) -> QVector<TopoDS_Shape> {
+    if (!model.shape.contains(body) || Model::solidCount(model.shape[body]) < 2) return {};
+    const int i = Alu::pieceAt(markList(), body, at);
+    return i < 0 ? QVector<TopoDS_Shape>() : typeCopies(i, what);
+  };
   // the fab mark of the piece the mouse is on (as in the production list)
   view->markText = [this](int body, const gp_Pnt& at) -> QString {
     const QVector<Alu::Piece>& ps = markList();
@@ -1851,6 +1862,45 @@ void MainWindow::redo() {
   rebuild();
 }
 
+QVector<TopoDS_Shape> MainWindow::typeCopies(int i, QString* what) {
+  const QVector<Alu::Piece>& ps = markList();
+  if (i < 0 || i >= ps.size()) return {};
+  const Alu::Piece& p = ps[i];
+  if (what) *what = QString("เลือกไทป %1 · %2 ยาว %3 มม. · %4 ท่อน (สีส้ม) · ชิ้นที่ต่างกันเป็นคนละไทป").arg(p.mark, p.sec).arg(p.len, 0, 'f', 0).arg(p.qty);
+  return Alu::pieceShapes(p, model);
+}
+
+QString MainWindow::fabTypeOf(int body) {
+  // a part that is one listed piece (an angle, a member): its mark
+  QString mark;
+  for (const Alu::Piece& p : markList())
+    for (const Alu::Loc& l : p.locs)
+      if (l.body == body) {
+        if (!mark.isEmpty() && mark != p.mark) return QString();
+        mark = p.mark;
+      }
+  return mark;
+}
+
+QString MainWindow::followAngles(const QVector<int>& bodies, const gp_Trsf& t) {
+  // angles held to a mullion: their level, depth, mullion and turn follow the move (the panel shows where they are)
+  QString said;
+  for (Feature& g : model.feats) {
+    if (g.type != FT::Part || g.s("kind") != "angle" || !g.S.contains("acw") || !bodies.contains(g.body)) continue;
+    // where it was before the move (the move already moved its plane): worked out from its own values
+    Feature was = g, now;
+    if (Build::angleAt(model, was, t, now)) {
+      g = now;
+      if (const Feature* cw = model.feat(g.s("acw").toInt()))
+        said = QString(" · เหล็กฉากที่ระดับ %1").arg(Build::levelText(g.p("az") + Build::curtainBase(*cw)));
+    } else {
+      g.S.remove("acw");  // away from every mullion: a part of its own where it was put
+      said = " · เหล็กฉากออกห่างเสา: เป็นชิ้นอิสระ";
+    }
+  }
+  return said;
+}
+
 const QVector<Alu::Piece>& MainWindow::markList() {
   if (!markValid) {
     markPieces = Alu::pieces(model);
@@ -1888,6 +1938,7 @@ void MainWindow::rebuild(bool) {
   QApplication::restoreOverrideCursor();
   lap("model");
   markValid = false;
+  view->clearTypeHi();  // a piece type shown picked: its copies may have changed
   if (selBody && !model.body(selBody)) selBody = 0;
   for (int i = selMany.size() - 1; i >= 0; --i)
     if (!model.body(selMany[i])) selMany.remove(i);
@@ -2286,10 +2337,11 @@ void MainWindow::onCommit(Feature f) {
   if (f.type == FT::Move && model.stopAt < 0 && model.movePlacement({f.body}, f.trsf, nullptr, false)) {
     pushUndo();
     model.movePlacement({f.body}, f.trsf);
+    const QString lv = followAngles({f.body}, f.trsf);
     selFeature = 0;
     rebuild();
     const bool turn = std::abs(f.trsf.GetRotation().GetRotationAngle()) > 1e-9;
-    toast(turn ? "หมุนแล้ว · Ctrl+Z ย้อน" : "ย้ายแล้ว · Ctrl+Z ย้อน");
+    toast((turn ? "หมุนแล้ว" : "ย้ายแล้ว") + lv + " · Ctrl+Z ย้อน");
     return;
   }
   // moving the same part again: one step, not many

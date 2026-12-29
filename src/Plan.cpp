@@ -940,6 +940,107 @@ PlanSnap PlanData::snap(const QPointF& q, double r, const QStringList& hidden) {
   return best;
 }
 
+bool PlanData::chainAt(const QPointF& q, double r, const QStringList& hidden, bool whole, QVector<QPointF>& out) {
+  out.clear();
+  if (!index || !indexBuilt || indexHidden != hidden) snap(q, 1, hidden);
+  if (!index) return false;
+  PlanIndex& ix = *index;
+  auto around = [&](const QPointF& p, double rr) {
+    QSet<int> ids;
+    const int i0 = ix.ci(p.x() - rr), i1 = ix.ci(p.x() + rr), j0 = ix.ci(p.y() - rr), j1 = ix.ci(p.y() + rr);
+    if ((i1 - i0 + 1) * (j1 - j0 + 1) > 400) return ids;
+    for (int i = i0; i <= i1; ++i)
+      for (int j = j0; j <= j1; ++j) {
+        auto it = ix.cs.find(PlanIndex::key(i, j));
+        if (it != ix.cs.end())
+          for (int id : it.value()) ids.insert(id);
+      }
+    return ids;
+  };
+  int best = -1;
+  double bd = r;
+  for (int id : around(q, r)) {
+    const double d = QLineF(nearestOnSeg(ix.segs[id], q), q).length();
+    if (d <= bd) bd = d, best = id;
+  }
+  if (best < 0) return false;
+  // a piece as points from one end to the other (arcs in steps of at most 7.5°)
+  auto ptsOf = [](const Seg& s, bool rev) {
+    QVector<QPointF> p;
+    if (s.t == 'L') {
+      p << QPointF(s.a[0], s.a[1]) << QPointF(s.a[2], s.a[3]);
+    } else {
+      const double sweep = s.a[4] - s.a[3];
+      const int n = std::max(2, int(std::ceil(std::abs(sweep) / (7.5 * M_PI / 180))));
+      for (int k = 0; k <= n; ++k) {
+        const double a = s.a[3] + sweep * k / n;
+        p << QPointF(s.a[0] + s.a[2] * std::cos(a), s.a[1] + s.a[2] * std::sin(a));
+      }
+    }
+    if (rev) std::reverse(p.begin(), p.end());
+    return p;
+  };
+  QVector<QPointF> chain = ptsOf(ix.segs[best], false);
+  if (whole && !(ix.segs[best].t == 'A' && ix.segs[best].a[4] - ix.segs[best].a[3] >= 2 * M_PI - 1e-6)) {
+    QSet<int> used{best};
+    for (int side = 0; side < 2; ++side) {
+      for (int step = 0; step < 4000; ++step) {
+        const QPointF e = side ? chain.first() : chain.last();
+        const QPointF e1 = side ? chain[1] : chain[chain.size() - 2];
+        const QLineF out0(e1, e);
+        if (out0.length() < 1e-9) break;
+        // pieces that start or end here, and how far each turns from the way the chain is going
+        int pick = -1, count = 0;
+        double bestTurn = 1e9;
+        QVector<QPointF> pickPts;
+        for (int id : around(e, 1.0)) {
+          if (used.contains(id)) continue;
+          const Seg& s = ix.segs[id];
+          bool rev;
+          if (QLineF(Plan::segStart(s), e).length() < 0.6) rev = false;
+          else if (QLineF(Plan::segEnd(s), e).length() < 0.6) rev = true;
+          else continue;
+          const QVector<QPointF> p = ptsOf(s, rev);
+          if (p.size() < 2) continue;
+          ++count;
+          double turn = std::abs(out0.angleTo(QLineF(p[0], p[1])));
+          if (turn > 180) turn = 360 - turn;
+          if (turn < bestTurn) bestTurn = turn, pick = id, pickPts = p;
+        }
+        // one piece goes on through any corner short of turning back; where lines branch, only the one going straight
+        if (pick < 0 || (count == 1 ? bestTurn > 100 : bestTurn > 30)) break;
+        used.insert(pick);
+        if (side) {
+          std::reverse(pickPts.begin(), pickPts.end());
+          pickPts.removeLast();
+          chain = pickPts + chain;
+        } else {
+          pickPts.removeFirst();
+          chain += pickPts;
+        }
+        if (QLineF(chain.first(), chain.last()).length() < 0.6) break;  // came round to where it started
+      }
+      if (QLineF(chain.first(), chain.last()).length() < 0.6) break;
+    }
+  }
+  // points on one straight run joined (a line drawn in pieces is one member, not many)
+  QVector<QPointF> tidy;
+  for (const QPointF& p : chain) {
+    if (!tidy.isEmpty() && QLineF(tidy.last(), p).length() < 0.5) continue;
+    if (tidy.size() >= 2) {
+      const QLineF a(tidy[tidy.size() - 2], tidy.last()), b(tidy.last(), p);
+      const double cr = std::abs(a.dx() * b.dy() - a.dy() * b.dx()) / std::max(1e-9, a.length() * b.length());
+      if (cr < 1e-6 && a.dx() * b.dx() + a.dy() * b.dy() > 0) {
+        tidy.last() = p;
+        continue;
+      }
+    }
+    tidy << p;
+  }
+  out = tidy;
+  return out.size() >= 2;
+}
+
 bool PlanData::loopAt(const QPointF& q, const QStringList& hidden, QVector<Seg>& out) {
   double bestA = 1e300;
   for (int i = 0; i < closed.size(); ++i) {

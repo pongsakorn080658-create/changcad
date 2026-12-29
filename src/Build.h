@@ -486,6 +486,8 @@ struct AngleHole {
 // a standalone angle bracket (FT::Part kind "angle"): its holes on each leg from its settings
 // a, b legs, t thickness, h length · per leg (A, B): n holes, Ø, distance from the heel, spacing, slot length and direction
 void angleHoles(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB);
+// the same along the part as it is made (an angle on a mullion made from its far end: measured from there)
+void angleHolesPlaced(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& legB);
 
 // ---------------------------------------------------------------- reinforcement steel inside a hollow profile
 // the free space inside a hollow section: its biggest chamber, in the section's own coordinates · false if solid
@@ -536,6 +538,16 @@ bool angleSupport(const Model& m, const Feature& cw, int side, int line, int mod
 // az height up the wall, ay how far in it starts (0, 1) or where the support's face is (2), arot turned (degrees).
 // Sets its plane; empty when it works, else why not
 QString angleOnMullion(const Model& m, Feature& g);
+// an angle on a mullion moved by t (up / down, in / out, along the wall to another mullion, turned): its level, depth,
+// mullion and turn worked out again from where it went · false: no mullion there (it stays where it was moved)
+bool angleAt(const Model& m, const Feature& g, const gp_Trsf& t, Feature& out);
+// the holes an angle on a mullion drills through the mullion (its bolts on the leg against the mullion side): the
+// mullion (side, line), wall z and depth from the wall line · none when not drilled
+struct MullHole {
+  int side = 0, line = 0;
+  double z = 0, y = 0, dia = 14;
+};
+QVector<MullHole> angleMullHoles(const Feature& g, const Model& m);
 TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t, double h,
                           const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
 // the transom of a bay nearest a point of the wall (s along the whole wall, z up)
@@ -553,6 +565,23 @@ TopoDS_Shape curtainStrip(const Feature& f, const Model& m, double s0, double z0
 bool curtainPoint(const Feature& f, const gp_Pnt& p, double& s, double& z);
 // the wall's bottom as a level from ±0.00 of the job (heights up the wall + this = the level)
 double curtainBase(const Feature& f);
+// steel (any member along a path): cut in two at the point of the path nearest at (both ends square, each its own
+// piece; a closed ring opens there), and two pieces that meet end to end (or lie on one line) joined into one
+double memberLength(const Feature& f);
+bool memberSplit(const Feature& f, const gp_Pnt& at, Feature& first, Feature& second, QString* why = nullptr);
+bool memberJoin(const Feature& a, const Feature& b, Feature& out, QString* why = nullptr);
+// a steel truss along A-B (its bottom chord, any slope) in the upright plane through it: the top chord parallel at
+// depth, webs between them. web 0 zigzag (Warren) · 1 zigzag with uprights · 2 Pratt · 3 Howe · 4 uprights only
+// (Vierendeel). role per bar: 0 bottom chord, 1 top chord, 2 diagonal, 3 upright
+struct TrussBar {
+  gp_Pnt a, b;
+  int role = 0;
+};
+QVector<TrussBar> trussBars(const gp_Pnt& A, const gp_Pnt& B, double depth, double panel, int web, bool endPosts, bool down = false);
+// the point on a member's path at distance s from its start
+gp_Pnt memberPointAt(const Feature& f, double s);
+// a curtain wall's floor levels up from its base (the first 0): set one by one, else every floor height
+QVector<double> curtainFloors(const Feature& f);
 // a level as written on drawings: ±0, +4,700, -350
 QString levelText(double z);
 

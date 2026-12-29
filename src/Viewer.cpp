@@ -590,11 +590,38 @@ void Viewer::setSelectedBodies(const QVector<int>& ids) {
     applyModes();
     sayHint();
   }
+  // a piece type picked in a part stays picked only while that part alone is
+  if (typeHiBody && !(ids.size() == 1 && ids[0] == typeHiBody)) clearTypeHi();
   const QSet<int> picked(ids.begin(),ids.end());
   for (auto it = bodyAis.begin(); it != bodyAis.end(); ++it) {
-    if (picked.contains(it.key())) ctx->HilightWithColor(it.value(), ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
+    if (picked.contains(it.key()) && it.key() != typeHiBody) ctx->HilightWithColor(it.value(), ctx->HighlightStyle(Prs3d_TypeOfHighlight_Selected), Standard_False);
     else ctx->Unhilight(it.value(), Standard_False);
   }
+  redraw();
+}
+
+void Viewer::clearTypeHi() {
+  typeHiBody = 0;
+  typeHiWhat.clear();
+  if (!typeHi.IsNull() && !ctx.IsNull()) ctx->Remove(typeHi, Standard_False);
+  typeHi.Nullify();
+}
+
+void Viewer::showTypeHi(int body, const QVector<TopoDS_Shape>& shapes) {
+  clearTypeHi();
+  if (ctx.IsNull() || shapes.isEmpty()) return;
+  BRep_Builder bb;
+  TopoDS_Compound c;
+  bb.MakeCompound(c);
+  for (const TopoDS_Shape& s : shapes) bb.Add(c, s);
+  typeHi = new AIS_Shape(c);
+  typeHi->SetColor(Quantity_Color(1.0, 0.55, 0.05, Quantity_TOC_RGB));
+  typeHi->SetDisplayMode(AIS_Shaded);
+  typeHi->Attributes()->SetFaceBoundaryDraw(Standard_True);
+  typeHi->Attributes()->SetFaceBoundaryAspect(new Prs3d_LineAspect(Quantity_Color(0.55, 0.25, 0.0, Quantity_TOC_RGB), Aspect_TOL_SOLID, 1.5));
+  ctx->Display(typeHi, AIS_Shaded, -1, Standard_False);
+  typeHiBody = body;
+  if (bodyAis.contains(body)) ctx->Unhilight(bodyAis[body], Standard_False);
   redraw();
 }
 
@@ -1401,13 +1428,22 @@ void Viewer::mousePressEvent(QMouseEvent* e) {
               }
           showCwSel();
           emit pickMany({b}, 0);
-          // its fab mark where it was clicked
+          // its fab mark where it was clicked; in a part of many pieces, only that piece type is picked
           if (markText && hasP)
             if (const QString t = markText(b, hp); !t.isEmpty()) {
               QToolTip::showText(QCursor::pos() + QPoint(16, 12), t, this);
               markTipLast = t;
               emit status(t);
             }
+          if (typeShapes && hasP) {
+            QString what;
+            const QVector<TopoDS_Shape> ts = typeShapes(b, hp, &what);
+            if (!ts.isEmpty()) {
+              showTypeHi(b, ts);
+              typeHiWhat = what;
+              emit status(what);
+            }
+          }
         }
         // a click only selects: parts are moved with the Move (M) / Copy commands, never by dragging them
         dragArmed = false;

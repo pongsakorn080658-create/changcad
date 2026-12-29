@@ -200,6 +200,8 @@ bool MainWindow::assignParts(Feature& f) {
         f.body2 = mk("ฉากยึดขาเหล็ก", "steel_galv", "ขาเหล็กยึดผนัง");
         f.body3 = mk("พุก / น็อต", "steel_galv", "ขาเหล็กยึดผนัง");
       }
+      else if (g == "steel" && k == "truss")
+        f.body = mk(f.s("role") == "web" ? "เหล็กโครงถัก (ค้ำ)" : "เหล็กโครงถัก (คอร์ด)", "steel_primer", "โครงถัก Truss");
       else if (g == "steel") f.body = mk(k == "column" ? "เสาเหล็ก" : "คานเหล็ก", "steel_primer", "เหล็กรูปพรรณ");
       else f.body = mk("อลูมิเนียม", "alu_white", "อลูมิเนียม");
       return true;
@@ -286,7 +288,11 @@ bool MainWindow::assignParts(Feature& f) {
         model.body(f.body)->layer = f.p("printed", 1) > 0.5 ? "ชิ้นพิมพ์ 3D" : "อิเล็กทรอนิกส์ / ของซื้อ";
         return true;
       }
-      if (f.s("kind") == "angle") f.body = mk("เหล็กฉาก", "steel_galv", "เหล็กฉากยึด");
+      if (f.s("kind") == "angle") {
+        // each size its own name and layer (a different piece is a different type)
+        const QString sz = f.s("asz", QString("L%1x%2x%3").arg(f.p("a", 100)).arg(f.p("b", 100)).arg(f.p("t", 8)));
+        f.body = mk("เหล็กฉาก " + sz, "steel_galv", "เหล็กฉากยึด " + sz);
+      }
       else if (f.s("kind") == "grille") f.body = mk(Model::featureTitle(f), "pla_gunmetal", "ชิ้นส่วน");
       else if (f.s("kind") == "ball") f.body = mk(Model::featureTitle(f), "abs_red", "ชิ้นส่วน");
       else f.body = mk(Model::featureTitle(f), defaultMat(), "ชิ้นส่วน");
@@ -321,6 +327,7 @@ void MainWindow::onCommitMany(QVector<Feature> fs, QString what) {
     if (moves && model.movePlacement(ids, fs[0].trsf, nullptr, false)) {
       pushUndo();
       model.movePlacement(ids, fs[0].trsf);
+      followAngles(ids, fs[0].trsf);
       selFeature = 0;
       rebuild();
       toast(what + " · Ctrl+Z ย้อนได้ทีเดียว");
@@ -332,7 +339,7 @@ void MainWindow::onCommitMany(QVector<Feature> fs, QString what) {
   for (Feature& f : fs) {
     f.id = model.newId();
     assignParts(f);
-    if (f.type == FT::Copy && f.S.contains("grp")) {
+    if (f.S.contains("grp")) {  // copied together, or made together (a truss): one group
       int& sid = setOf[f.S["grp"]];
       if (!sid) sid = model.newSetId();
       if (Body* b = model.body(f.body)) b->set = sid;
@@ -436,6 +443,13 @@ void MainWindow::deleteSelection() {
   if (selMany.size() > 1) {
     deleteBodies(selMany);
     return;
+  }
+  // only a piece type shown picked in a part of many pieces: the part goes only when asked
+  if (view->typeHiBody && view->typeHiBody == selBody && selMany.size() <= 1) {
+    const Body* b = model.body(selBody);
+    if (QMessageBox::question(this, "ลบ", QString("ที่เลือกอยู่คือ %1\nในชิ้น «%2»\n\nลบทั้งชิ้น «%2» ไหม?")
+                                            .arg(view->typeHiWhat.section(" · ", 0, 1), b ? b->name : QString())) != QMessageBox::Yes)
+      return;
   }
   const Feature* f = selFeature ? model.feat(selFeature) : nullptr;
   // without the step bar a step is never picked on purpose (it is just the last thing made):
@@ -589,6 +603,24 @@ QVector<int> MainWindow::bodiesOfKind(const QString& kind) const {
 
 // "the whole layer" and "every part of this kind" for the parts picked
 void MainWindow::addGroupMenus(QMenu& m, const QVector<int>& sel) {
+  // the same piece type (same fab mark: same section, length, cuts and holes) · a different piece is a different type
+  {
+    QStringList marks;
+    for (int id : sel)
+      if (const QString k = fabTypeOf(id); !k.isEmpty() && !marks.contains(k) && marks.size() < 4) marks << k;
+    for (const QString& k : marks) {
+      QVector<int> ids;
+      for (const Body& b : model.bodies)
+        if (model.shape.contains(b.id) && fabTypeOf(b.id) == k) ids.push_back(b.id);
+      QString name;
+      for (const Alu::Piece& p : markList())
+        if (p.mark == k) name = QString("%1 ยาว %2").arg(p.sec).arg(p.len, 0, 'f', 0);
+      QMenu* sm = m.addMenu(QString("ไทปเดียวกัน · เบอร์ %1 %2 (%3 ชิ้น)").arg(k, name).arg(ids.size()));
+      sm->addAction(QString("เลือกทุกชิ้นไทปนี้ (%1 ชิ้น)").arg(ids.size()), this, [this, ids] { setSelection(ids); });
+      sm->addAction(QString("ลบทุกชิ้นไทปนี้ (%1 ชิ้น)").arg(ids.size()), this,
+                    [this, ids, k] { deleteBodies(ids, QString("ไทป %1 ทั้งหมด %2 ชิ้น").arg(k).arg(ids.size())); });
+    }
+  }
   QStringList layers, kinds;
   for (int id : sel) {
     const Body* b = model.body(id);
@@ -613,6 +645,105 @@ void MainWindow::addGroupMenus(QMenu& m, const QVector<int>& sel) {
     sm->addAction(QString("ลบทุกชิ้นแบบนี้ (%1 ชิ้น)").arg(ids.size()), this,
                   [this, ids, k] { deleteBodies(ids, QString("%1 ทั้งหมด %2 ชิ้น").arg(k).arg(ids.size())); });
   }
+}
+
+Feature* MainWindow::memberOf(int body) {
+  for (Feature& f : model.feats)
+    if (f.type == FT::Member && f.body == body && !f.off) return &f;
+  return nullptr;
+}
+
+void MainWindow::cutMember(int body, const gp_Pnt& at) {
+  Feature* f = memberOf(body);
+  if (!f) return;
+  Feature a, b;
+  QString why;
+  if (!Build::memberSplit(*f, at, a, b, &why)) {
+    toast(why.isEmpty() ? QString("ตัดท่อนนี้ไม่ได้") : why, true);
+    return;
+  }
+  pushUndo();
+  *f = a;
+  if (b.type == FT::Member && b.p3.size() >= 2) {
+    b.id = model.newId();
+    assignParts(b);
+    if (const Body* src = model.body(body))
+      if (Body* nb = model.body(b.body)) nb->mat = src->mat, nb->layer = src->layer, nb->set = src->set;
+    model.feats.push_back(b);
+    selMany = {body, b.body};
+    selBody = b.body;
+  }
+  selFeature = 0;
+  rebuild();
+  toast(why + " · ตัด/ต่อซ้ำได้อีก · Ctrl+Z ย้อน");
+}
+
+void MainWindow::cutMemberEqual(int body, int pieces) {
+  Feature* f = memberOf(body);
+  if (!f || pieces < 2) return;
+  const double L = Build::memberLength(*f);
+  pushUndo();
+  QVector<int> made{body};
+  // from the far end back, so each cut leaves the first piece to cut again
+  for (int k = pieces - 1; k >= 1; --k) {
+    Feature* cur = memberOf(body);
+    if (!cur) break;
+    Feature a, b;
+    if (!Build::memberSplit(*cur, Build::memberPointAt(*cur, L * k / pieces), a, b) || b.p3.size() < 2) continue;
+    *cur = a;
+    b.id = model.newId();
+    assignParts(b);
+    if (const Body* src = model.body(body))
+      if (Body* nb = model.body(b.body)) nb->mat = src->mat, nb->layer = src->layer, nb->set = src->set;
+    model.feats.push_back(b);
+    made << b.body;
+  }
+  selMany = made;
+  selBody = body;
+  selFeature = 0;
+  rebuild();
+  toast(QString("ตัดแบ่ง %1 ท่อน ท่อนละ %2 มม. · Ctrl+Z ย้อน").arg(made.size()).arg(L / pieces, 0, 'f', 0));
+}
+
+void MainWindow::joinMembers(const QVector<int>& bodies) {
+  QVector<int> left;
+  for (int id : bodies)
+    if (memberOf(id)) left << id;
+  if (left.size() < 2) {
+    toast("เลือกท่อนเหล็กอย่างน้อย 2 ท่อนที่ปลายชนกัน (หรืออยู่แนวเดียวกัน) แล้วสั่งต่อ", true);
+    return;
+  }
+  pushUndo();
+  // grow the first piece by whichever piece meets one of its ends, until nothing more joins
+  const int keep = left.takeFirst();
+  int joined = 0;
+  QString why;
+  for (bool more = true; more && !left.isEmpty();) {
+    more = false;
+    for (int i = 0; i < left.size(); ++i) {
+      Feature out;
+      if (!Build::memberJoin(*memberOf(keep), *memberOf(left[i]), out, &why)) continue;
+      *memberOf(keep) = out;
+      model.deleteBody(left[i]);
+      left.remove(i);
+      ++joined;
+      more = true;
+      break;
+    }
+  }
+  if (!joined) {
+    if (!undoStack.isEmpty()) undoStack.pop_back();
+    toast(why.isEmpty() ? QString("ต่อไม่ได้: ปลายไม่ชนกัน") : "ต่อไม่ได้: " + why, true);
+    return;
+  }
+  selMany = {keep};
+  selBody = keep;
+  selFeature = 0;
+  rebuild();
+  toast(QString("ต่อ %1 ท่อนเป็นท่อนเดียว ยาว %2 มม.%3 · Ctrl+Z ย้อน")
+            .arg(joined + 1)
+            .arg(memberOf(keep) ? Build::memberLength(*memberOf(keep)) : 0, 0, 'f', 0)
+            .arg(left.isEmpty() ? QString() : QString(" · อีก %1 ท่อนไม่ชนกัน ไม่ได้ต่อ").arg(left.size())));
 }
 
 int MainWindow::detachPiece(int body, const TopoDS_Shape& piece) {
@@ -704,6 +835,45 @@ void MainWindow::viewMenu(int body, const QPoint& global) {
     bool inGroup = false;
     for (int id : sel) inGroup = inGroup || !model.groupKey(id).isEmpty();
     if (inGroup) m.addAction("แยกกลุ่ม (ย้ายทีละชิ้น)\tCtrl+Shift+G", this, [this] { ungroupSelection(); });
+    // steel / aluminium members: cut and join (again and again)
+    if (body && memberOf(body)) {
+      gp_Pnt at;
+      const bool onIt = view->pointOnBody(body, view->mapFromGlobal(global), at);
+      const Feature mf = *memberOf(body);
+      const double L = Build::memberLength(mf);
+      QMenu* cm = m.addMenu(QString("ตัด / ต่อเหล็ก (ยาว %1 มม.)").arg(L, 0, 'f', 0));
+      if (onIt) {
+        double s = 0, best = 1e300, here = 0;
+        for (int i = 1; i < mf.p3.size(); ++i) {
+          const gp_Vec d(mf.p3[i - 1], mf.p3[i]);
+          const double L2 = d.SquareMagnitude();
+          if (L2 < 1e-12) continue;
+          const double t = std::clamp(gp_Vec(mf.p3[i - 1], at).Dot(d) / L2, 0.0, 1.0);
+          const gp_Pnt q(mf.p3[i - 1].XYZ() + d.XYZ() * t);
+          if (q.Distance(at) < best) best = q.Distance(at), here = s + std::sqrt(L2) * t;
+          s += std::sqrt(L2);
+        }
+        cm->addAction(QString("ตัดตรงที่คลิก (ห่างต้น %1 · ห่างปลาย %2 มม.)").arg(here, 0, 'f', 0).arg(L - here, 0, 'f', 0), this,
+                      [this, body, at] { cutMember(body, at); });
+      }
+      cm->addAction("ตัดที่ระยะจากต้นท่อน…", this, [this, body, L] {
+        bool ok = false;
+        const double d = QInputDialog::getDouble(this, "ตัดเหล็ก", QString("ระยะจากต้นท่อน (มม.) · ยาวทั้งท่อน %1").arg(L, 0, 'f', 0), L / 2, 1, L - 1, 0, &ok);
+        if (ok)
+          if (Feature* f = memberOf(body)) cutMember(body, Build::memberPointAt(*f, d));
+      });
+      cm->addAction("ตัดแบ่งเท่าๆ กัน…", this, [this, body, L] {
+        bool ok = false;
+        const int n = QInputDialog::getInt(this, "ตัดแบ่งเหล็ก", QString("แบ่งเป็นกี่ท่อน · ยาวทั้งท่อน %1 มม.").arg(L, 0, 'f', 0), 2, 2, 200, 1, &ok);
+        if (ok) cutMemberEqual(body, n);
+      });
+      int members = 0;
+      for (int id : sel) members += memberOf(id) ? 1 : 0;
+      QAction* jn = cm->addAction(members >= 2 ? QString("ต่อท่อนที่เลือก (%1 ท่อน) เป็นท่อนเดียว").arg(members)
+                                               : QString("ต่อเหล็ก: Ctrl+คลิกเลือกท่อนที่ปลายชนกัน แล้วสั่งที่นี่"),
+                                  this, [this, sel] { joinMembers(sel); });
+      jn->setEnabled(members >= 2);
+    }
     if (body) {
       // a part made of many pieces (a curtain wall's frame, its brackets, glass, ACP panels): one piece out on its own
       const TopoDS_Shape piece = view->pieceAt(body, view->mapFromGlobal(global));
@@ -1112,12 +1282,15 @@ void MainWindow::planMenu(QTreeWidgetItem* it, const QPoint& gp) {
     PlanRef* p = model.plan(pid);
     if (!p) return;
     bool ok;
-    double z = QInputDialog::getDouble(this, "ระดับแปลน", "วางแปลนที่ระดับ (มม.)", p->z, -1e6, 1e6, 0, &ok);
+    double z = QInputDialog::getDouble(this, "ระดับแปลน", "วางแปลนที่ระดับ (มม. จาก ±0.00)", p->z, -1e6, 1e6, 0, &ok);
     if (!ok) return;
+    const bool flat = p->kind == 0;
     pushUndo();
     if (PlanRef* q = model.plan(pid)) q->z = z;
     rebuild();
     view->plansChanged();
+    // drawing on it: the drawing level goes there too (still counted from ±0.00, the drawing is not the datum)
+    if (drawLvBox && flat) drawLvBox->setValue(z);
   });
   m.addAction("ซูมดูทั้งแปลน", [this] { view->fitAll(); });
   m.addAction("ลบแปลนนี้", [this, pid] {
@@ -1364,7 +1537,8 @@ void MainWindow::fillToolSettings() {
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
-  QLabel* sub = new QLabel("ใช้กับชิ้นที่จะวางต่อไป · ระดับนับจากแปลนที่เปิดอยู่");
+  QLabel* sub = new QLabel(QString("ใช้กับชิ้นที่จะวางต่อไป · ระดับนับจาก ±0.00%1")
+                               .arg(std::abs(view->tp.value("work.z")) > 0.5 ? QString(" + ระดับวาด %1").arg(Build::levelText(view->tp.value("work.z"))) : QString()));
   sub->setObjectName("muted");
   sub->setWordWrap(true);
   propsLay->addWidget(sub);
@@ -1724,7 +1898,22 @@ void MainWindow::fillToolSettings() {
       break;
     case Tool::SteelBeam:
       tsec("หน้าตัด", "sbeam.sec", "steel");
-      tnum("หลังคานที่ระดับ +", "sbeam.z", -1e6, 1e6, 0, mm);
+      tchoice("สร้าง", "sbeam.kind", {"ท่อนเหล็ก (คาน / ค้ำ)", "โครงถัก Truss (คอร์ดบน-ล่าง + ค้ำซิกแซก)"}, {0, 1}, true);
+      if (view->tp.value("sbeam.kind") > 0.5) {
+        tsec("คอร์ดบน-ล่าง", "truss.chord", "steel");
+        tsec("ค้ำ (web)", "truss.web", "steel");
+        tnum("ความลึกโครงถัก (ศูนย์ถึงศูนย์)", "truss.d", 100, 1e4, 0, mm);
+        tnum("ระยะช่อง (panel)", "truss.p", 100, 1e4, 0, mm);
+        tchoice("แบบค้ำ", "truss.web", {"ซิกแซก (Warren)", "ซิกแซก + ตั้ง", "Pratt", "Howe", "ตั้งอย่างเดียว (Vierendeel)"}, {0, 1, 2, 3, 4});
+        tchoice("ปลายโครงถัก", "truss.end", {"มีเสาตั้งปิดปลาย", "ไม่มี"}, {1, 0});
+        tchoice("เส้นที่คลิก / วาด", "truss.down", {"คอร์ดล่าง (โครงอยู่เหนือเส้น)", "คอร์ดบน (โครงอยู่ใต้เส้น)"}, {0, 1});
+      }
+      tchoice("วาดโดย", "sbeam.cad", {"คลิกจุดต้น-ปลาย", "คลิกเส้น CAD ให้วิ่งตามเส้น"}, {0, 1}, true);
+      if (view->tp.value("sbeam.cad") > 0.5) {
+        tchoice("ตามเส้น", "sbeam.chain", {"ทั้งแนวที่ต่อกัน (ผ่านมุม)", "เฉพาะเส้นที่คลิก"}, {1, 0});
+        tchoice("เส้น CAD อยู่ที่", "sbeam.anc", {"อัตโนมัติ (แปลน = หลังคาน, รูปด้าน = กึ่งกลาง)", "หลังคาน", "กึ่งกลางหน้าตัด", "ท้องคาน"}, {-1, 1, 0, 2});
+      }
+      tnum("หลังคานที่ระดับ (จาก ±0.00)", "sbeam.z", -1e6, 1e6, 0, mm);
       break;
     case Tool::Plate:
       tnum("กว้าง", "plate.w", 10, 1e5, 0, mm);
@@ -1918,6 +2107,8 @@ void MainWindow::fillToolSettings() {
       tchoice("จำนวน", "ang.pair", {"คู่ หนีบสองข้างเสา", "ข้างซ้ายของเสา", "ข้างขวาของเสา"}, {0, -1, 1});
       tnum("ทับเสา (ระยะฉากบนข้างเสา)", "ang.ov", 10, 500, 0, mm);
       tnum("หมุน", "ang.rot", -360, 360, 0, "°");
+      tchoice("เจาะรูเสาอลูมิเนียม", "ang.drill", {"เจาะทะลุเสา ใส่น็อตยึด", "ไม่เจาะ"}, {1, 0});
+      tchoice("ขนาดรูที่เสา", "ang.mdd", {"Ø9 (M8)", "Ø11 (M10)", "Ø13 (M12)", "Ø14 (M12)", "Ø16 (M14)", "Ø18 (M16)", "Ø22 (M20)"}, {9, 11, 13, 14, 16, 18, 22});
       propsLay->addLayout(form);
       form = nullptr;
       QLabel* i = new QLabel("<b>วิธีใช้</b><br>คลิกที่เสา (มัลเลียน) ใกล้ระดับพื้นหรือคาน · โปรแกรมหาพื้น/คานที่อยู่หลังเสาให้ "
@@ -3513,8 +3704,77 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           pnum("ยางอัดกระจก", "gk", 3, 0, 30, 1, mm);
         }
       }
-      num2("ความสูงรวม", f.h, 300, 1e6, 0, mm, [](Feature& g, double v) { g.h = v; });
-      pnum("ความสูงชั้น", "fh", 3500, 500, 1e5, 0, mm);
+      {
+        // the whole height to the mullions' ends: with what they stand out under the bottom and over the top transom
+        const double me = unit ? 0.0 : std::max(0.0, f.p("me0")) + std::max(0.0, f.p("me1"));
+        num2(me > 0.5 ? "ความสูงรวม (รวมเสายื่น)" : "ความสูงรวม", f.h + me, 300 + me, 1e6, 0, mm,
+             [me](Feature& g, double v) { g.h = std::max(300.0, v - me); });
+        if (me > 0.5)
+          info(QString("กรอบถึงทรานซัมบน %1 มม. · เสายื่นใต้ทรานซัมล่าง %2 · เหนือทรานซัมบน %3 มม.")
+                   .arg(f.h, 0, 'f', 0).arg(f.p("me0"), 0, 'f', 0).arg(f.p("me1"), 0, 'f', 0));
+      }
+      {
+        // floor levels (from ±0.00): each its own row, change or take out, add more (a wall 20 m high, floors not alike);
+        // they split the mullions, carry the brackets and set the span in the wind check
+        const double base = Build::curtainBase(f), H = std::max(300.0, f.h);
+        const QVector<double> fl = Build::curtainFloors(f);
+        auto setFloors = [](Feature& g, QVector<double> v) {
+          std::sort(v.begin(), v.end());
+          QStringList s;
+          for (double z : v)
+            if (z > 1) s << QString::number(std::round(z), 'f', 0);
+          g.P["lvlset"] = 1;
+          g.S["lvls"] = s.join(", ");
+        };
+        QLabel* b0 = new QLabel(QString("%1 (ฐานผนัง)").arg(Build::levelText(base)));
+        form->addRow("ระดับชั้น 1", b0);
+        for (int k = 1; k < fl.size(); ++k) {
+          QWidget* w = new QWidget;
+          QHBoxLayout* h = new QHBoxLayout(w);
+          h->setContentsMargins(0, 0, 0, 0);
+          QDoubleSpinBox* zb = new QDoubleSpinBox;
+          zb->setRange(base + 100, base + H - 100);
+          zb->setDecimals(0);
+          zb->setSuffix(mm);
+          zb->setValue(base + fl[k]);
+          zb->setKeyboardTracking(false);
+          zb->setToolTip(QString("ระดับพื้นชั้น %1 อ้างอิง ±0.00 · ชั้นล่างสูง %2 มม.").arg(k + 1).arg(fl[k] - fl[k - 1], 0, 'f', 0));
+          QToolButton* x = new QToolButton;
+          x->setText("✕");
+          x->setToolTip("ลบระดับชั้นนี้");
+          h->addWidget(zb, 1);
+          h->addWidget(x);
+          connect(zb, &QDoubleSpinBox::valueChanged, this, [setDirect, setFloors, fl, k, base](double v) {
+            QVector<double> nv = fl;
+            nv[k] = v - base;
+            setDirect([setFloors, nv](Feature& g) { setFloors(g, nv); }, "เลื่อนระดับชั้น");
+          });
+          connect(x, &QToolButton::clicked, this, [setDirect, setFloors, fl, k] {
+            QVector<double> nv = fl;
+            nv.remove(k);
+            setDirect([setFloors, nv](Feature& g) { setFloors(g, nv); }, "ลบระดับชั้น");
+          });
+          form->addRow(QString("ระดับชั้น %1").arg(k + 1), w);
+        }
+        QPushButton* addF = new QPushButton("+ เพิ่มระดับชั้น");
+        addF->setToolTip("เพิ่มชั้นถัดไปสูงเท่าชั้นบนสุด (ถ้าเกินความสูงผนัง: ใส่กลางช่วงที่สูงที่สุด) · ตั้งความสูงรวมก่อน เช่น 20,000 มม.");
+        connect(addF, &QPushButton::clicked, this, [setDirect, setFloors, fl, H, fh = f.p("fh", 3500)] {
+          const double step = fl.size() >= 2 ? fl.last() - fl[fl.size() - 2] : std::min(fh, H / 2);
+          double z = fl.last() + step;
+          if (z > H - 100) {
+            QVector<double> v = fl;
+            v << H;
+            double gap = 0;
+            for (int i = 0; i + 1 < v.size(); ++i)
+              if (v[i + 1] - v[i] > gap) gap = v[i + 1] - v[i], z = std::round((v[i] + v[i + 1]) / 2 / 10) * 10;
+          }
+          QVector<double> nv = fl;
+          nv << z;
+          setDirect([setFloors, nv](Feature& g) { setFloors(g, nv); }, "เพิ่มระดับชั้น");
+        });
+        form->addRow("", addF);
+        info(QString("%1 ชั้น · ระดับชั้นใช้แบ่งท่อนเสา วางขาเหล็กยึด และเป็นช่วงเสาในการคำนวณแรงลม").arg(fl.size()));
+      }
       choice("ด้านในอาคาร", {"ซ้ายของแนว", "ขวาของแนว"}, f.p("side", 1) >= 0 ? 0 : 1, [](Feature& g, int v) { g.P["side"] = v == 0 ? 1 : -1; });
 
       // ---- mullions and the bays between them
@@ -4294,11 +4554,34 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           choice("การยึด", {"วางบนหน้าพื้น / คาน (หนีบด้านบน)", "ใต้ท้องคาน / พื้น (หนีบด้านล่าง)", "ยึดหน้าตั้งพื้น / คาน"},
                  std::clamp(int(std::lround(f.p("amode"))), 0, 2), [place](Feature& g, int v) { g.P["amode"] = v; place(g); });
           choice("ข้างเสา", {"ซ้าย", "ขวา"}, f.p("aface", 1) >= 0 ? 1 : 0, [place](Feature& g, int v) { g.P["aface"] = v ? 1 : -1; place(g); });
-          num2("ระดับ (สูงจากฐานผนัง)", f.p("az"), -1e5, 1e5, 0, mm, [place](Feature& g, double v) { g.P["az"] = v; place(g); });
+          {
+            // its level from ±0.00 (kept from the wall's base inside)
+            const Feature* cwf = model.feat(f.s("acw").toInt());
+            const double base = cwf ? Build::curtainBase(*cwf) : 0;
+            num2("ระดับ (อ้างอิง ±0.00)", f.p("az") + base, -1e6, 1e6, 0, mm, [place, base](Feature& g, double v) { g.P["az"] = v - base; place(g); });
+          }
           num2(f.p("amode") > 1.5 ? "หน้าพื้น/คาน ห่างแนวผนัง" : "เริ่มฉาก ห่างแนวผนัง (เข้า-ออก)", f.p("ay"), -1000, 3000, 0, mm,
                [place](Feature& g, double v) { g.P["ay"] = v; place(g); });
           num2("หมุน", f.p("arot"), -360, 360, 0, "°", [place](Feature& g, double v) { g.P["arot"] = v; place(g); });
           num2("ความยาวฉาก", f.p("h", 200), 10, 6000, 0, mm, [place](Feature& g, double v) { g.P["h"] = v; place(g); });
+          // the mullion drilled for the bolts through it (on its fab sheet), and the hole's size
+          choice("เจาะรูเสาอลูมิเนียม", {"ไม่เจาะ", "เจาะทะลุเสา ใส่น็อตยึด"}, f.p("mdrill", 1) > 0.5 ? 1 : 0,
+                 [](Feature& g, int v) { g.P["mdrill"] = v; });
+          if (f.p("mdrill", 1) > 0.5) {
+            static const double sizes[] = {9, 11, 13, 14, 16, 18, 22};
+            static const char* bolts[] = {"M8", "M10", "M12", "M12", "M14", "M16", "M20"};
+            QStringList names{"กำหนดเอง"};
+            int cur = 0;
+            const double dd = f.p("mdd", f.p("db", 14));
+            for (int q = 0; q < 7; ++q) {
+              names << QString("Ø%1 (น็อต %2)").arg(sizes[q]).arg(bolts[q]);
+              if (std::abs(dd - sizes[q]) < 0.01) cur = q + 1;
+            }
+            choice("ขนาดรูที่เสา", names, cur, [](Feature& g, int v) {
+              if (v > 0) g.P["mdd"] = sizes[v - 1];
+            });
+            num2("รูที่เสา Ø (กำหนดเอง)", dd, 3, 60, 1, mm, [](Feature& g, double v) { g.P["mdd"] = v; });
+          }
           // the same on every mullion of this kind at this level
           auto repeat = [this, id](bool anyKind) {
             const Feature* src = model.feat(id);

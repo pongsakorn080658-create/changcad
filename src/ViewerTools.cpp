@@ -176,7 +176,9 @@ Plane3 Viewer::levelPlane(double dz) const {
   return p;
 }
 
-double Viewer::drawBase() const { return planLevel() + tp.value("work.z", 0); }
+// the drawing level: from ±0.00 (the project's datum, world Z = 0) · a CAD drawing's own level is only where that
+// drawing sits, never the datum
+double Viewer::drawBase() const { return tp.value("work.z", 0); }
 
 bool Viewer::realSnap(const SnapPt& s) {
   return (s.k == SnapPt::End || s.k == SnapPt::Mid || s.k == SnapPt::Int || s.k == SnapPt::Center) && !s.plan;
@@ -344,6 +346,65 @@ void Viewer::showPlans() {
     }
   }
   planAis = next;
+}
+
+static Feature memberF(const QString& sec, const QVector<gp_Pnt>& p3, const QString& kind, const QString& group);
+
+QVector<Feature> Viewer::trussFeatures(const gp_Pnt& A, const gp_Pnt& B) {
+  QVector<Feature> fs;
+  static int made = 0;
+  const QString grp = QString("truss:%1").arg(++made);
+  const QString chord = ts.value("truss.chord", "PIPE 60.5x3.2"), web = ts.value("truss.web", "PIPE 34x2.3");
+  for (const Build::TrussBar& b : Build::trussBars(A, B, tp.value("truss.d", 800), tp.value("truss.p", 1000), int(tp.value("truss.web", 0)),
+                                                   tp.value("truss.end", 1) > 0.5, tp.value("truss.down") > 0.5)) {
+    Feature f = memberF(b.role <= 1 ? chord : web, {b.a, b.b}, "truss", "steel");
+    f.S["role"] = b.role <= 1 ? "chord" : "web";
+    f.S["grp"] = grp;
+    f.P["anchor"] = 0;  // the bars' centre lines meet at the nodes
+    fs << f;
+  }
+  return fs;
+}
+
+bool Viewer::planChain(const QPoint& pos, double z, bool whole, QVector<gp_Pnt>& out, bool* standing) {
+  if (!model || view.IsNull()) return false;
+  const Handle(Graphic3d_Camera)& cam = view->Camera();
+  Standard_Integer W = 0, H = 0;
+  view->Window()->Size(W, H);
+  auto proj = [&](const gp_Pnt& p) {
+    const gp_Pnt n = cam->Project(p);
+    return QPointF((n.X() + 1) * 0.5 * W, (1 - n.Y()) * 0.5 * H);
+  };
+  double bestDepth = 1e300;
+  bool found = false;
+  for (const PlanRef& r : model->plans) {
+    if (!r.visible) continue;
+    PlanData* d = model->planData(r.id);
+    if (!d) continue;
+    Plane3 pp = model->planPlane(r);
+    if (r.kind == 0) pp.o.SetZ(z);  // a plan guides on the level the steel goes (from ±0.00), not its own
+    gp_Pnt hit;
+    if (!rayPlane(pos, pp, hit)) continue;
+    const QPointF h0 = proj(hit), h1 = proj(hit.Translated(gp_Vec(pp.x) * 100)), h2 = proj(hit.Translated(gp_Vec(pp.y()) * 100));
+    const double ppm = std::max(QLineF(h0, h1).length(), QLineF(h0, h2).length()) / 100;
+    if (ppm < 1e-12) continue;
+    const double depth = gp_Vec(cam->Eye(), hit).Dot(gp_Vec(cam->Direction()));
+    if (depth > bestDepth) continue;
+    gp_Pnt w = hit;
+    if (r.kind == 0) w.SetZ(r.z);
+    QVector<QPointF> pts;
+    if (!d->chainAt(model->worldToPlan(r, w), 10 / ppm, r.hidden, whole, pts)) continue;
+    out.clear();
+    for (const QPointF& p : pts) {
+      gp_Pnt q = model->planToWorld(r, p);
+      if (r.kind == 0) q.SetZ(z);
+      out << q;
+    }
+    bestDepth = depth;
+    found = true;
+    if (standing) *standing = r.kind != 0;
+  }
+  return found;
 }
 
 bool Viewer::planLoop(const QPoint& pos, SkShape& out, double maxArea, double* area, gp_Pnt* centre, const Plane3* plane) {
@@ -1312,6 +1373,16 @@ QString Viewer::toolHintBuild() const {
       return QString("คลิกต้นคาน แล้วคลิกปลายคาน คลิกต่อได้เรื่อยๆ (ช่วงละ 1 ท่อน) · Enter จบ · หลังคานอยู่ที่ระดับ +%1 · %2")
           .arg(T("beam.z", 3000), S("beam.sec", "RECT 200x400"));
     case Tool::SteelBeam:
+      if (tp.value("sbeam.kind") > 0.5)
+        return QString("โครงถัก: %1 · คอร์ด %2 ค้ำ %3 ลึก %4 ช่องละ %5 มม. · เส้นที่วาด/คลิก = %6")
+            .arg(tp.value("sbeam.cad") > 0.5 ? QString("คลิกบนเส้น CAD") : QString("คลิกต้นแล้วคลิกปลาย (เอียงได้ กด ↑ ลากขึ้น)"),
+                 S("truss.chord", "PIPE 60.5x3.2"), S("truss.web", "PIPE 34x2.3"))
+            .arg(T("truss.d", 800), T("truss.p", 1000))
+            .arg(tp.value("truss.down") > 0.5 ? QString("คอร์ดบน") : QString("คอร์ดล่าง"));
+      if (tp.value("sbeam.cad") > 0.5)
+        return QString("คลิกบนเส้น CAD (แปลน รูปตัด รูปด้าน) ได้เหล็ก %1 วิ่งตามเส้น%2 · เส้นบนแปลนวางที่ระดับ %3 จาก ±0.00")
+            .arg(S("sbeam.sec", "H 200x100x5.5x8"), tp.value("sbeam.chain", 1) > 0.5 ? QString(" และเส้นที่ต่อกัน") : QString())
+            .arg(Build::levelText(tp.value("sbeam.z", 3000)));
       return QString("คลิกต้นคาน แล้วคลิกปลายคาน (ช่วงละ 1 ท่อน) · กด ↑ ลากขึ้น/เอียงได้ · Enter จบ · หลังคานที่ระดับ +%1 · %2 · ใช้ 'ตัดชนเชื่อม' ตัดหัวคานชนเสา")
           .arg(T("sbeam.z", 3000), S("sbeam.sec", "H 200x100x5.5x8"));
     case Tool::Plate:
@@ -1504,6 +1575,37 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
     case Tool::Curtain:
     case Tool::Glass:
     case Tool::Slab: {
+      // steel along the CAD: a click on a drawn line gives a member that follows it (the lines joined on to it too)
+      if (cur == Tool::SteelBeam && bpath.isEmpty() && tp.value("sbeam.cad") > 0.5) {
+        QVector<gp_Pnt> pts;
+        bool standing = false;
+        if (!planChain(pos, toolZ(tp, cur), tp.value("sbeam.chain", 1) > 0.5, pts, &standing) || pts.size() < 2) {
+          setStatus("ไม่พบเส้น CAD ใต้เมาส์ · คลิกบนเส้นในแปลน/รูปตัด/รูปด้าน (หรือเปลี่ยน 'วาดโดย' เป็นคลิกจุด)");
+          return true;
+        }
+        if (tp.value("sbeam.kind") > 0.5) {
+          // a truss on each straight run of the line
+          QVector<Feature> fs;
+          for (int i = 1; i < pts.size(); ++i) fs += trussFeatures(pts[i - 1], pts[i]);
+          if (!fs.isEmpty()) emit commitMany(fs, QString("โครงถักตามเส้น CAD (%1 ท่อน)").arg(fs.size()));
+          setStatus(QString("ได้โครงถัก %1 ท่อน · ตัด/ต่อ/ลบทีละท่อนได้ (คลิกขวา) · คลิกเส้นต่อไปได้เลย").arg(fs.size()));
+          return true;
+        }
+        Feature f = memberF(ts.value("sbeam.sec", "H 200x100x5.5x8"), pts, "beam", "steel");
+        const int anc = int(tp.value("sbeam.anc", -1));
+        f.P["anchor"] = anc >= 0 ? anc : standing ? 0 : 1;  // a plan: the top on the line · a drawn frame: its middle
+        if (pts.size() >= 3 && pts.first().Distance(pts.last()) < 0.6) {
+          pts.removeLast();
+          f.p3 = pts;
+          f.P["closed"] = 1;
+        }
+        emit commit(f);
+        double L = 0;
+        for (int i = 1; i < f.p3.size(); ++i) L += f.p3[i - 1].Distance(f.p3[i]);
+        setStatus(QString("ได้เหล็กตามเส้น CAD %1 ช่วง ยาวรวม %2 มม. · ตัด/ต่อ: คลิกขวาที่ท่อน · คลิกเส้นต่อไปได้เลย")
+                      .arg(f.p3.size() - 1 + (f.p("closed") > 0.5)).arg(L, 0, 'f', 0));
+        return true;
+      }
       if (bpath.isEmpty()) {
         bplane = levelPlane(toolZ(tp, cur));
         if (cur == Tool::AluProfile && h.k == Hit::Face) {
@@ -1535,7 +1637,7 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
       // the first point on a part at another height: the whole piece is drawn at that height
       if (bpath.isEmpty() && std::abs(bplane.n.Z()) > 0.999 && std::abs(p.Z() - bplane.o.Z()) > 1e-6) {
         bplane.o = gp_Pnt(0, 0, p.Z());
-        setStatus(QString("วาดที่ระดับ +%1 มม. ตามจุดที่สแนป").arg(fmt(p.Z() - planLevel())));
+        setStatus(QString("วาดที่ระดับ %1 (จาก ±0.00) ตามจุดที่สแนป").arg(Build::levelText(p.Z())));
       }
       // back on the first point: close the outline
       if ((cur == Tool::Slab || cur == Tool::AluProfile) && bpath.size() >= 3) {
@@ -1754,6 +1856,18 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
 
 // a point clicked (or typed) for the path tools
 void Viewer::buildClick(const gp_Pnt& p) {
+  if (cur == Tool::SteelBeam && tp.value("sbeam.kind") > 0.5 && !bpath.isEmpty()) {
+    if (bpath.last().Distance(p) < 1) return;
+    const QVector<Feature> fs = trussFeatures(bpath.last(), p);
+    bpath = {p};
+    if (fs.isEmpty()) {
+      setStatus("ช่วงสั้นเกินไปสำหรับโครงถัก");
+      return;
+    }
+    emit commitMany(fs, QString("โครงถัก (%1 ท่อน)").arg(fs.size()));
+    setStatus(QString("ได้โครงถัก %1 ท่อน ยาว %2 มม. · คลิกต่อเป็นช่วงถัดไป หรือ Enter / Esc จบ").arg(fs.size()).arg(fs[0].p3[0].Distance(fs[0].p3[1]), 0, 'f', 0));
+    return;
+  }
   if ((cur == Tool::Beam || cur == Tool::SteelBeam) && !bpath.isEmpty()) {
     if (bpath.last().Distance(p) < 1e-6) return;
     bool steel = cur == Tool::SteelBeam;
@@ -2104,12 +2218,13 @@ bool Viewer::typedBuild(const QVector<double>& n, const QString& text) {
 // default settings of the building tools
 void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
   tp = {{"col.h", 3000}, {"col.z0", 0}, {"col.auto", 1}, {"tcol.h", 3000}, {"tcol.z0", 0}, {"tcol.auto", 1}, {"scol.h", 3000}, {"scol.z0", 0}, {"scol.roll", 0},
-        {"beam.z", 3000}, {"sbeam.z", 3000}, {"plate.w", 300}, {"plate.h", 300}, {"plate.t", 12}, {"plate.e", 50},
+        {"beam.z", 3000}, {"sbeam.z", 3000}, {"sbeam.cad", 0}, {"sbeam.chain", 1}, {"sbeam.anc", -1}, {"sbeam.kind", 0}, {"truss.d", 800}, {"truss.p", 1000},
+        {"truss.web", 0}, {"truss.end", 1}, {"truss.down", 0}, {"plate.w", 300}, {"plate.h", 300}, {"plate.t", 12}, {"plate.e", 50},
         {"plate.bd", 16}, {"plate.bl", 300}, {"plate.nx", 2}, {"plate.ny", 2}, {"plate.rot", 0}, {"plate.bolts", 1},
         {"plate.center", 1}, {"slab.z", 3000}, {"slab.t", 150}, {"slab.bw", 0}, {"slab.bd", 0}, {"slab.auto", 1},
         {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
-        {"cw.gs", 200}, {"cw.br", 0}, {"ang.size", 10}, {"ang.h", 200}, {"ang.mode", 0}, {"ang.pair", 0}, {"ang.rot", 0}, {"ang.ov", 80}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
+        {"cw.gs", 200}, {"cw.br", 0}, {"ang.size", 10}, {"ang.h", 200}, {"ang.mode", 0}, {"ang.pair", 0}, {"ang.rot", 0}, {"ang.ov", 80}, {"ang.drill", 1}, {"ang.mdd", 14}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 3}, {"sheet.mode", 3}, {"acp.gf", 0}, {"sheet.gf", 0}, {"acp.gap", 2}, {"sheet.gap", 2},
         {"acp.spw", 1200}, {"acp.sph", 2400}, {"acp.sjw", 10}, {"acp.sfe", 25}, {"acp.sframe", 1}, {"acp.sfsp", 0},
         {"sheet.spw", 0}, {"sheet.sph", 0}, {"sheet.sjw", 10}, {"sheet.sfe", 0}, {"sheet.sframe", 0}, {"sheet.sfsp", 0},
@@ -2133,7 +2248,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"roof.z", 3000}, {"roof.kind", 0}, {"roof.sl", 15}, {"roof.ts", 3000}, {"roof.pw", 1200}, {"roof.ps", 1000}, {"roof.oh", 600},
         {"rf.kind", 0}, {"rf.clr", 2}, {"rf.ft", 10}, {"roof.og", 300}, {"roof.hd", 200}, {"roof.dir", 0}, {"roof.rot", 0}, {"roof.gut", 1}, {"roof.gw", 150}, {"roof.gd", 150}, {"roof.bs", 1000}};
   ts = {{"rf.spec", "BOX 40x80x3.2"}, {"col.sec", "RECT 300x300"}, {"tcol.sec", "RECT 100x100"}, {"scol.sec", "H 150x150x7x10"}, {"beam.sec", "RECT 200x400"},
-        {"sbeam.sec", "H 200x100x5.5x8"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
+        {"sbeam.sec", "H 200x100x5.5x8"}, {"truss.chord", "PIPE 60.5x3.2"}, {"truss.web", "PIPE 34x2.3"}, {"alu.sec", "ALU 44.5x101.6x1.6"}, {"cw.tr", "1200"},
         {"cw.ms", "MUL 65x150x2.5"}, {"acp.fsec", "BOX 38x38x1.6"}, {"sheet.fsec", "BOX 38x38x1.6"}, {"arm.sec", "BOX 50x50x2.3"}, {"cw.mu", "MUL 75x200x3"}, {"cw.t", "TR 65x100x2.2"}, {"acp.e", "25"}, {"sheet.e", "20, 10"},
         {"roof.tc", "C 100x50x20x2.3"}, {"roof.tw", "C 75x45x15x2.3"}, {"roof.pu", "C 100x50x20x2.3"}};
 }
