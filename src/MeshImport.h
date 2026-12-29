@@ -19,7 +19,14 @@ struct Mesh {
   QColor color;                       // invalid when the file gives none; alpha below 1 = see-through
   QString mat;                        // exports: the material key, so parts of one material share one material
   QString matName;                    // exports: that material's name as people see it
+  QVector<int> face;                  // exports: per triangle, which face of the solid it came from (empty: not known)
+  QVector<bool> flat;                 // exports: per face, whether it is flat
 };
+
+// exports: the triangles of each flat face joined into as few polygons as it takes (one for a face without holes),
+// each a simple loop of points round its edge, so programs such as SketchUp get whole faces with no lines across
+// them. Triangles of curved faces, and of anything that would not join, are left in loose.
+void facePolygons(const Mesh& m, QVector<QVector<int>>& polys, QVector<int>& loose);
 
 // COLLADA: units and the up axis come from the file. Each group / component at the top of the model
 // becomes one mesh (loose faces together in one more).

@@ -12,7 +12,9 @@
 #include <QMouseEvent>
 #include <QElapsedTimer>
 
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
@@ -3141,6 +3143,32 @@ static int selftest(const QString& outDir) {
         GProp_GProps scaled;
         if (ok) BRepGProp::VolumeProperties(FileIO::meshShape(again[0], &e), scaled);
         check(ok && std::abs(scaled.Mass() - 24*g.Mass()) < v*1e-5, "DAE nonuniform mirrored scale");
+      }
+      // export for SketchUp: each face of a plate with a round hole goes out as whole polygons (no lines across a flat
+      // face), the hole's flat strips as 4-sided faces, every polygon flat and the area the same as the triangles'
+      {
+        Model px;
+        const int pb = px.addBody("plate", "steel");
+        px.shape[pb] = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 400, 300, 10).Shape(),
+                                       BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(200, 150, -5), gp::DZ()), 30, 20).Shape()).Shape();
+        const QString pd = outDir + "/plate.dae";
+        QVector<MeshImport::Mesh> back;
+        bool ok = FileIO::exportModel(px, pd, "dae", {pb}, &e) && MeshImport::readDae(pd, back, &e) && back.size() == 1;
+        QFile pf(pd);
+        int polys = 0, tris = 0;
+        if (ok && pf.open(QIODevice::ReadOnly)) {
+          const QString x = QString::fromUtf8(pf.readAll());
+          const QString vc = x.section("<vcount>", 1).section("</vcount>", 0, 0);
+          for (const QString& n : vc.split(' ', Qt::SkipEmptyParts)) (n.toInt() > 3 ? polys : tris)++;
+        }
+        double area = 0;
+        if (ok)
+          for (const auto& t : back[0].tris)
+            area += gp_Vec(back[0].pts[t[0]], back[0].pts[t[1]]).Crossed(gp_Vec(back[0].pts[t[0]], back[0].pts[t[2]])).Magnitude() / 2;
+        const double want = 2 * (400 * 300 - M_PI * 900) + 2 * 10 * (400 + 300) + 2 * M_PI * 30 * 10;
+        check(ok && tris == 0 && polys >= 6 && polys < 60 && std::abs(area - want) < want * 0.01,
+              QString("SketchUp export: whole faces, no lines across flat faces (%1 polygons, %2 loose triangles, area %3 of %4)")
+                  .arg(polys).arg(tris).arg(area, 0, 'f', 0).arg(want, 0, 'f', 0));
       }
       TopoDS_Shape sq = FileIO::meshShape(loose, &e);
       solids = 0;

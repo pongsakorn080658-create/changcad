@@ -1,6 +1,8 @@
 // ChangCAD - COLLADA (.dae) and OBJ readers for models exported from SketchUp and other modellers.
 #include "MeshImport.h"
 
+#include <utility>
+
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -59,8 +61,11 @@ void weld(Mesh& m, double tol) {
   }
   QSet<QByteArray> seen;
   QVector<std::array<int, 3>> tris;
+  QVector<int> face;
+  const bool faces = m.face.size() == m.tris.size();
   tris.reserve(m.tris.size());
-  for (const auto& t : m.tris) {
+  for (int i = 0; i < m.tris.size(); ++i) {
+    const auto& t = m.tris[i];
     std::array<int, 3> n{map[t[0]], map[t[1]], map[t[2]]};
     if (n[0] == n[1] || n[1] == n[2] || n[0] == n[2]) continue;
     std::array<int, 3> s = n;
@@ -69,9 +74,11 @@ void weld(Mesh& m, double tol) {
     if (seen.contains(key)) continue;
     seen.insert(key);
     tris.push_back(n);
+    if (faces) face.push_back(m.face[i]);
   }
   m.pts = pts;
   m.tris = tris;
+  m.face = face;
 }
 
 // ---------------------------------------------------------------- COLLADA
@@ -280,6 +287,67 @@ struct Dae {
         if (mirrored) std::swap(b, c);
         out.tris.push_back({base + a, base + b, base + c});
       };
+      // a polygon of more than 3 corners: cut into triangles by clipping ears in its own plane, so a polygon that
+      // goes in somewhere (an L, a face round a notch) comes out right; a fan only when that fails
+      auto poly = [&](const QVector<int>& v) {
+        const int m = int(v.size());
+        for (int a : v)
+          if (a < 0 || a >= nv) return;
+        if (m < 3) return;
+        if (m == 3 || m > 500) {
+          for (int j = 1; j + 1 < m; ++j) tri(v[0], v[j], v[j + 1]);
+          return;
+        }
+        gp_XYZ nrm(0, 0, 0);
+        for (int i = 0; i < m; ++i) {
+          const gp_Pnt &p = out.pts[base + v[i]], &q = out.pts[base + v[(i + 1) % m]];
+          nrm += gp_XYZ((p.Y() - q.Y()) * (p.Z() + q.Z()), (p.Z() - q.Z()) * (p.X() + q.X()), (p.X() - q.X()) * (p.Y() + q.Y()));
+        }
+        if (nrm.Modulus() < 1e-12) {
+          for (int j = 1; j + 1 < m; ++j) tri(v[0], v[j], v[j + 1]);
+          return;
+        }
+        const gp_Dir N(nrm);
+        const gp_Dir X = std::abs(N.X()) < 0.9 ? gp_Dir(gp_Vec(N).Crossed(gp_Vec(1, 0, 0))) : gp_Dir(gp_Vec(N).Crossed(gp_Vec(0, 1, 0)));
+        const gp_Dir Y = N.Crossed(X);
+        QVector<double> px(m), py(m);
+        for (int i = 0; i < m; ++i) {
+          const gp_XYZ q = out.pts[base + v[i]].XYZ();
+          px[i] = q.Dot(X.XYZ()), py[i] = q.Dot(Y.XYZ());
+        }
+        auto cross = [&](int a, int b, int c) { return (px[b] - px[a]) * (py[c] - py[a]) - (py[b] - py[a]) * (px[c] - px[a]); };
+        QVector<int> left(m);
+        for (int i = 0; i < m; ++i) left[i] = i;
+        QVector<std::array<int, 3>> got;
+        int guard = 0;
+        while (left.size() > 3 && guard++ < 4 * m * m) {
+          bool cut = false;
+          for (int i = 0; i < left.size(); ++i) {
+            const int a = left[(i + left.size() - 1) % left.size()], b = left[i], c = left[(i + 1) % left.size()];
+            if (cross(a, b, c) <= 1e-12) continue;  // a corner that goes in
+            bool inside = false;
+            for (int o : left) {
+              if (o == a || o == b || o == c) continue;
+              if (cross(a, b, o) >= 0 && cross(b, c, o) >= 0 && cross(c, a, o) >= 0) {
+                inside = true;
+                break;
+              }
+            }
+            if (inside) continue;
+            got.push_back({a, b, c});
+            left.removeAt(i);
+            cut = true;
+            break;
+          }
+          if (!cut) break;
+        }
+        if (left.size() == 3) {
+          got.push_back({left[0], left[1], left[2]});
+          for (const auto& t : got) tri(v[t[0]], v[t[1]], v[t[2]]);
+        } else {
+          for (int j = 1; j + 1 < m; ++j) tri(v[0], v[j], v[j + 1]);
+        }
+      };
       if (tag == "triangles") {
         int pe = child(k, "p");
         if (pe < 0) continue;
@@ -292,7 +360,9 @@ struct Dae {
         const QVector<int> p = ints(n[size_t(pe)].text), cnt = ints(n[size_t(vc)].text);
         int c = 0;
         for (int m : cnt) {
-          for (int j = 1; j + 1 < m; ++j) tri(vi(p, c), vi(p, c + j), vi(p, c + j + 1));
+          QVector<int> v;
+          for (int j = 0; j < m; ++j) v << vi(p, c + j);
+          poly(v);
           c += m;
         }
       } else {
@@ -304,6 +374,10 @@ struct Dae {
             for (int j = 0; j + 2 < m; ++j)
               if (j % 2 == 0) tri(vi(p, j), vi(p, j + 1), vi(p, j + 2));
               else tri(vi(p, j + 1), vi(p, j), vi(p, j + 2));
+          } else if (tag == "polygons") {
+            QVector<int> v;
+            for (int j = 0; j < m; ++j) v << vi(p, j);
+            poly(v);
           } else {
             for (int j = 1; j + 1 < m; ++j) tri(vi(p, 0), vi(p, j), vi(p, j + 1));
           }
@@ -600,9 +674,12 @@ int tidyForExport(Mesh& m, double tol) {
   }
   QSet<QByteArray> seen;
   QVector<std::array<int, 3>> tris;
+  QVector<int> face;
+  const bool faces = m.face.size() == m.tris.size();
   tris.reserve(m.tris.size());
   int dropped = 0;
-  for (const auto& t : m.tris) {
+  for (int ti = 0; ti < m.tris.size(); ++ti) {
+    const auto& t = m.tris[ti];
     const std::array<int, 3> k{map[t[0]], map[t[1]], map[t[2]]};
     if (k[0] == k[1] || k[1] == k[2] || k[0] == k[2]) {
       ++dropped;
@@ -624,7 +701,9 @@ int tidyForExport(Mesh& m, double tol) {
     }
     seen.insert(key);
     tris.push_back(k);
+    if (faces) face.push_back(m.face[ti]);
   }
+  m.face = face;
   // points no triangle uses any more are left out
   QVector<int> used(pts.size(), -1);
   QVector<gp_Pnt> keep;
@@ -639,6 +718,111 @@ int tidyForExport(Mesh& m, double tol) {
   m.pts = keep;
   m.tris = tris;
   return dropped;
+}
+
+void facePolygons(const Mesh& m, QVector<QVector<int>>& polys, QVector<int>& loose) {
+  polys.clear(), loose.clear();
+  if (m.face.size() != m.tris.size()) {
+    for (int i = 0; i < m.tris.size(); ++i) loose << i;
+    return;
+  }
+  // curved faces too: there only triangles in one plane join (the flat strips of a rounded corner become 4-sided faces)
+  QHash<int, QVector<int>> byFace;
+  for (int i = 0; i < m.tris.size(); ++i) byFace[m.face[i]] << i;
+  auto ekey = [](int a, int b) { return (quint64(quint32(std::min(a, b))) << 32) | quint32(std::max(a, b)); };
+  for (auto it = byFace.cbegin(); it != byFace.cend(); ++it) {
+    const QVector<int>& T = it.value();
+    QHash<quint64, QVector<int>> edge;  // the triangles (of this face) on each side
+    for (int t : T)
+      for (int k = 0; k < 3; ++k) edge[ekey(m.tris[t][k], m.tris[t][(k + 1) % 3])] << t;
+    QSet<int> done;
+    const int fid = it.key();
+    const bool curved = !(fid >= 0 && fid < m.flat.size() && m.flat[fid]);
+    for (int seed : T) {
+      if (done.contains(seed)) continue;
+      const gp_Pnt& s0 = m.pts[m.tris[seed][0]];
+      gp_Vec n0 = gp_Vec(s0, m.pts[m.tris[seed][1]]).Crossed(gp_Vec(s0, m.pts[m.tris[seed][2]]));
+      if (n0.Magnitude() > 1e-12) n0.Normalize();
+      // grow a region that stays one piece without holes: a triangle joins over one shared side when its far corner
+      // is new to the region, or over two sides (filling a notch)
+      QSet<int> in{seed}, verts;
+      for (int k = 0; k < 3; ++k) verts.insert(m.tris[seed][k]);
+      done.insert(seed);
+      QVector<int> queue;
+      auto push = [&](int t) {
+        for (int k = 0; k < 3; ++k)
+          for (int o : edge.value(ekey(m.tris[t][k], m.tris[t][(k + 1) % 3])))
+            if (!done.contains(o)) queue << o;
+      };
+      push(seed);
+      while (!queue.isEmpty()) {
+        const int t = queue.takeLast();
+        if (done.contains(t)) continue;
+        int shared = 0, apex = -1;  // apex: the corner across from the shared side (one shared)
+        for (int k = 0; k < 3; ++k)
+          for (int o : edge.value(ekey(m.tris[t][k], m.tris[t][(k + 1) % 3])))
+            if (o != t && in.contains(o)) {
+              ++shared;
+              apex = m.tris[t][(k + 2) % 3];
+              break;
+            }
+        if (shared == 1) {
+          if (verts.contains(apex)) continue;  // would pinch the region into a ring
+          if (curved && std::abs(gp_Vec(s0, m.pts[apex]).Dot(n0)) > 0.005) continue;  // off the plane
+          verts.insert(apex);
+        } else if (shared != 2) {
+          continue;
+        }
+        in.insert(t);
+        done.insert(t);
+        push(t);
+      }
+      // the loop round the region: its sides used by one triangle, in the triangles' own direction
+      QHash<int, int> next;
+      int sides = 0;
+      bool ok = true;
+      for (int t : in)
+        for (int k = 0; k < 3; ++k) {
+          const int a = m.tris[t][k], b = m.tris[t][(k + 1) % 3];
+          int n = 0;
+          for (int o : edge.value(ekey(a, b)))
+            if (in.contains(o)) ++n;
+          if (n != 1) continue;
+          if (next.contains(a)) ok = false;
+          next[a] = b;
+          ++sides;
+        }
+      QVector<int> loop;
+      if (ok && sides >= 3) {
+        const int start = next.cbegin().key();
+        int v = start;
+        do {
+          loop << v;
+          v = next.value(v, -1);
+        } while (v >= 0 && v != start && loop.size() <= sides);
+        ok = v == start && loop.size() == sides;
+      }
+      // flat enough for programs that refuse a face whose corners are off its plane
+      if (ok) {
+        gp_XYZ nrm(0, 0, 0), c(0, 0, 0);
+        for (int i = 0; i < loop.size(); ++i) {
+          const gp_Pnt &p = m.pts[loop[i]], &q = m.pts[loop[(i + 1) % loop.size()]];
+          nrm += gp_XYZ((p.Y() - q.Y()) * (p.Z() + q.Z()), (p.Z() - q.Z()) * (p.X() + q.X()), (p.X() - q.X()) * (p.Y() + q.Y()));
+          c += p.XYZ();
+        }
+        c /= loop.size();
+        if (nrm.Modulus() < 1e-12) ok = false;
+        else {
+          nrm.Normalize();
+          for (int v : loop)
+            if (std::abs((m.pts[v].XYZ() - c).Dot(nrm)) > 0.01) ok = false;
+        }
+      }
+      if (ok && loop.size() > 3) polys << loop;
+      else
+        for (int t : in) loose << t;
+    }
+  }
 }
 
 namespace {
@@ -713,13 +897,24 @@ bool writeDae(const QString& path, const QVector<Mesh>& parts, QString* err) {
     out << "</float_array><technique_common><accessor source=\"#g" << i << "-arr\" count=\"" << m.pts.size()
         << "\" stride=\"3\"><param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/><param name=\"Z\" type=\"float\"/>"
            "</accessor></technique_common></source><vertices id=\"g"
-        << i << "-vtx\"><input semantic=\"POSITION\" source=\"#g" << i << "-pos\"/></vertices><triangles material=\"surface\" count=\""
-        << m.tris.size() << "\"><input semantic=\"VERTEX\" source=\"#g" << i << "-vtx\" offset=\"0\"/><p>";
-    for (int k = 0; k < m.tris.size(); ++k) {
+        << i << "-vtx\"><input semantic=\"POSITION\" source=\"#g" << i << "-pos\"/></vertices><polylist material=\"surface\" count=\"";
+    // each flat face one polygon (no lines across it), curved faces in triangles
+    QVector<QVector<int>> polys;
+    QVector<int> loose;
+    facePolygons(m, polys, loose);
+    out << polys.size() + loose.size() << "\"><input semantic=\"VERTEX\" source=\"#g" << i << "-vtx\" offset=\"0\"/><vcount>";
+    bool firstOut = true;
+    for (const QVector<int>& p : polys) out << (std::exchange(firstOut, false) ? "" : " ") << p.size();
+    for (int k = 0; k < loose.size(); ++k) out << (std::exchange(firstOut, false) ? "" : " ") << 3;
+    out << "</vcount><p>";
+    firstOut = true;
+    for (const QVector<int>& p : polys)
+      for (int v : p) out << (std::exchange(firstOut, false) ? "" : " ") << v;
+    for (int k : loose) {
       const auto& t = m.tris[k];
-      out << (k ? " " : "") << t[0] << ' ' << t[1] << ' ' << t[2];
+      out << (std::exchange(firstOut, false) ? "" : " ") << t[0] << ' ' << t[1] << ' ' << t[2];
     }
-    out << "</p></triangles></mesh></geometry>\n";
+    out << "</p></polylist></mesh></geometry>\n";
   }
   out << "</library_geometries>\n<library_visual_scenes><visual_scene id=\"Scene\" name=\"ChangCAD\">\n";
   // every part keeps its place: its points are already where they are in the model (no node matrix)
@@ -817,9 +1012,27 @@ bool writeDxf3d(const QString& path, const QVector<Mesh>& parts, QString* err) {
     const QString b = QString("P%1_%2").arg(i + 1, 3, 10, QChar('0')).arg(dxfName(layerOf[i])).left(31);
     blocks << b;
     g(0, "BLOCK"), g(8, "0"), g(2, b), g(70, "0"), gn(10, 0), gn(20, 0), gn(30, 0), g(3, b);
-    for (const auto& t : parts[i].tris) {
-      const gp_Pnt &a = parts[i].pts[t[0]], &bb = parts[i].pts[t[1]], &c = parts[i].pts[t[2]];
+    // sides between two triangles of one face of the solid are hidden (edge flags), so only the real edges show
+    const Mesh& pm = parts[i];
+    const bool known = pm.face.size() == pm.tris.size();
+    QHash<quint64, QVector<int>> side;
+    auto ekey = [](int a, int b) { return (quint64(quint32(std::min(a, b))) << 32) | quint32(std::max(a, b)); };
+    if (known)
+      for (int k = 0; k < pm.tris.size(); ++k)
+        for (int e = 0; e < 3; ++e) side[ekey(pm.tris[k][e], pm.tris[k][(e + 1) % 3])] << k;
+    for (int k = 0; k < pm.tris.size(); ++k) {
+      const auto& t = pm.tris[k];
+      const gp_Pnt &a = pm.pts[t[0]], &bb = pm.pts[t[1]], &c = pm.pts[t[2]];
+      int hide = 0;
+      if (known)
+        for (int e = 0; e < 3; ++e) {
+          bool inner = false;
+          for (int o : side.value(ekey(t[e], t[(e + 1) % 3])))
+            if (o != k && pm.face[o] == pm.face[k]) inner = true;
+          if (inner) hide |= e == 0 ? 1 : e == 1 ? 2 : 8;  // a-b, b-c, and c-a (the 4th side: the 3rd is c-c)
+        }
       g(0, "3DFACE"), g(8, "0"), g(62, "0");  // colour by block
+      if (hide) g(70, QString::number(hide));
       gn(10, a.X()), gn(20, a.Y()), gn(30, a.Z());
       gn(11, bb.X()), gn(21, bb.Y()), gn(31, bb.Z());
       gn(12, c.X()), gn(22, c.Y()), gn(32, c.Z());

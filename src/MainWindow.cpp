@@ -2185,7 +2185,7 @@ void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
   QApplication::restoreOverrideCursor();
   if (ok && fmtName == "dae")
     toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
-          " · SketchUp: File › Import › Options ติ๊ก Merge coplanar faces · ถ้าโมเดลติดเมาส์ให้คลิกวางที่จุดกำเนิด (0,0,0) ตำแหน่งจะตรงกับในช่างแคด");
+          " · ผิวเรียบส่งเป็นหน้าเต็ม ไม่มีเส้นทแยงพาดหน้า · SketchUp: Import › Options ติ๊ก Merge coplanar faces ไว้ด้วยก็ดี · ถ้าโมเดลติดเมาส์ให้คลิกวางที่จุดกำเนิด (0,0,0) ตำแหน่งจะตรงกับในช่างแคด");
   else if (ok && fmtName == "dxf3d")
     toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
           " · SketchUp Pro: Import › Options ติ๊ก Preserve drawing origin และ Merge coplanar faces หน่วยมิลลิเมตร · สีดูได้ด้วย Color by tag");

@@ -24,6 +24,7 @@
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -120,6 +121,8 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
           TopLoc_Location loc;
           auto tri = BRep_Tool::Triangulation(face, loc);
           if (tri.IsNull()) continue;  // a face that will not mesh is left out, not the whole export
+          const int faceId = int(part.flat.size());  // flat faces go out whole (one polygon) where the format can
+          part.flat.push_back(BRepAdaptor_Surface(face, Standard_False).GetType() == GeomAbs_Plane);
           const int base = int(part.pts.size()) - 1;
           const auto tr = loc.Transformation();
           for (int i = 1; i <= tri->NbNodes(); ++i)
@@ -129,6 +132,7 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
             tri->Triangle(i).Get(a,b,c);
             if ((face.Orientation() == TopAbs_REVERSED) != tr.IsNegative()) std::swap(b,c);
             part.tris.push_back({base+a, base+b, base+c});
+            part.face.push_back(faceId);
           }
         }
         MeshImport::weld(part);
