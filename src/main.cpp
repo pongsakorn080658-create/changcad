@@ -29,6 +29,7 @@
 #include "Build.h"
 #include "Fab.h"
 #include "FileIO.h"
+#include "FabSheet.h"
 #include "MeshImport.h"
 #include "Plan.h"
 #include "MainWindow.h"
@@ -714,6 +715,137 @@ static int selftest(const QString& outDir) {
     check(solids(cu.body2) == 6, QString("unitized: 6 glass panes (%1)").arg(solids(cu.body2)));
     check(solids(cu.body3) == 3 * 2 * 2 + 3 * 2 * 2 * 2, QString("unitized: anchors with 2 bolts + nuts at 2 levels (%1)").arg(solids(cu.body3)));
     check(solids(cu.body) > 20, QString("unitized: split mullions, transoms and hooks (%1)").arg(solids(cu.body)));
+    // the cutting form of a mullion: two views from its real shape with hidden walls dashed, the transoms that meet
+    // it drawn as their sections, holes dimensioned from end A with callouts, a title block; and as a DXF
+    {
+      Model fm;
+      Alu::Piece p;
+      p.mark = "A1";
+      p.sec = "MUL 65x150x2.5";
+      p.spec = "MUL 65x150x2.5";
+      p.len = 3600;
+      p.qty = 6;
+      p.from << "ผนังกระจก 1";
+      p.kgm = 2.1;
+      for (double z : {600.0, 650.0, 3000.0, 3050.0}) {
+        Alu::Hole h;
+        h.at = z;
+        h.off = 20;
+        h.dia = 14;
+        h.face = "ข้าง";
+        p.holes << h;
+      }
+      Alu::Hole f;
+      f.at = 1800, f.dia = 8, f.front = true;
+      p.holes << f;
+      for (double z : {1200.0, 2400.0}) {
+        Alu::Butt b;
+        b.at = z, b.spec = "TR 65x100x2.2", b.name = "ทรานซัม", b.side = 0;
+        p.butts << b;
+      }
+      FabSheet::Info in;
+      in.job = "ทดสอบ";
+      const FabSheet::Sheet sh = FabSheet::pieceSheet(p, fm, in);
+      int hidden = 0, outline = 0, circles = 0, phantom = 0, texts = 0;
+      bool len = false;
+      for (const FabSheet::Ent& e : sh.e) {
+        if (e.st == FabSheet::Hidden) ++hidden;
+        if (e.st == FabSheet::Outline) ++outline;
+        if (e.k == FabSheet::Ent::Circle && e.st == FabSheet::HoleLine) ++circles;
+        if (e.st == FabSheet::Phantom) ++phantom;
+        if (e.k == FabSheet::Ent::Label) ++texts, len |= e.s == "L = 3600";
+      }
+      QImage img(2380, 1683, QImage::Format_RGB32);
+      img.fill(Qt::white);
+      {
+        QPainter g(&img);
+        FabSheet::paint(g, sh, QRectF(0, 0, img.width(), img.height()));
+      }
+      img.save(outDir + "/fabsheet.png");
+      QString e;
+      const bool dxf = FabSheet::saveDxf({sh, sh}, outDir + "/fabsheet.dxf", &e) && QFileInfo(outDir + "/fabsheet.dxf").size() > 20000;
+      // from a real wall: a mullion met by transoms, a transom drawn between the mullion sections at its ends
+      Model cm;
+      Feature w;
+      w.type = FT::Curtain;
+      w.pts = {{0, 0}, {4500, 0}};
+      w.h = 3500;
+      w.P["sp"] = 1500;
+      w.P["br"] = 1;
+      w.body = cm.addBody("cw", "alu_white");
+      w.body2 = cm.addBody("cw glass", "glass_clear");
+      w.body3 = cm.addBody("cw br", "steel");
+      w.id = cm.newId();
+      cm.feats.push_back(w);
+      cm.rebuild();
+      int midButts = 0, endButts = 0;
+      for (const Alu::Piece& q : Alu::pieces(cm)) {
+        int mids = 0, ends = 0;
+        for (const Alu::Butt& b : q.butts) (b.end ? ends : mids)++;
+        const bool wantMid = mids > midButts && q.spec.startsWith("MUL"), wantEnd = ends == 2 && endButts == 0;
+        if (!wantMid && !wantEnd) continue;
+        if (wantMid) midButts = mids;
+        if (wantEnd) endButts = ends;
+        FabSheet::Info qi;
+        qi.job = "ผนังทดสอบ";
+        QImage im(2380, 1683, QImage::Format_RGB32);
+        im.fill(Qt::white);
+        QPainter g(&im);
+        FabSheet::paint(g, FabSheet::pieceSheet(q, cm, qi), QRectF(0, 0, im.width(), im.height()));
+        g.end();
+        im.save(outDir + (wantMid ? "/fab_mullion.png" : "/fab_transom.png"));
+      }
+      // the user's own title block from a DXF: its words {MARK} {LENGTH} filled in, the views kept out of it
+      {
+        QString tdx;
+        QTextStream t(&tdx);
+        auto g = [&](int c, const QString& v) { t << c << "\n" << v << "\n"; };
+        g(0, "SECTION"), g(2, "ENTITIES");
+        const double R[5][4] = {{0, 0, 180, 0}, {180, 0, 180, 50}, {180, 50, 0, 50}, {0, 50, 0, 0}, {0, 25, 180, 25}};
+        for (const auto& r : R) g(0, "LINE"), g(8, "TB"), g(10, QString::number(r[0])), g(20, QString::number(r[1])), g(11, QString::number(r[2])), g(21, QString::number(r[3]));
+        g(0, "TEXT"), g(8, "TB"), g(10, "5"), g(20, "32"), g(40, "6"), g(1, "MY COMPANY {MARK}");
+        g(0, "TEXT"), g(8, "TB"), g(10, "5"), g(20, "8"), g(40, "4"), g(1, "LEN {LENGTH}");
+        g(0, "ENDSEC"), g(0, "EOF");
+        t.flush();
+        QFile tf(outDir + "/my_title.dxf");
+        tf.open(QIODevice::WriteOnly);
+        tf.write(tdx.toUtf8());
+        tf.close();
+        bool okC = false, okW = false;
+        for (bool whole : {false, true}) {
+          FabSheet::TitleBlock tb;
+          QString te;
+          if (!FabSheet::readTitle(outDir + "/my_title.dxf", whole, tb, &te)) continue;
+          FabSheet::Info ti;
+          ti.title = &tb;
+          const FabSheet::Sheet ts = FabSheet::pieceSheet(p, fm, ti);
+          bool mk = false, ln = false;
+          double maxTitleX = 0, minTitleY = 1e9, viewMaxY = 0;
+          for (const FabSheet::Ent& e : ts.e) {
+            if (e.k == FabSheet::Ent::Label) mk |= e.s == "MY COMPANY A1", ln |= e.s == "LEN 3600";
+            if (e.st == FabSheet::TitleLine)
+              for (const QPointF& q : e.p) maxTitleX = std::max(maxTitleX, q.x()), minTitleY = std::min(minTitleY, q.y());
+            if (e.st == FabSheet::Outline)
+              for (const QPointF& q : e.p) viewMaxY = std::max(viewMaxY, q.y());
+          }
+          const bool ok = ts.ownTitle && mk && ln && (whole ? maxTitleX > 400 : (std::abs(maxTitleX - 410) < 0.5 && minTitleY > 230));
+          (whole ? okW : okC) = ok;
+          if (!whole) {
+            QImage im(2380, 1683, QImage::Format_RGB32);
+            im.fill(Qt::white);
+            QPainter pg(&im);
+            FabSheet::paint(pg, ts, QRectF(0, 0, im.width(), im.height()));
+            pg.end();
+            im.save(outDir + "/fab_mytitle.png");
+          }
+        }
+        check(okC && okW, QString("own title block from a DXF: in the corner %1, as the whole sheet %2").arg(okC).arg(okW));
+      }
+      check(midButts >= 2 && endButts == 2, QString("cutting forms from a wall: mullion met by %1 transoms, transom between %2 mullions").arg(midButts).arg(endButts));
+      check(hidden >= 4 && outline >= 4 && circles == 5 && phantom >= 2 && len && texts > 30 && dxf,
+            QString("cutting form: %1 hidden, %2 outline, %3 hole circles, %4 butting sections, %5 texts, DXF %6 %7")
+                .arg(hidden).arg(outline).arg(circles).arg(phantom).arg(texts).arg(dxf).arg(e));
+    }
     // steel angles put on a mullion with the angle tool: the slab behind found, a pair clamping the mullion on the slab
     // (or under it), clear of the mullion's sides, long enough to sit on the slab
     {
@@ -2364,7 +2496,7 @@ static int selftest(const QString& outDir) {
           if (p.sec.startsWith("เสามุม") && std::abs(p.len - 4300) < 0.5) posts += p.qty, postHoles += p.holes.size();
           if (p.spec == "MUL 65x150x2.5" && std::abs(p.len - 4300) < 0.5) {
             mull += p.qty;
-            holes += p.holes.size();
+            holes = std::max(holes, int(p.holes.size()));  // per mark (mullions met by transoms on one side or both are marked apart)
             if (!p.holes.isEmpty()) hAt = p.holes[0].at, hOff = p.holes[0].off;
           }
         }

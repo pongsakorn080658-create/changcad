@@ -448,4 +448,8 @@ bool exportPieceSheets(const QVector<Group>& gs, const QString& path, QString* e
   return true;
 }
 
+void viewEdges(const TopoDS_Shape& s, const gp_Ax2& view, QVector<QVector<QPointF>>& vis, QVector<QVector<QPointF>>* hid) {
+  hlr(s, HLRAlgo_Projector(view), vis, hid);
+}
+
 }  // namespace Fab

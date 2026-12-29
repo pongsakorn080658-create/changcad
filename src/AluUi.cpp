@@ -4,6 +4,7 @@
 #include "MainWindow.h"
 #include "Alu.h"
 #include "Build.h"
+#include "FabSheet.h"
 #include "Kits.h"
 #include "Viewer.h"
 
@@ -23,6 +24,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPdfWriter>
@@ -258,164 +260,6 @@ void pageFrame(QPainter& g, const QString& title, const QString& job, int page) 
   g.setPen(MUTED);
   g.drawText(QRectF(PAGE.width() - 536, 26, 500, 32), Qt::AlignRight | Qt::AlignVCenter,
              QString("%1 · %2 · หน้า %3").arg(job, QDate::currentDate().toString("dd/MM/yyyy")).arg(page));
-}
-
-// ---------------------------------------------------------------- shop drawing of one piece
-void drawPiece(QPainter& g, const Alu::Piece& p, const Alu::SecProps& sp, const QString& job, int page, int pages) {
-  g.fillRect(QRectF(QPointF(0, 0), PAGE), Qt::white);
-  const QRectF fr(18, 18, PAGE.width() - 36, PAGE.height() - 36);
-  g.setPen(QPen(INK, 1.2));
-  g.setBrush(Qt::NoBrush);
-  g.drawRect(fr);
-  g.setFont(px(34, true));
-  g.drawText(QRectF(fr.left() + 18, fr.top() + 10, 140, 50), Qt::AlignLeft | Qt::AlignVCenter, p.mark);
-  g.setFont(px(16, true));
-  g.drawText(QRectF(fr.left() + 130, fr.top() + 10, 700, 26), Qt::AlignLeft | Qt::AlignVCenter, p.sec);
-  g.setFont(px(12));
-  g.setPen(MUTED);
-  g.drawText(QRectF(fr.left() + 130, fr.top() + 34, 900, 22), Qt::AlignLeft | Qt::AlignVCenter,
-             QString("%1 · ตัด %2 ท่อน · จากชิ้น: %3").arg(p.spec).arg(p.qty).arg(p.from.join(", ")));
-
-  // elevation: true length across the page, depth drawn at a readable size
-  const double secH = sp.ok ? std::max(1.0, sp.box.height()) : 50, secW = sp.ok ? std::max(1.0, sp.box.width()) : 50;
-  const double x0 = fr.left() + 80, x1 = fr.right() - 80;
-  const double sL = (x1 - x0) / std::max(1.0, p.len);
-  const double dh = std::clamp(secH * sL, 40.0, 120.0), sD = dh / secH;
-  const double yt = fr.top() + 170, yb = yt + dh, yc = (yt + yb) / 2;
-  auto offOf = [&](double ang) { return ang < 89.5 && ang > 1 ? std::min(dh / std::tan(ang * M_PI / 180), (x1 - x0) / 2.5) : 0.0; };
-  const double oa = offOf(p.angA), ob = offOf(p.angB);
-  QPolygonF poly{QPointF(x0, yb), QPointF(x1, yb), QPointF(x1 - ob, yt), QPointF(x0 + oa, yt)};
-  g.setPen(QPen(INK, 1.4));
-  g.setBrush(QColor(0xe8, 0xeb, 0xef));
-  g.drawPolygon(poly);
-  // walls seen from the side (dashed)
-  if (sp.ok && secH > 10) {
-    const double tw = std::clamp(2.0 * sD, 2.0, dh / 4);
-    g.setPen(QPen(MUTED, 0.7, Qt::DashLine));
-    g.drawLine(QPointF(x0 + oa * (dh - tw) / dh, yt + tw), QPointF(x1 - ob * (dh - tw) / dh, yt + tw));
-    g.drawLine(QPointF(x0 + oa * tw / dh, yb - tw), QPointF(x1 - ob * tw / dh, yb - tw));
-  }
-  g.setFont(px(12, true));
-  g.setPen(INK);
-  g.drawText(QRectF(x0 - 70, yc - 30, 64, 22), Qt::AlignRight | Qt::AlignVCenter, "หัว A");
-  g.drawText(QRectF(x1 + 6, yc - 30, 64, 22), Qt::AlignLeft | Qt::AlignVCenter, "หัว B");
-  g.setFont(px(13, true));
-  g.setPen(p.angA < 89.5 ? BAD : INK);
-  g.drawText(QRectF(x0 - 70, yc - 6, 64, 22), Qt::AlignRight | Qt::AlignVCenter, n0(p.angA) + "°");
-  g.setPen(p.angB < 89.5 ? BAD : INK);
-  g.drawText(QRectF(x1 + 6, yc - 6, 64, 22), Qt::AlignLeft | Qt::AlignVCenter, n0(p.angB) + "°");
-
-  // holes and notches
-  QVector<double> stops{0};
-  for (int k = 0; k < p.holes.size(); ++k) {
-    const Alu::Hole& h = p.holes[k];
-    const double cx = x0 + h.at * sL, cy = std::clamp(yc - h.off * sD, yt + 3, yb - 3);
-    g.setPen(QPen(BAD, 1.1));
-    g.setBrush(Qt::white);
-    if (h.dia > 0 && h.slot > 0) {
-      // a slot: a rounded strip, along the piece or across it
-      const double r = std::max(3.0, h.dia / 2 * sL), half = h.slot / 2 * (h.slotAlong ? sL : sD);
-      const QRectF sr = h.slotAlong ? QRectF(cx - half - r, cy - r, 2 * (half + r), 2 * r) : QRectF(cx - r, cy - half - r, 2 * r, 2 * (half + r));
-      g.drawRoundedRect(sr, r, r);
-    } else if (h.dia > 0) {
-      const double r = std::max(3.0, h.dia / 2 * sL);
-      g.drawEllipse(QPointF(cx, cy), r, r);
-      g.drawLine(QPointF(cx - r - 3, cy), QPointF(cx + r + 3, cy));
-      g.drawLine(QPointF(cx, cy - r - 3), QPointF(cx, cy + r + 3));
-    } else {
-      const double w = std::max(4.0, h.w * sL), hh = std::clamp(h.h * sD, 4.0, dh);
-      g.drawRect(QRectF(cx - w / 2, cy - hh / 2, w, hh));
-    }
-    g.setFont(px(10, true));
-    g.drawText(QRectF(cx - 12, yb + 2, 24, 14), Qt::AlignCenter, QString::number(k + 1));
-    if (stops.isEmpty() || std::abs(stops.last() - h.at) > 0.5) stops.push_back(h.at);
-  }
-  stops.push_back(p.len);
-  // dimensions: positions from end A, then the overall length (long point to long point)
-  if (stops.size() > 2) {
-    if (stops.size() <= 14) {
-      for (int k = 0; k + 1 < stops.size(); ++k)
-        dimH(g, x0 + stops[k] * sL, x0 + stops[k + 1] * sL, yt - 26, n0(stops[k + 1] - stops[k]), stops.size() > 9 ? 9.5 : 11);
-    } else {
-      dimH(g, x0, x0 + stops[1] * sL, yt - 26, n0(stops[1]));
-      dimH(g, x0 + stops[stops.size() - 2] * sL, x1, yt - 26, n0(p.len - stops[stops.size() - 2]));
-      g.setFont(px(11));
-      g.setPen(DIMC);
-      g.drawText(QRectF(x0, yt - 60, x1 - x0, 18), Qt::AlignCenter, QString("รู %1 รู ระยะดูในตาราง").arg(p.holes.size()));
-    }
-  }
-  dimH(g, x0, x1, yb + 44, QString("ยาวตัด %1 มม. (ปลายแหลมถึงปลายแหลม)").arg(n0(p.len)), 13);
-  if (oa > 0.5 || ob > 0.5) {
-    const double inner = p.len - (oa + ob) / sL;
-    dimH(g, x0 + oa, x1 - ob, yt - (stops.size() > 2 ? 58 : 26), QString("ด้านสั้น %1").arg(n0(inner)), 11);
-  }
-
-  // the section
-  const QRectF secBox(fr.left() + 40, yb + 90, 250, 250);
-  g.setPen(QPen(QColor(0xd5, 0xd9, 0xe0), 0.8));
-  g.setBrush(Qt::NoBrush);
-  g.drawRect(secBox);
-  g.setFont(px(12, true));
-  g.setPen(INK);
-  g.drawText(QRectF(secBox.left() + 8, secBox.top() + 4, secBox.width(), 20), Qt::AlignLeft | Qt::AlignVCenter, "หน้าตัด");
-  if (sp.ok) drawSection(g, secBox.adjusted(6, 24, -6, -6), sp.loops, true);
-
-  // hole table
-  Table t;
-  t.head = {"รู", "หน้า", "จากหัว A", "จากกลางหน้า", "ขนาด"};
-  t.widths = {0.6, 1.4, 1.2, 1.4, 1.6};
-  t.right = {2, 3};
-  for (int k = 0; k < p.holes.size(); ++k) {
-    const Alu::Hole& h = p.holes[k];
-    t.rows.push_back({QString::number(k + 1), h.face, n0(h.at), n0(h.off),
-                      h.dia > 0 && h.slot > 0 ? QString("สลอต %1×%2 %3").arg(n0(h.dia), n0(h.slot + h.dia), h.slotAlong ? "ตามยาว" : "ตามขวาง")
-                      : h.dia > 0             ? QString("Ø%1").arg(n0(h.dia))
-                                              : QString("%1×%2").arg(n0(h.w), n0(h.h))});
-  }
-  const QRectF tr(secBox.right() + 30, secBox.top(), 380, secBox.height());
-  if (!t.rows.isEmpty()) {
-    int next = drawTable(g, tr, t, 0, 19);
-    if (next < t.rows.size()) {
-      g.setFont(px(10.5));
-      g.setPen(MUTED);
-      g.drawText(QRectF(tr.left(), tr.bottom() + 2, tr.width(), 16), Qt::AlignLeft, QString("… และอีก %1 รู (ดูไฟล์ DXF)").arg(t.rows.size() - next));
-    }
-  } else {
-    g.setFont(px(12));
-    g.setPen(MUTED);
-    g.drawText(tr.adjusted(0, 4, 0, 0), Qt::AlignLeft | Qt::AlignTop, "ไม่มีรูเจาะ / ช่องบาก");
-  }
-
-  // title block
-  const QRectF tb(fr.right() - 330, fr.bottom() - 190, 330, 190);
-  g.setPen(QPen(INK, 1.0));
-  g.setBrush(Qt::NoBrush);
-  g.drawRect(tb);
-  const double kg = p.kgm * p.len / 1000;
-  const QStringList lines{
-      "แบบผลิตชิ้นอลูมิเนียม · ChangCAD",
-      job,
-      QString("ชิ้น %1 · จำนวน %2 ท่อน").arg(p.mark).arg(p.qty),
-      QString("ยาวตัด %1 มม. · หัว A %2° · หัว B %3°").arg(n0(p.len), n0(p.angA), n0(p.angB)),
-      p.kgm > 0 ? QString("น้ำหนัก %1 กก./ม. · %2 กก./ท่อน · รวม %3 กก.").arg(nf(p.kgm, 3), nf(kg, 2), nf(kg * p.qty, 2)) : QString("น้ำหนัก -"),
-      QString("รูเจาะ / ช่องบาก %1 ตำแหน่ง · %2×%3 มม.").arg(p.holes.size()).arg(n0(secW), n0(secH)),
-      QString("วันที่ %1 · แผ่นที่ %2 / %3").arg(QDate::currentDate().toString("dd/MM/yyyy")).arg(page).arg(pages)};
-  double y = tb.top();
-  for (int k = 0; k < lines.size(); ++k) {
-    const double h = k == 0 ? 30 : 26;
-    g.setFont(px(k == 0 ? 13 : 12, k <= 2));
-    g.setPen(INK);
-    g.drawText(QRectF(tb.left() + 10, y, tb.width() - 20, h), Qt::AlignLeft | Qt::AlignVCenter, lines[k]);
-    y += h;
-    if (k + 1 < lines.size()) {
-      g.setPen(QPen(QColor(0xd5, 0xd9, 0xe0), 0.6));
-      g.drawLine(QPointF(tb.left(), y), QPointF(tb.right(), y));
-    }
-  }
-  g.setFont(px(10.5));
-  g.setPen(MUTED);
-  g.drawText(QRectF(fr.left() + 40, fr.bottom() - 30, 600, 20), Qt::AlignLeft | Qt::AlignVCenter,
-             "ความยาววัดปลายแหลมถึงปลายแหลม · มุมคือมุมใบเลื่อยกับแนวชิ้น (90° = ตัดฉาก) · ขนาดเป็นมิลลิเมตร");
 }
 
 // ---------------------------------------------------------------- bar cutting plan
@@ -804,27 +648,113 @@ void MainWindow::showProduction() {
     tw->addTab(w, QString("อุปกรณ์ && กระจก (%1)").arg(hw.size()));
   }
 
-  // --- 5 shop drawings
+  // --- 5 shop drawings: a cutting form per piece (two views, hidden lines, the sections that meet it, holes), with
+  // the built-in title block or the user's own from a DXF
+  auto title = std::make_shared<FabSheet::TitleBlock>();
+  if (const QString tp = st.value("fab/title").toString(); !tp.isEmpty() && QFileInfo::exists(tp))
+    FabSheet::readTitle(tp, st.value("fab/titleWhole", false).toBool(), *title, nullptr);
+  auto cache = std::make_shared<QHash<int, FabSheet::Sheet>>();
+  auto sheetOf = [this, &ps, job, title, cache](int i) -> FabSheet::Sheet {
+    if (!cache->contains(i)) {
+      FabSheet::Info in;
+      in.job = job;
+      in.page = i + 1;
+      in.pages = ps.size();
+      in.title = title->ok ? title.get() : nullptr;
+      cache->insert(i, FabSheet::pieceSheet(ps[i], model, in));
+    }
+    return cache->value(i);
+  };
   {
+    QWidget* w = new QWidget;
+    QVBoxLayout* l = new QVBoxLayout(w);
+    l->setContentsMargins(0, 6, 0, 0);
+    QHBoxLayout* top = new QHBoxLayout;
+    QPushButton* loadTb = new QPushButton("ใส่ไตเติลบล็อคของฉัน (DXF)…");
+    QPushButton* clearTb = new QPushButton("ใช้ไตเติลบล็อคมาตรฐาน");
+    QPushButton* dxfSheets = new QPushButton("ส่งออกแบบผลิตรายชิ้น DXF (A3)…");
+    QLabel* tbName = new QLabel;
+    tbName->setObjectName("muted");
+    top->addWidget(loadTb);
+    top->addWidget(clearTb);
+    top->addWidget(tbName, 1);
+    top->addWidget(dxfSheets);
+    l->addLayout(top);
     QSplitter* sp = new QSplitter;
     QListWidget* list = new QListWidget;
     for (const Alu::Piece& p : ps) list->addItem(QString("%1 · %2 · %3 มม. × %4").arg(p.mark, p.sec, n0(p.len)).arg(p.qty));
     Canvas* sheet = new Canvas;
     sheet->heightFor = [](double w) { return w * PAGE.height() / PAGE.width(); };
-    sheet->draw = [&ps, &secOf, list, job](QPainter& g, double w) {
+    sheet->draw = [&ps, list, sheetOf](QPainter& g, double w) {
       const int i = list->currentRow();
       if (i < 0 || i >= ps.size()) return;
       const double s = w / PAGE.width();
       g.scale(s, s);
-      drawPiece(g, ps[i], secOf.value(ps[i].spec), job, i + 1, ps.size());
+      FabSheet::paint(g, sheetOf(i), QRectF(QPointF(0, 0), PAGE));
     };
+    auto showName = [title, tbName, clearTb] {
+      tbName->setText(title->ok ? QString("ไตเติลบล็อค: %1 (%2) · ใส่คำ {MARK} {NAME} {LENGTH} {QTY} {JOB} {DATE} {SHEET} ในไฟล์ จะแทนด้วยค่าจริง")
+                                      .arg(title->file, title->whole ? "ทั้งแผ่น" : "ตารางมุมขวาล่าง")
+                                : QString("ไตเติลบล็อคมาตรฐานของโปรแกรม"));
+      clearTb->setEnabled(title->ok);
+    };
+    showName();
     connect(list, &QListWidget::currentRowChanged, sheet, [sheet] { sheet->update(); });
+    connect(loadTb, &QPushButton::clicked, &dlg, [&dlg, &st, title, cache, sheet, showName] {
+      const QString path = QFileDialog::getOpenFileName(&dlg, "ไตเติลบล็อค / กรอบแบบของฉัน", st.value("fab/title").toString(), "DXF (*.dxf)");
+      if (path.isEmpty()) return;
+      QMessageBox ask(&dlg);
+      ask.setWindowTitle("ไตเติลบล็อค");
+      ask.setText("ไฟล์นี้เป็นแบบไหน?");
+      ask.setInformativeText("ทั้งแผ่น: กรอบแบบพร้อมตาราง โปรแกรมย่อให้พอดีกระดาษ A3 แล้ววางรูปในที่ว่างที่ใหญ่ที่สุด\n"
+                             "เฉพาะตาราง: วางมุมขวาล่างตามขนาดจริง (มม.) ในกรอบของโปรแกรม");
+      QPushButton* whole = ask.addButton("ทั้งแผ่น (กรอบ + ตาราง)", QMessageBox::AcceptRole);
+      ask.addButton("เฉพาะตาราง", QMessageBox::AcceptRole);
+      ask.addButton(QMessageBox::Cancel);
+      ask.exec();
+      if (ask.clickedButton() == ask.button(QMessageBox::Cancel)) return;
+      FabSheet::TitleBlock t;
+      QString err;
+      if (!FabSheet::readTitle(path, ask.clickedButton() == whole, t, &err)) {
+        QMessageBox::warning(&dlg, "ไตเติลบล็อค", "อ่านไฟล์ไม่ได้: " + err);
+        return;
+      }
+      *title = t;
+      st.setValue("fab/title", path);
+      st.setValue("fab/titleWhole", t.whole);
+      cache->clear();
+      showName();
+      sheet->update();
+    });
+    connect(clearTb, &QPushButton::clicked, &dlg, [&st, title, cache, sheet, showName] {
+      *title = FabSheet::TitleBlock();
+      st.remove("fab/title");
+      cache->clear();
+      showName();
+      sheet->update();
+    });
+    connect(dxfSheets, &QPushButton::clicked, &dlg, [this, &dlg, &ps, docs = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation), job, sheetOf] {
+      const QString path = QFileDialog::getSaveFileName(&dlg, "ส่งออกแบบผลิตรายชิ้น (DXF)", docs + "/" + job + "-แบบผลิต.dxf", "DXF (*.dxf)");
+      if (path.isEmpty()) return;
+      QApplication::setOverrideCursor(Qt::WaitCursor);
+      QVector<FabSheet::Sheet> all;
+      for (int i = 0; i < ps.size(); ++i) all << sheetOf(i);
+      QString err;
+      const bool ok = FabSheet::saveDxf(all, path, &err);
+      QApplication::restoreOverrideCursor();
+      if (!ok) {
+        QMessageBox::warning(&dlg, "ส่งออก DXF", err);
+        return;
+      }
+      toast(QString("ส่งออกแบบผลิต %1 แผ่น (A3 เรียงกัน) แล้ว: %2 · เลเยอร์ OUTLINE HIDDEN CENTER DIM BUTT HOLE TITLE").arg(all.size()).arg(QFileInfo(path).fileName()));
+    });
     sp->addWidget(list);
     sp->addWidget(scrolled(sheet));
     sp->setStretchFactor(1, 1);
     sp->setSizes({300, 860});
+    l->addWidget(sp, 1);
     if (!ps.isEmpty()) list->setCurrentRow(0);
-    tw->addTab(sp, "แบบผลิตรายชิ้น");
+    tw->addTab(w, "แบบผลิตรายชิ้น");
   }
 
   // --- export
@@ -839,7 +769,7 @@ void MainWindow::showProduction() {
     if (path.isEmpty()) return;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     QPdfWriter wr(path);
-    wr.setPageSize(QPageSize(QPageSize::A4));
+    wr.setPageSize(QPageSize(QPageSize::A3));  // the cutting forms are A3
     wr.setPageOrientation(QPageLayout::Landscape);
     wr.setPageMargins(QMarginsF(0, 0, 0, 0));
     wr.setResolution(96);
@@ -921,7 +851,7 @@ void MainWindow::showProduction() {
     // shop drawings
     for (int i = 0; i < ps.size(); ++i) {
       newPage();
-      drawPiece(g, ps[i], secOf.value(ps[i].spec), job, i + 1, ps.size());
+      FabSheet::paint(g, sheetOf(i), QRectF(QPointF(0, 0), PAGE));
     }
     g.end();
     QApplication::restoreOverrideCursor();

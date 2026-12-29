@@ -4,7 +4,11 @@
 #include "Model.h"
 
 #include <TopoDS_Shape.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Dir.hxx>
+
+#include <QPointF>
+#include <QVector>
 
 namespace Fab {
 
@@ -29,5 +33,8 @@ QVector<Group> markSolids(const Model& m, const QVector<int>& ids);
 bool exportElevation(const QVector<Group>& gs, const gp_Dir& eye, const gp_Dir& up, const QString& path, QString* err);
 // a PDF with a page per mark: three views square to the piece, its sizes, how many, material and weight
 bool exportPieceSheets(const QVector<Group>& gs, const QString& path, QString* err);
+// the edges of a shape seen in a view (its main direction toward the viewer, its x to the right) as polylines in the
+// view's own x, y: the visible ones, and the hidden ones if asked
+void viewEdges(const TopoDS_Shape& s, const gp_Ax2& view, QVector<QVector<QPointF>>& vis, QVector<QVector<QPointF>>* hid);
 
 }  // namespace Fab

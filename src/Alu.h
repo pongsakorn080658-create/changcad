@@ -156,6 +156,16 @@ struct Hole {
   QString face;
   double slot = 0;       // a slot: its length between the centres of its two ends (0 = round)
   bool slotAlong = false;  // the slot along the piece (else across it)
+  bool front = false;      // drilled through the front / back (section y): a circle seen from the front, off across x;
+                           // else through the sides (section x): a circle seen from the side, off across y (depth)
+};
+// a member that comes in square to a piece: its section is drawn on the piece's fab sheet where it meets it
+struct Butt {
+  double at = 0;      // its middle from end A along the piece (mm); an end one: 0 or the length (it stands past that end)
+  QString spec;       // its section
+  QString name;       // what it is (ทรานซัม, มัลเลียน)
+  int side = 0;       // comes in from the left (-1), the right (+1) or both (0)
+  bool end = false;   // the piece butts into it at an end (the section stands past the end)
 };
 struct Piece {
   QString mark;       // A1, A2, B1 ...
@@ -166,6 +176,7 @@ struct Piece {
   int qty = 0;
   QStringList from;
   QVector<Hole> holes;
+  QVector<Butt> butts;  // members that meet it (front faces flush: the glass side, the section's y minimum)
   double kgm = 0;
 };
 QVector<Piece> pieces(const Model& m);

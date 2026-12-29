@@ -1386,6 +1386,7 @@ QVector<Piece> pieces(const Model& m) {
         k.dia = q.d;
         k.slot = q.slot;
         k.slotAlong = q.vertical;
+        k.front = leg == 0;
         k.face = QString("ขา %1 (ห่างมุม %2)").arg(leg == 0 ? "A" : "B").arg(q.x);
         p.holes.push_back(k);
       }
@@ -1482,7 +1483,7 @@ QVector<Piece> pieces(const Model& m) {
         const gp_Pnt onAxis = p0.Translated(d * gp_Vec(p0, c.c).Dot(d));
         h.off = gp_Vec(onAxis, c.c).Dot(gp_Vec(across));
         h.dia = c.dia;
-        // a rectangle: its size along the piece and across it
+        h.front = std::abs(ny) >= std::abs(nx);  // through the top / bottom: seen as a circle from the front
         if (c.dia <= 0) {
           const double cu = std::abs(c.u.Dot(d));
           h.w = cu > 0.7 ? c.w : c.h;
@@ -1608,6 +1609,28 @@ QVector<Piece> pieces(const Model& m) {
               if (!c.sides[i].mull[q]) continue;
               piece("", ms, pm.kgm, z1 - z0, 1);
               raw.last().holes = boltHoles(i, q, z0, z1, 0, c.dM);
+              // the transoms coming in at its sides on this piece (both bays), drawn on its fab sheet
+              for (int bay : {q - 1, q}) {
+                if (bay < 0 || bay + 1 >= c.sides[i].pos.size()) continue;
+                for (const Build::CwCut& cut : c.cuts(i, bay, -1)) {
+                  if (cut.byVent || cut.gone || cut.kind > 1) continue;
+                  const double z = bay == q ? cut.zL : cut.zR;
+                  if (z < z0 - 0.5 || z > z1 + 0.5) continue;
+                  const QString spec = cut.prof.isEmpty() ? ts : cut.prof;
+                  const int sd = bay == q ? 1 : -1;
+                  bool merged = false;
+                  for (Butt& o : raw.last().butts)
+                    if (!o.end && o.spec == spec && std::abs(o.at - (z - z0)) < 0.5 && o.side != sd) o.side = 0, merged = true;
+                  if (merged) continue;
+                  Butt b;
+                  b.at = std::round((z - z0) * 10) / 10;
+                  b.spec = spec;
+                  b.name = "ทรานซัม";
+                  b.side = sd;
+                  raw.last().butts.push_back(b);
+                }
+              }
+              std::sort(raw.last().butts.begin(), raw.last().butts.end(), [](const Butt& a, const Butt& b) { return a.at < b.at; });
               if (c.sty == 1) {
                 const double g0 = c.levels[k], g1 = k + 1 < nl ? c.levels[k + 1] : c.H;
                 piece("เพรสเชอร์เพลท (มัลเลียน)", ppSpec, secProps(ppSpec, m).kgm, g1 - g0, 1);
@@ -1720,6 +1743,16 @@ QVector<Piece> pieces(const Model& m) {
                 } else {
                   piece("", spec, cut.prof.isEmpty() ? pt.kgm : secProps(spec, m).kgm, (e1 - e0) * std::sqrt(1 + slope * slope), 1,
                         std::abs(ang - 90) < 0.05 ? 90 : std::round(ang * 10) / 10);
+                  // the mullions (or corner posts) it butts into at its ends, drawn on its fab sheet
+                  for (int e = 0; e < 2; ++e) {
+                    Butt b;
+                    b.end = true;
+                    b.at = e ? raw.last().len : 0;
+                    const bool post = c.corner == 2 && (e ? k + 2 == S.pos.size() && S.c1 : k == 0 && S.c0);
+                    b.spec = post && !S.cpSpec.isEmpty() ? S.cpSpec : ms;
+                    b.name = post ? "เสามุม" : "มัลเลียน";
+                    raw.last().butts.push_back(b);
+                  }
                 }
                 if (thr.isEmpty() && (nA > 0.5 || nB > 0.5))
                   raw.last().sec = libLabel(spec) + QString(" (บากจมูกชนจมูกเสา: ตัดตัวทรานซัมออกปลายละ %1 เหลือจมูก)").arg(n0(std::max(nA, nB)));
@@ -1837,6 +1870,7 @@ QVector<Piece> pieces(const Model& m) {
     QString s = p.sec + "|" + p.spec + "|" + QString::number(std::lround(p.len)) + "|" + angText(p.angA) + "|" + angText(p.angB);
     for (const Hole& h : p.holes)
       s += QString("|%1,%2,%3,%4,%5,%6").arg(std::lround(h.at)).arg(std::lround(h.off)).arg(h.dia, 0, 'f', 1).arg(std::lround(h.w)).arg(std::lround(h.h)).arg(h.face);
+    for (const Butt& b : p.butts) s += QString("|B%1,%2,%3,%4").arg(std::lround(b.at)).arg(b.spec).arg(b.side).arg(b.end);
     return s;
   };
   QMap<QString, int> at;
