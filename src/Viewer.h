@@ -45,7 +45,9 @@ enum class Tool {
   // aluminium: reinforcement steel inside a mullion / transom / profile
   Reinf,
   // composite: a steel arm from the frame into the wall (angle + anchors); cut a part around another one (a column)
-  Arm, CutAround
+  Arm, CutAround,
+  // aluminium: a steel angle (stocked size) on a curtain wall mullion, held to the slab / beam
+  Angle
 };
 
 class BodyPrs;

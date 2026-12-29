@@ -299,7 +299,7 @@ const QVector<Ws>& allWorkspaces() {
         {"drill", "เจาะรู", Tool::Drill, true, ""},
         {"plate", "เพลท", Tool::Plate, true, ""},
         {"reinf", "เหล็กเสริม", Tool::Reinf, true, ""},
-        {"angle", "เหล็กฉาก", Tool::Select, false, "เหล็กฉากยึดใช้งานทั่วไป รูกลมหรือสลอต พร้อมแบบผลิต · มาในรอบถัดไป"},
+        {"angle", "เหล็กฉาก", Tool::Angle, true, ""},
         {"wind", "ตรวจแรงลม", Tool::Wind, true, ""},
         {"cutlist", "รายการผลิต", Tool::CutList, true, ""}}},
       {"sheet", "งานแผ่น", "acp", "acp_silver", 10, 1500, 1,

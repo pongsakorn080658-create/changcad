@@ -1134,6 +1134,7 @@ bool Viewer::buildTool() const {
     case Tool::Reinf:
     case Tool::Arm:
     case Tool::CutAround:
+    case Tool::Angle:
     case Tool::Divide: return true;
     case Tool::Move:
     case Tool::Rotate:
@@ -1798,7 +1799,7 @@ void Viewer::finishBuild(bool closed) {
         f.P["gt"] = tp.value("cw.gt", 10);
         f.P["side"] = tp.value("cw.side", 1);
         f.P["gs"] = tp.value("cw.gs", unit ? 250 : 200);
-        f.P["br"] = tp.value("cw.br", 1);
+        f.P["br"] = tp.value("cw.br", 0);  // angles are put on with the angle tool
         f.S["tr"] = ts.value("cw.tr", "1200");
         if (ts.contains(unit ? "cw.mu" : "cw.ms")) f.S["m"] = ts.value(unit ? "cw.mu" : "cw.ms");
         if (ts.contains("cw.t")) f.S["t"] = ts.value("cw.t");
@@ -2108,7 +2109,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"plate.center", 1}, {"slab.z", 3000}, {"slab.t", 150}, {"slab.bw", 0}, {"slab.bd", 0}, {"slab.auto", 1},
         {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
-        {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
+        {"cw.gs", 200}, {"cw.br", 0}, {"ang.size", 10}, {"ang.h", 200}, {"ang.mode", 0}, {"ang.pair", 0}, {"ang.rot", 0}, {"ang.ov", 80}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
         {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 3}, {"sheet.mode", 3}, {"acp.gf", 0}, {"sheet.gf", 0}, {"acp.gap", 2}, {"sheet.gap", 2},
         {"acp.spw", 1200}, {"acp.sph", 2400}, {"acp.sjw", 10}, {"acp.sfe", 25}, {"acp.sframe", 1}, {"acp.sfsp", 0},
         {"sheet.spw", 0}, {"sheet.sph", 0}, {"sheet.sjw", 10}, {"sheet.sfe", 0}, {"sheet.sframe", 0}, {"sheet.sfsp", 0},

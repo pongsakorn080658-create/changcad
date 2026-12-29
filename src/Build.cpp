@@ -3579,7 +3579,7 @@ void angleHoles(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& 
     for (int i = 0; i < n; ++i) {
       AngleHole q;
       q.x = e;
-      q.z = std::clamp(h / 2 + (i - (n - 1) / 2.0) * pitch, d / 2, h - d / 2);
+      q.z = std::clamp(f.p("c" + k, h / 2) + (i - (n - 1) / 2.0) * pitch, d / 2, h - d / 2);  // c: the holes' middle along the length
       q.d = d;
       q.slot = sl;
       q.vertical = along;
@@ -3588,6 +3588,146 @@ void angleHoles(const Feature& f, QVector<AngleHole>& legA, QVector<AngleHole>& 
   };
   leg("a", std::max(10.0, f.p("a", 100)), legA);
   leg("b", std::max(10.0, f.p("b", 100)), legB);
+}
+
+// ---------------------------------------------------------------- steel angles on mullions
+const QVector<AngleSize>& angleSizes() {
+  // equal and unequal angles in the sizes stocked (TIS 1227 / JIS G3192), legs x legs x thickness, mm
+  static const QVector<AngleSize> L = [] {
+    QVector<AngleSize> v;
+    const double eq[][2] = {{40, 3}, {40, 4}, {40, 5}, {50, 4}, {50, 5}, {50, 6}, {60, 5}, {60, 6}, {65, 6}, {65, 8}, {75, 6}, {75, 9},
+                            {80, 6}, {80, 8}, {90, 7}, {90, 10}, {100, 7}, {100, 10}, {125, 10}, {150, 12}};
+    for (const auto& e : eq) v.push_back({QString("L %1x%1x%2").arg(e[0]).arg(e[1]), e[0], e[0], e[1]});
+    const double un[][3] = {{75, 50, 6}, {100, 75, 7}, {125, 75, 7}, {150, 90, 9}};
+    for (const auto& e : un) v.push_back({QString("L %1x%2x%3").arg(e[0]).arg(e[1]).arg(e[2]), e[0], e[1], e[2]});
+    return v;
+  }();
+  return L;
+}
+
+int mullionKind(const CwLayout& L, int side, int line) {
+  if (side < 0 || side >= L.sides.size()) return 0;
+  const CwSide& S = L.sides[side];
+  const int last = S.pos.size() - 1;
+  if ((line == 0 && S.c0) || (line == last && S.c1)) return 2;
+  if ((side == 0 && line == 0) || (side == L.sides.size() - 1 && line == last)) return 1;
+  return 0;
+}
+
+bool mullionAt(const CwLayout& L, double s, int& side, int& line) {
+  double best = 1e18;
+  side = line = -1;
+  for (int i = 0; i < L.sides.size(); ++i) {
+    const CwSide& S = L.sides[i];
+    for (int j = 0; j < S.pos.size(); ++j) {
+      if (j < S.mull.size() && !S.mull[j]) continue;
+      const double d = std::abs(s - (S.s + S.pos[j]));
+      if (d < best) best = d, side = i, line = j;
+    }
+  }
+  return side >= 0 && best < std::max(300.0, L.wM * 3);
+}
+
+static const Feature* wallOf(const Model& m, const Feature& g) {
+  const int id = g.s("acw").toInt();
+  const Feature* cw = m.feat(id);
+  return cw && cw->type == FT::Curtain ? cw : nullptr;
+}
+
+bool angleSupport(const Model& m, const Feature& cw, int side, int line, int mode, double z, double& az, double& ay) {
+  const CwLayout L = curtainLayout(cw, m);
+  if (side < 0 || side >= L.sides.size() || line < 0 || line >= L.sides[side].pos.size()) return false;
+  const CwSide& S = L.sides[side];
+  const gp_Dir up = cw.pl.n, in = S.n;
+  const gp_Pnt base = S.A.Translated(gp_Vec(S.d) * S.pos[line]);
+  // what stands behind the mullion within 1.5 m: slabs, beams (not the wall's own parts, not glass)
+  struct Cand { double lo, hi, y; };
+  QVector<Cand> cs;
+  const gp_Pnt p0 = base.Translated(gp_Vec(in) * (L.dM - 5)), p1 = base.Translated(gp_Vec(in) * (L.dM + 1500));
+  for (const Body& b : m.bodies) {
+    if (!b.visible || b.id == cw.body || b.id == cw.body2 || b.id == cw.body3 || b.mat.contains("glass")) continue;
+    if (!m.shape.contains(b.id) || m.shape[b.id].IsNull()) continue;
+    bool isAngle = false;
+    for (const Feature& f : m.feats)
+      if (f.type == FT::Part && f.body == b.id) isAngle = true;
+    if (isAngle) continue;
+    TopoDS_Shape sh = m.shape[b.id];
+    if (b.place.Form() != gp_Identity) sh = sh.Moved(TopLoc_Location(b.place));
+    Bnd_Box bb;
+    BRepBndLib::Add(sh, bb);
+    if (bb.IsVoid()) continue;
+    double x0, y0, z0, x1, y1, z1;
+    bb.Get(x0, y0, z0, x1, y1, z1);
+    // the line behind the mullion (its plan only) through the box: where it goes in (slab-type boxes along the axes)
+    double t0 = 0, t1 = 1;
+    const double P[2] = {p0.X(), p0.Y()}, D[2] = {p1.X() - p0.X(), p1.Y() - p0.Y()}, lo[2] = {x0, y0}, hi[2] = {x1, y1};
+    bool hit = true;
+    for (int k = 0; k < 2 && hit; ++k) {
+      if (std::abs(D[k]) < 1e-9) {
+        if (P[k] < lo[k] - 1 || P[k] > hi[k] + 1) hit = false;
+        continue;
+      }
+      double a = (lo[k] - P[k]) / D[k], c = (hi[k] - P[k]) / D[k];
+      if (a > c) std::swap(a, c);
+      t0 = std::max(t0, a), t1 = std::min(t1, c);
+      if (t0 > t1) hit = false;
+    }
+    if (!hit) continue;
+    const double baseUp = gp_Vec(gp_Pnt(0, 0, 0), base).Dot(gp_Vec(up));
+    cs.push_back({z0 - baseUp, z1 - baseUp, L.dM - 5 + t0 * 1505});
+  }
+  if (cs.isEmpty()) return false;
+  const Cand* best = nullptr;
+  double bd = 1e18;
+  for (const Cand& c : cs) {
+    const double d = mode == 0 ? std::abs(c.hi - z) : mode == 1 ? std::abs(c.lo - z) : (z >= c.lo && z <= c.hi ? 0 : std::min(std::abs(c.lo - z), std::abs(c.hi - z)));
+    if (d < bd - 1e-6 || (std::abs(d - bd) < 1e-6 && best && c.y < best->y)) bd = d, best = &c;
+  }
+  if (!best || bd > 1500) return false;
+  az = mode == 0 ? best->hi : mode == 1 ? best->lo : (best->lo + best->hi) / 2;
+  ay = best->y;
+  return true;
+}
+
+QString angleOnMullion(const Model& m, Feature& g) {
+  const Feature* cw = wallOf(m, g);
+  if (!cw) return "ไม่พบผนังกระจกของเหล็กฉากนี้";
+  const CwLayout L = curtainLayout(*cw, m);
+  const int side = int(std::lround(g.p("aside"))), line = int(std::lround(g.p("aline")));
+  if (side < 0 || side >= L.sides.size() || line < 0 || line >= L.sides[side].pos.size()) return "เสาที่เหล็กฉากยึดไม่อยู่แล้ว";
+  const CwSide& S = L.sides[side];
+  const gp_Dir up = cw->pl.n, d = S.d, in = S.n;
+  const int mode = std::clamp(int(std::lround(g.p("amode"))), 0, 2);
+  const double sg = g.p("aface", 1) >= 0 ? 1 : -1;
+  const double h = std::max(10.0, g.p("h", 200)), half = (mullionKind(L, side, line) == 2 ? std::max(L.wM, L.cpw) : L.wM) / 2;
+  const double az = g.p("az"), ay = g.p("ay", L.dM - 80);
+  const gp_Pnt C = S.A.Translated(gp_Vec(d) * S.pos[line] + gp_Vec(up) * az);
+  gp_Pnt heel = C.Translated(gp_Vec(d) * (sg * half) + gp_Vec(in) * ay);
+  gp_Dir u1 = sg > 0 ? d : d.Reversed(), u2 = up, w = in;
+  if (mode == 1) u2 = up.Reversed();
+  if (mode == 2) {
+    heel.Translate(gp_Vec(up) * (-h / 2));
+    u2 = in.Reversed();
+    w = up;
+  }
+  // turned about the up line through the mullion's middle at that depth
+  const double rot = g.p("arot");
+  if (std::abs(rot) > 1e-9) {
+    gp_Trsf r;
+    r.SetRotation(gp_Ax1(C.Translated(gp_Vec(in) * ay), up), rot * M_PI / 180);
+    heel.Transform(r);
+    u1.Transform(r), u2.Transform(r), w.Transform(r);
+  }
+  // the part is made with its length along x × y: the other way, start from the far end
+  const gp_Vec w0 = gp_Vec(u1).Crossed(gp_Vec(u2));
+  if (w0.Dot(gp_Vec(w)) < 0) {
+    heel.Translate(gp_Vec(w) * h);
+    w.Reverse();
+  }
+  g.pl.o = heel;
+  g.pl.x = u1;
+  g.pl.n = w;
+  return QString();
 }
 
 bool hollowOf(const QVector<SkShape>& loops, QRectF& hole) {

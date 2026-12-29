@@ -40,6 +40,7 @@ bool Viewer::kitTool() const {
     case Tool::Reinf:
     case Tool::Arm:
     case Tool::CutAround:
+    case Tool::Angle:
     case Tool::Divide: return true;
     default: return false;
   }
@@ -322,6 +323,71 @@ bool Viewer::kitPress(const Hit& h, const QPoint& pos) {
     }
     case Tool::CutAround:
       return cutAroundPress(h);
+    case Tool::Angle: {
+      // a stocked steel angle on the mullion clicked, held to the slab / beam behind it (a pair: one each side)
+      double cs = 0, cz = 0;
+      const int cfId = curtainHit(pos, cs, cz);
+      const Feature* cw = cfId ? model->feat(cfId) : nullptr;
+      if (!cw) {
+        setStatus("คลิกที่เสา (มัลเลียน) ของผนังกระจก");
+        return true;
+      }
+      const Build::CwLayout L = Build::curtainLayout(*cw, *model);
+      int side = -1, line = -1;
+      if (!Build::mullionAt(L, cs, side, line)) {
+        setStatus("ไม่พบเสาตรงที่คลิก · คลิกที่ตัวเสา");
+        return true;
+      }
+      const int mode = std::clamp(int(std::lround(tp.value("ang.mode"))), 0, 2);
+      const QVector<Build::AngleSize>& sizes = Build::angleSizes();
+      const Build::AngleSize sz = sizes.value(std::clamp(int(std::lround(tp.value("ang.size", 10))), 0, int(sizes.size()) - 1));
+      double h = tp.value("ang.h", 200), az = cz, ay = L.dM - tp.value("ang.ov", 80);
+      double sup = 0, face = 0;
+      const bool found = Build::angleSupport(*model, *cw, side, line, mode, cz, sup, face);
+      if (found) az = sup;
+      if (mode == 2) ay = found ? face : L.dM + 50;
+      else if (found) h = std::max(h, face + 80 - ay);  // long enough to sit 80 mm on the slab / beam
+      Feature g;
+      g.type = FT::Part;
+      g.S["kind"] = "angle";
+      g.S["acw"] = QString::number(cw->id);
+      g.S["asz"] = sz.name;
+      g.P["a"] = sz.a, g.P["b"] = sz.b, g.P["t"] = sz.t, g.P["h"] = std::round(h);
+      g.P["aside"] = side, g.P["aline"] = line, g.P["amode"] = mode, g.P["az"] = std::round(az), g.P["ay"] = std::round(ay);
+      g.P["arot"] = tp.value("ang.rot");
+      // holes: anchors through the leg on the support (slots to take up the slab edge), a bolt through the mullion
+      const double ov = std::max(30.0, L.dM - ay);
+      g.P["na"] = 1, g.P["da"] = 14, g.P["sa"] = 30, g.P["va"] = 0;
+      g.P["nb"] = 1, g.P["db"] = 14, g.P["sb"] = 0;
+      if (mode == 2) {
+        g.P["ca"] = h / 2, g.P["cb"] = h / 2;
+        g.P["eb"] = std::clamp(ay - L.dM / 2, sz.t + 9, std::max(sz.t + 9, sz.b - 9));
+      } else {
+        g.P["cb"] = std::min(ov / 2, h / 2);
+        g.P["ca"] = std::clamp((std::max(face, L.dM) - ay + h) / 2, ov + 10, h - 10);
+      }
+      const int pair = int(std::lround(tp.value("ang.pair")));
+      QVector<Feature> fs;
+      for (int sg : {-1, 1}) {
+        if (pair != 0 && pair != sg) continue;
+        Feature q = g;
+        q.P["aface"] = sg;
+        const QString why = Build::angleOnMullion(*model, q);
+        if (!why.isEmpty()) {
+          setStatus(why);
+          return true;
+        }
+        fs.push_back(q);
+      }
+      emit commitMany(fs, "ใส่เหล็กฉาก");
+      QString warn;
+      if (mode == 2 && ay - sz.b > L.dM - 10) warn = QString(" · ขา %1 สั้นไป ไม่ถึงเสา (หน้าพื้นห่าง %2) เลือกขนาดขาใหญ่ขึ้น").arg(sz.b).arg(ay - L.dM);
+      setStatus(QString("ใส่เหล็กฉาก %1 ยาว %2 %3 %4%5 · คลิกเหล็กฉากเพื่อเลื่อน หมุน เปลี่ยนขนาด หรือทำซ้ำไปทุกเสาชนิดเดียวกันระดับเดียวกัน%6")
+                    .arg(sz.name).arg(n0(std::round(h))).arg(fs.size() == 2 ? QString("คู่หนีบเสา") : QString("1 ตัว"))
+                    .arg(QStringList{"บนพื้น/คาน", "ใต้คาน/พื้น", "ที่หน้าตั้งพื้น/คาน"}.value(mode))
+                    .arg(found ? QString(" ที่ระดับ %1").arg(Build::levelText(az + Build::curtainBase(*cw))) : QString(" (ไม่พบพื้น/คานหลังเสา: วางที่จุดคลิก)"), warn));
+      return true;
+    }
     case Tool::Reinf: {
       // steel inside the chamber of a mullion / transom / aluminium profile, sized to it with a clearance
       Build::ReinfOpt o;
@@ -1113,6 +1179,11 @@ QString Viewer::kitHint() const {
                                    .arg(ts.value("arm.sec"), T("arm.a"), T("arm.b"), T("arm.t"), T("arm.na"),
                                         tp.value("arm.two") > 0.5 ? QString(" สองข้าง") : QString())
                              : QString("คลิกหน้าผนัง / เสา / คาน ที่จะยึด · ขาเหล็กวิ่งตั้งฉากเข้าหน้านั้น");
+    case Tool::Angle:
+      return QString("คลิกที่เสา (มัลเลียน) ตรงระดับพื้น / คาน · ได้เหล็กฉาก %1 ยาว %2 %3 %4 · หาพื้น/คานหลังเสาให้เอง")
+          .arg(Build::angleSizes().value(int(tp.value("ang.size", 10))).name, T("ang.h"),
+               tp.value("ang.pair") == 0 ? QString("คู่หนีบสองข้างเสา") : QString("ข้างเดียว"),
+               QStringList{"วางบนหน้าพื้น/คาน", "ใต้ท้องคาน/พื้น", "ยึดหน้าตั้งพื้น/คาน"}.value(int(tp.value("ang.mode"))));
     case Tool::CutAround:
       return selMany.isEmpty() ? QString("คลิกแผ่น / ชิ้นที่จะถูกตัด (Ctrl+คลิก เพิ่มหลายชิ้น) แล้วคลิกเสา / ชิ้นที่มาชน · ส่วนที่โดนถูกตัดออก เผื่อระยะ %1 มม.").arg(T("ca.gap"))
                                : QString("เลือกไว้ %1 ชิ้น · คลิกเสา / ชิ้นที่มาชน เพื่อตัดหลบ (เผื่อ %2 มม.) · Ctrl+คลิก เพิ่มชิ้นที่จะตัด · คลิกที่ว่าง = เริ่มใหม่")

@@ -712,6 +712,79 @@ static int selftest(const QString& outDir) {
     check(solids(cu.body2) == 6, QString("unitized: 6 glass panes (%1)").arg(solids(cu.body2)));
     check(solids(cu.body3) == 3 * 2 * 2 + 3 * 2 * 2 * 2, QString("unitized: anchors with 2 bolts + nuts at 2 levels (%1)").arg(solids(cu.body3)));
     check(solids(cu.body) > 20, QString("unitized: split mullions, transoms and hooks (%1)").arg(solids(cu.body)));
+    // steel angles put on a mullion with the angle tool: the slab behind found, a pair clamping the mullion on the slab
+    // (or under it), clear of the mullion's sides, long enough to sit on the slab
+    {
+      Model am;
+      Feature w;
+      w.type = FT::Curtain;
+      w.pts = {{0, 0}, {3000, 0}};
+      w.h = 3500;
+      w.P["sp"] = 1500;
+      w.P["br"] = 0;
+      w.body = am.addBody("cw", "alu_white");
+      w.body2 = am.addBody("cw glass", "glass_clear");
+      w.body3 = am.addBody("cw br", "steel");
+      w.id = am.newId();
+      am.feats.push_back(w);
+      Feature sb;
+      sb.type = FT::Slab;
+      sb.pl.o = gp_Pnt(-500, 250, 3000);
+      sb.th = 150;
+      sb.pts = {{0, 0}, {4000, 0}, {4000, 3000}, {0, 3000}};
+      sb.body = am.addBody("slab", "concrete");
+      sb.id = am.newId();
+      am.feats.push_back(sb);
+      am.rebuild();
+      const Build::CwLayout L = Build::curtainLayout(am.feats[0], am);
+      int side = -1, line = -1;
+      const bool at = Build::mullionAt(L, 1480, side, line);
+      double top = 0, face = 0, bot = 0, face2 = 0;
+      const bool s0 = Build::angleSupport(am, am.feats[0], side, line, 0, 2900, top, face);
+      const bool s1 = Build::angleSupport(am, am.feats[0], side, line, 1, 2900, bot, face2);
+      Bnd_Box sbb;
+      BRepBndLib::Add(am.shape[sb.body], sbb);
+      double sx0, sy0, sz0, sx1, sy1, sz1;
+      sbb.Get(sx0, sy0, sz0, sx1, sy1, sz1);
+      QString got;
+      bool placed = at && s0 && s1;
+      for (int mode : {0, 1}) {
+        for (int sg : {-1, 1}) {
+          Feature g;
+          g.type = FT::Part;
+          g.S["kind"] = "angle";
+          g.S["acw"] = QString::number(am.feats[0].id);
+          g.P["a"] = 75, g.P["b"] = 75, g.P["t"] = 6;
+          const double ay = L.dM - 80;
+          g.P["h"] = std::max(200.0, face + 80 - ay);
+          g.P["aside"] = side, g.P["aline"] = line, g.P["amode"] = mode, g.P["aface"] = sg;
+          g.P["az"] = mode == 0 ? top : bot, g.P["ay"] = ay;
+          placed = placed && Build::angleOnMullion(am, g).isEmpty();
+          g.body = am.addBody("angle", "steel_galv");
+          g.id = am.newId();
+          am.feats.push_back(g);
+          am.rebuild();
+          Bnd_Box b;
+          if (am.shape.contains(g.body) && !am.shape[g.body].IsNull()) BRepBndLib::Add(am.shape[g.body], b);
+          if (b.IsVoid()) {
+            placed = false;
+            continue;
+          }
+          double x0, y0, z0, x1, y1, z1;
+          b.Get(x0, y0, z0, x1, y1, z1);
+          const double mx = 1500, hw = L.wM / 2;
+          const bool xs = sg > 0 ? std::abs(x0 - (mx + hw)) < 1 && std::abs(x1 - (mx + hw + 75)) < 1 : std::abs(x1 - (mx - hw)) < 1 && std::abs(x0 - (mx - hw - 75)) < 1;
+          const bool zs = mode == 0 ? std::abs(z0 - sz1) < 1 && std::abs(z1 - (sz1 + 75)) < 1 : std::abs(z1 - sz0) < 1 && std::abs(z0 - (sz0 - 75)) < 1;
+          const bool ys = std::abs(y0 - ay) < 1 && y1 >= sy0 + 80 - 1;
+          placed = placed && xs && zs && ys;
+          got += QString(" [m%1 s%2: x %3..%4 y %5..%6 z %7..%8]").arg(mode).arg(sg).arg(x0, 0, 'f', 0).arg(x1, 0, 'f', 0).arg(y0, 0, 'f', 0).arg(y1, 0, 'f', 0).arg(z0, 0, 'f', 0).arg(z1, 0, 'f', 0);
+        }
+      }
+      check(placed && side == 0 && line == 1 && Build::mullionKind(L, 0, 1) == 0 && Build::mullionKind(L, 0, 0) == 1 &&
+                Build::angleSizes().size() >= 20,
+            QString("angles on a mullion: mullion %1/%2, slab top %3 bottom %4 face %5 (slab %6..%7, y from %8)%9")
+                .arg(side).arg(line).arg(top).arg(bot).arg(face).arg(sz0).arg(sz1).arg(sy0).arg(got));
+    }
     // curtain walls round a corner (one mullion, two mullions, a corner post), a sloped transom line, unit sill and gutter
     {
       auto cwF = [&](Model& cm, int corner, int sys) {

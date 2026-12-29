@@ -507,6 +507,25 @@ struct ArmGeo {
   QVector<AngleHole> ha, hb;
 };
 ArmGeo armGeo(const Feature& f, const gp_Pnt& A, const gp_Pnt& B, double halfW);
+// steel angles in the sizes stocked (equal and unequal legs)
+struct AngleSize {
+  QString name;
+  double a = 0, b = 0, t = 0;
+};
+const QVector<AngleSize>& angleSizes();
+// mullions of a curtain wall: 0 an inner one, 1 at a free end of the wall, 2 at a corner
+int mullionKind(const CwLayout& L, int side, int line);
+// the mullion nearest s along the whole wall
+bool mullionAt(const CwLayout& L, double s, int& side, int& line);
+// what an angle on a mullion is fixed to near height z (up the wall from its base): a slab or beam behind the mullion.
+// mode 0 its top, 1 its bottom, 2 its front face (the angle's middle at the support's middle height); ay how far in
+// (from the wall line) its front face is
+bool angleSupport(const Model& m, const Feature& cw, int side, int line, int mode, double z, double& az, double& ay);
+// a steel angle part (kind angle) held to a curtain wall mullion: S acw the wall's step, P aside / aline the mullion,
+// amode (0 on top of the slab / beam, 1 under it, 2 on its front face), aface (+1 / -1: which side of the mullion),
+// az height up the wall, ay how far in it starts (0, 1) or where the support's face is (2), arot turned (degrees).
+// Sets its plane; empty when it works, else why not
+QString angleOnMullion(const Model& m, Feature& g);
 TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2, const gp_Dir& w, double a, double b, double t, double h,
                           const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
 // the transom of a bay nearest a point of the wall (s along the whole wall, z up)

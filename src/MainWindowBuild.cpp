@@ -154,6 +154,7 @@ QString MainWindow::toolTipFor(Tool t, const QString& label, const QString& key)
       {Tool::Section, "ตัด Section (Shift+X): คลิกหน้าชิ้นงานแล้วเลื่อนเข้าไป หรือคลิก 2 จุดเป็นแนวตัด หรือพิมพ์ความสูงเพื่อตัดนอนดูแปลน"},
       {Tool::Reinf, "เหล็กเสริม: คลิกมัลเลียน ทรานซัม หรือโปรไฟล์อลูมิเนียมที่กลวง ได้เหล็กเสริมในช่องพอดีขนาด เผื่อรอบตัว · แก้หน้าตัด ตำแหน่ง ความยาวได้"},
       {Tool::Arm, "ขาเหล็ก: คลิกจุดบนโครงเหล็กคอมโพสิต แล้วคลิกหน้าผนัง / เสา ได้ขาเหล็กตั้งฉากเข้าผนัง + ฉากยึด + พุก + น็อต เจาะรูให้เลย"},
+      {Tool::Angle, "เหล็กฉาก: เลือกขนาดตามมาตรฐาน คลิกที่เสา ได้ฉากคู่หนีบเสา วางบนพื้น/คาน ใต้คาน หรือหน้าตั้ง · เลื่อน หมุน ทำซ้ำไปทุกเสาชนิดเดียวกันระดับเดียวกันได้"},
       {Tool::CutAround, "ตัดหลบ: คลิกแผ่น (Ctrl+คลิก เพิ่มหลายแผ่น) แล้วคลิกเสา ส่วนที่โดนเสาถูกตัดออก เผื่อระยะรอบเสา · แผ่นคลี่มีรูตาม"},
       {Tool::Stretch, "ยืด/หด (S): คลิกชิ้นเหล็ก / อลูมิเนียม / เสา / คาน ใกล้ปลายที่จะยืด แล้วคลิกจุดใหม่ หรือพิมพ์ความยาว · แผ่น ACP / ชีท / ผนัง / ชิ้นงานอื่น: คลิกขอบ (หน้า) ที่จะดึง แล้วเลื่อนออก / เข้า หรือพิมพ์ระยะ · ยืดจริง ปีกพับ รู ไม่เสียสัดส่วน"},
       {Tool::Divide, "แบ่งช่องกรอบ: คลิกบนกรอบประตูหน้าต่างเพื่อเพิ่มเสากลาง คานกลาง แล้วเลือกแต่ละช่องเป็น ช่องแสง บานเลื่อน บานเปิด บานกระทุ้ง หรือประตู"},
@@ -1359,7 +1360,7 @@ void MainWindow::fillToolSettings() {
                                              {Tool::Glass, "กระจก"}, {Tool::Panel, "แผ่นคอมโพสิต (ACP)"}, {Tool::Sheet, "แผ่นชีทอลูมิเนียม"},
                                              {Tool::Stair, "บันได"}, {Tool::Spiral, "บันไดวน"}, {Tool::DoorWin, "ชุดประตูหน้าต่าง"},
                                              {Tool::Clad, "หุ้มคอมโพสิต"}, {Tool::Notch, "บากอลูมิเนียม"}, {Tool::Drill, "เจาะรูอลูมิเนียม"},
-                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}, {Tool::Roof, "หลังคาโครงเหล็ก"}, {Tool::Reinf, "เหล็กเสริมในโปรไฟล์"}, {Tool::Arm, "ขาเหล็กยึดผนัง"}, {Tool::CutAround, "ตัดหลบ"}};
+                                             {Tool::Corner, "ต่อมุมอลูมิเนียม"}, {Tool::Divide, "แบ่งช่องกรอบ"}, {Tool::Wall, "ผนัง"}, {Tool::Stretch, "ยืด/หดชิ้นงาน"}, {Tool::Section, "ตัด Section"}, {Tool::Roof, "หลังคาโครงเหล็ก"}, {Tool::Reinf, "เหล็กเสริมในโปรไฟล์"}, {Tool::Arm, "ขาเหล็กยึดผนัง"}, {Tool::CutAround, "ตัดหลบ"}, {Tool::Angle, "เหล็กฉาก"}};
   QLabel* h = new QLabel(QString("ตั้งค่า: %1").arg(QString::fromUtf8(names.value(t, ""))));
   h->setObjectName("h2");
   propsLay->addWidget(h);
@@ -1902,6 +1903,27 @@ void MainWindow::fillToolSettings() {
       QLabel* i = new QLabel("<b>วิธีใช้</b><br>1. คลิกแผ่น / ชิ้นที่จะถูกตัด (Ctrl+คลิก เพิ่มหลายแผ่น)<br>2. คลิกเสา / ชิ้นที่มาชน<br><br>"
                              "ส่วนที่โดนเสาถูกตัดออกจากแผ่นทุกแผ่นที่เลือก เผื่อระยะรอบเสาตามที่ตั้ง · เสาอยู่ที่เดิม · "
                              "แผ่นคลี่และไฟล์ DXF มีรูตามรอยตัด · ย้ายเสาทีหลัง รอยตัดตามไปเอง · ลบรอยตัดได้ที่ประวัติการทำงาน");
+      i->setObjectName("muted");
+      i->setWordWrap(true);
+      propsLay->addWidget(i);
+      break;
+    }
+    case Tool::Angle: {
+      QStringList names;
+      QVector<double> idx;
+      for (int k = 0; k < Build::angleSizes().size(); ++k) names << Build::angleSizes()[k].name, idx << k;
+      tchoice("ขนาด (มอก. / JIS)", "ang.size", names, idx);
+      tnum("ความยาวฉาก", "ang.h", 40, 2000, 0, mm);
+      tchoice("การยึด", "ang.mode", {"วางบนหน้าพื้น / คาน (หนีบด้านบน)", "ใต้ท้องคาน / พื้น (หนีบด้านล่าง)", "ยึดหน้าตั้งพื้น / คาน"}, {0, 1, 2});
+      tchoice("จำนวน", "ang.pair", {"คู่ หนีบสองข้างเสา", "ข้างซ้ายของเสา", "ข้างขวาของเสา"}, {0, -1, 1});
+      tnum("ทับเสา (ระยะฉากบนข้างเสา)", "ang.ov", 10, 500, 0, mm);
+      tnum("หมุน", "ang.rot", -360, 360, 0, "°");
+      propsLay->addLayout(form);
+      form = nullptr;
+      QLabel* i = new QLabel("<b>วิธีใช้</b><br>คลิกที่เสา (มัลเลียน) ใกล้ระดับพื้นหรือคาน · โปรแกรมหาพื้น/คานที่อยู่หลังเสาให้ "
+                             "แล้ววางฉากชิดผิวนั้น ยาวพอวางบนพื้น 80 มม. · ขาบนพื้นเป็นสลอตปรับเข้า-ออก ขาข้างเสาเป็นรูน็อตทะลุเสา<br><br>"
+                             "คลิกเหล็กฉากที่วางแล้ว: เลื่อนขึ้น-ลง เข้า-ออก หมุน เปลี่ยนขนาด รูน็อต · "
+                             "<b>ทำซ้ำไปทุกเสาชนิดเดียวกัน ระดับเดียวกัน</b> ได้ในคลิกเดียว · ออกในรายการผลิตและแบบผลิตเป็นชิ้นเหล็กฉาก");
       i->setObjectName("muted");
       i->setWordWrap(true);
       propsLay->addWidget(i);
@@ -4220,6 +4242,75 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         pnum("ความยาวขา", "l", 20, 8, 200, 1, mm); pnum("ความกว้าง", "w", 8, 3, 100, 1, mm);
         pnum("ความหนา", "t", 2.5, 1, 20, 1, mm);
       } else if (k == "angle") {
+        if (f.S.contains("acw")) {
+          // held to a curtain wall mullion: where it sits, worked out again from the wall on every change
+          auto place = [this](Feature& g) { Build::angleOnMullion(model, g); };
+          QStringList names{"กำหนดเอง"};
+          int cur = 0;
+          for (int q = 0; q < Build::angleSizes().size(); ++q) {
+            const Build::AngleSize& z = Build::angleSizes()[q];
+            names << z.name;
+            if (std::abs(z.a - f.p("a")) < 0.01 && std::abs(z.b - f.p("b")) < 0.01 && std::abs(z.t - f.p("t")) < 0.01) cur = q + 1;
+          }
+          choice("ขนาด (มอก. / JIS)", names, cur, [place](Feature& g, int v) {
+            if (v <= 0) return;
+            const Build::AngleSize& z = Build::angleSizes()[v - 1];
+            g.P["a"] = z.a, g.P["b"] = z.b, g.P["t"] = z.t;
+            g.S["asz"] = z.name;
+            place(g);
+          });
+          choice("การยึด", {"วางบนหน้าพื้น / คาน (หนีบด้านบน)", "ใต้ท้องคาน / พื้น (หนีบด้านล่าง)", "ยึดหน้าตั้งพื้น / คาน"},
+                 std::clamp(int(std::lround(f.p("amode"))), 0, 2), [place](Feature& g, int v) { g.P["amode"] = v; place(g); });
+          choice("ข้างเสา", {"ซ้าย", "ขวา"}, f.p("aface", 1) >= 0 ? 1 : 0, [place](Feature& g, int v) { g.P["aface"] = v ? 1 : -1; place(g); });
+          num2("ระดับ (สูงจากฐานผนัง)", f.p("az"), -1e5, 1e5, 0, mm, [place](Feature& g, double v) { g.P["az"] = v; place(g); });
+          num2(f.p("amode") > 1.5 ? "หน้าพื้น/คาน ห่างแนวผนัง" : "เริ่มฉาก ห่างแนวผนัง (เข้า-ออก)", f.p("ay"), -1000, 3000, 0, mm,
+               [place](Feature& g, double v) { g.P["ay"] = v; place(g); });
+          num2("หมุน", f.p("arot"), -360, 360, 0, "°", [place](Feature& g, double v) { g.P["arot"] = v; place(g); });
+          num2("ความยาวฉาก", f.p("h", 200), 10, 6000, 0, mm, [place](Feature& g, double v) { g.P["h"] = v; place(g); });
+          // the same on every mullion of this kind at this level
+          auto repeat = [this, id](bool anyKind) {
+            const Feature* src = model.feat(id);
+            if (!src) return;
+            const Feature* cw = model.feat(src->s("acw").toInt());
+            if (!cw) return;
+            const Build::CwLayout L = Build::curtainLayout(*cw, model);
+            const int s0 = int(std::lround(src->p("aside"))), l0 = int(std::lround(src->p("aline")));
+            const int kind = Build::mullionKind(L, s0, l0);
+            QVector<Feature> fs;
+            for (int i = 0; i < L.sides.size(); ++i)
+              for (int j = 0; j < L.sides[i].pos.size(); ++j) {
+                if (j < L.sides[i].mull.size() && !L.sides[i].mull[j]) continue;
+                if (i == s0 && j == l0) continue;
+                if (!anyKind && Build::mullionKind(L, i, j) != kind) continue;
+                bool there = false;
+                for (const Feature& o : model.feats)
+                  there |= o.type == FT::Part && o.s("acw") == src->s("acw") && int(std::lround(o.p("aside"))) == i &&
+                           int(std::lround(o.p("aline"))) == j && std::abs(o.p("aface", 1) - src->p("aface", 1)) < 0.5 &&
+                           std::abs(o.p("amode") - src->p("amode")) < 0.5 && std::abs(o.p("az") - src->p("az")) < 1;
+                if (there) continue;
+                Feature q = *src;
+                q.id = 0;
+                q.body = 0;
+                q.P["aside"] = i, q.P["aline"] = j;
+                if (Build::angleOnMullion(model, q).isEmpty()) fs.push_back(q);
+              }
+            if (fs.isEmpty()) {
+              toast("ทุกเสาที่ระดับนี้มีเหล็กฉากแบบนี้แล้ว");
+              return;
+            }
+            onCommitMany(fs, QString("ทำซ้ำเหล็กฉาก %1 ตัว").arg(fs.size()));
+            toast(QString("ทำซ้ำเหล็กฉากไป %1 เสา%2 ระดับเดียวกัน · Ctrl+Z ย้อนได้ทีเดียว").arg(fs.size()).arg(anyKind ? QString() : QString(" ชนิดเดียวกัน")));
+          };
+          QPushButton* same = new QPushButton("ทำซ้ำไปทุกเสาชนิดเดียวกัน · ระดับเดียวกัน");
+          same->setObjectName("primary");
+          connect(same, &QPushButton::clicked, this, [repeat] { repeat(false); });
+          form->addRow(same);
+          QPushButton* all = new QPushButton("ทำซ้ำไปทุกเสา (ทุกชนิด) · ระดับเดียวกัน");
+          connect(all, &QPushButton::clicked, this, [repeat] { repeat(true); });
+          form->addRow(all);
+          QLabel* hd = new QLabel("<b>ขนาดฉากและรู</b>");
+          form->addRow(hd);
+        }
         pnum("ขา A กว้าง", "a", 100, 15, 1000, 1, mm); pnum("ขา B กว้าง", "b", 100, 15, 1000, 1, mm);
         pnum("ความหนา", "t", 8, 1, 50, 1, mm); pnum("ความยาวฉาก", "h", 150, 10, 6000, 1, mm);
         for (const char* leg : {"a", "b"}) {
@@ -4230,6 +4321,7 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           pnum("ขนาดรู Ø", QString("d") + leg, 14, 1, 100, 1, mm);
           pnum("ห่างจากมุม (ถึงศูนย์รู)", QString("e") + leg, (QString(leg) == "a" ? f.p("a", 100) : f.p("b", 100)) * 0.6, 1, 1000, 1, mm);
           pnum("ระยะห่างรู (ตามยาว)", QString("p") + leg, 80, 5, 6000, 1, mm);
+          pnum("กึ่งกลางกลุ่มรู ห่างปลายฉาก", QString("c") + leg, f.p("h", 150) / 2, 0, 6000, 1, mm);
           pnum("ยาวสลอต (0 = รูกลม)", QString("s") + leg, 0, 0, 500, 1, mm);
           const QString vk = QString("v") + leg;
           choice("แนวสลอต", {"ขวางขา (ปรับเข้า-ออก)", "ตามยาวฉาก (ปรับขึ้น-ลง)"}, f.p(vk) > 0.5 ? 1 : 0, [vk](Feature& g, int v) { g.P[vk] = v; });
