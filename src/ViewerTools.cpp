@@ -38,6 +38,9 @@
 #include <SelectMgr_EntityOwner.hxx>
 #include <StdSelect_ViewerSelector3d.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <BRep_Tool.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 
 #include <algorithm>
@@ -1149,14 +1152,14 @@ bool Viewer::pathTool() const {
     case Tool::Drop: return true;
     case Tool::AluProfile: return tp.value("alu.dir") < 0.5;
     case Tool::Panel:
-    case Tool::Sheet: return panelMode() > 0;
+    case Tool::Sheet: return panelMode() == 1 || panelMode() == 2;
     default: return false;
   }
 }
 
 int Viewer::panelMode() const {
   if (cur != Tool::Panel && cur != Tool::Sheet) return 0;
-  return std::clamp(int(std::lround(tp.value(cur == Tool::Panel ? "acp.mode" : "sheet.mode", 1))), 0, 2);
+  return std::clamp(int(std::lround(tp.value(cur == Tool::Panel ? "acp.mode" : "sheet.mode", 3))), 0, 3);
 }
 
 // the panel made from the points clicked: a sheet filling the frame (mode 1) or drawn by its section (mode 2)
@@ -1181,7 +1184,7 @@ bool Viewer::panelFinish(Feature& f, bool quiet) {
     f.S["fsec"] = ts.value(pre + "fsec", "BOX 38x38x1.6");
     return true;
   }
-  if (mode != 1 || bpath.size() < 2) return false;
+  if ((mode != 1 && mode != 3) || bpath.size() < 2) return false;
   gp_Pnt o;
   gp_Dir eye(0, 0, -1);
   ray(rect().center(), o, eye);
@@ -1192,8 +1195,14 @@ bool Viewer::panelFinish(Feature& f, bool quiet) {
     return false;
   }
   // how deep behind the frame's corners: as typed, a distance behind the glass, or on the beam / slab face
-  const int at = int(std::lround(tp.value(pre + "at")));
-  double D = tp.value(pre + "in", 0);
+  // (by the faces round the opening: the corners are already where the sheet's face goes)
+  const int at = mode == 3 ? 0 : int(std::lround(tp.value(pre + "at")));
+  double D = mode == 3 ? 0 : tp.value(pre + "in", 0);
+  if (mode == 3) {
+    // kept on the sheet so its distance from the glass can be changed later
+    f.P["gf"] = sfD;
+    f.P["gfx"] = sfIn.X(), f.P["gfy"] = sfIn.Y(), f.P["gfz"] = sfIn.Z();
+  }
   QString where;
   if (at > 0) {
     const gp_Pnt c = f.pl.o.Translated(gp_Vec(f.pl.x) * (W / 2) + gp_Vec(f.pl.y()) * (H / 2));
@@ -1227,6 +1236,8 @@ bool Viewer::panelFinish(Feature& f, bool quiet) {
   f.P["w"] = W;
   f.P["h"] = H;
   for (int i = 0; i < 4; ++i) f.S[QString("e%1").arg(i)] = e;
+  if (mode == 3)
+    where = sfHasGlass ? QString(" · หน้าแผ่นห่างหน้ากระจก %1 มม.").arg(fmt(sfD)) : QString(" · ไม่พบกระจก: วางที่ผิวกรอบด้านหน้า");
   if (!quiet) setStatus(QString("แผ่น %1 × %2%3%4").arg(fmt(W), fmt(H), where, rf == 1 ? QString(" · ขอบพับ 90° กลับมาชนกรอบ") : rf == 2 ? QString(" · ขอบพับ 45° กลับมาชนกรอบ") : QString()));
   return true;
 }
@@ -1641,6 +1652,7 @@ bool Viewer::buildPress(const Hit& h, const QPoint& pos) {
     }
     case Tool::Panel:
     case Tool::Sheet: {
+      if (panelMode() == 3) return sheetFace(h, pos);
       if (const int mode = panelMode()) {
         if (bpath.isEmpty()) {
           // the drawing plane: a CAD drawing the first point snaps to, the face clicked, or the floor
@@ -1898,7 +1910,7 @@ void Viewer::buildMove(const QPoint& pos, Qt::KeyboardModifiers mods) {
       return;
     case Tool::Panel:
     case Tool::Sheet:
-      if (panelMode() > 0 && !bpath.isEmpty()) break;
+      if ((panelMode() == 1 || panelMode() == 2) && !bpath.isEmpty()) break;
       [[fallthrough]];
     case Tool::Plate: {
       Hit h = hitTest(pos);
@@ -2097,7 +2109,7 @@ void initToolSettings(QMap<QString, double>& tp, QMap<QString, QString>& ts) {
         {"drop.d", 50}, {"drop.auto", 1}, {"wall.just", 0}, {"stretch.round", 1}, {"alu.z", 0}, {"alu.dir", 0}, {"alu.h", 2400}, {"alu.anchor", 0}, {"alu.roll", 0},
         {"cw.z", 0}, {"cw.h", 3500}, {"cw.sp", 1500}, {"cw.sys", 0}, {"cw.fh", 3500}, {"cw.gt", 10}, {"cw.side", 1},
         {"cw.gs", 200}, {"cw.br", 1}, {"cw.corner", 2}, {"glass.z", 0}, {"glass.h", 2400}, {"glass.t", 10}, {"acp.w", 600}, {"acp.h", 1200},
-        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 1}, {"sheet.mode", 1}, {"acp.gap", 2}, {"sheet.gap", 2},
+        {"acp.t", 4}, {"sheet.w", 300}, {"sheet.h", 1000}, {"sheet.t", 1.5}, {"acp.mode", 3}, {"sheet.mode", 3}, {"acp.gf", 0}, {"sheet.gf", 0}, {"acp.gap", 2}, {"sheet.gap", 2},
         {"acp.spw", 1200}, {"acp.sph", 2400}, {"acp.sjw", 10}, {"acp.sfe", 25}, {"acp.sframe", 1}, {"acp.sfsp", 0},
         {"sheet.spw", 0}, {"sheet.sph", 0}, {"sheet.sjw", 10}, {"sheet.sfe", 0}, {"sheet.sframe", 0}, {"sheet.sfsp", 0},
         {"arm.a", 75}, {"arm.b", 75}, {"arm.t", 6}, {"arm.h", 100}, {"arm.na", 2}, {"arm.da", 12}, {"arm.nb", 1}, {"arm.db", 12}, {"arm.gap", 10}, {"arm.two", 0},
@@ -2868,4 +2880,109 @@ void Viewer::cutLineCommit(const QPointF& side) {
   cutSide = 0;
   if (fs.size() == 1) emit commit(fs[0]);
   else if (!fs.isEmpty()) emit commitMany(fs, QString("%1 %2 ชิ้น").arg(Model::featureTitle(f)).arg(fs.size()));
+}
+
+// A sheet in an opening by clicking anywhere on the faces round it (left, bottom, right, top in any order): the
+// sheet's plane is square to those faces, it fills between them, and its face stands a set distance behind the face
+// of the wall's glass (the curtain wall the faces belong to).
+bool Viewer::sheetFace(const Hit& h, const QPoint& pos) {
+  const bool acp = cur == Tool::Panel;
+  const QString pre = acp ? "acp." : "sheet.";
+  if (sfN.size() != bpath.size()) sfN.clear(), bpath.clear();
+  Plane3 fp;
+  if (h.k != Hit::Face || !Model::facePlane(h.face, fp)) {
+    setStatus("คลิกบนผิวเรียบด้านในของกรอบ: ผิวข้างเสา / ผิวบนทรานซัมล่าง / ผิวล่างทรานซัมบน / ผิวคาน");
+    return true;
+  }
+  const gp_Pnt p = h.hasP ? h.p : toolPoint(pos, fp, nullptr);
+  for (int i = 0; i < sfN.size(); ++i)
+    if (std::abs(sfN[i].Dot(fp.n)) > 0.999 && std::abs(gp_Vec(p, bpath[i]).Dot(gp_Vec(sfN[i]))) < 1) {
+      setStatus("ผิวนี้คลิกไปแล้ว · คลิกผิวด้านอื่นของช่อง");
+      return true;
+    }
+  bpath.push_back(p);
+  sfN.push_back(fp.n);
+  showPath3(bpath, nullptr, false);
+  if (bpath.size() < 4) {
+    setStatus(QString("ด้านที่ %1 แล้ว · คลิกผิวด้านในอีก %2 ด้าน (ซ้าย ล่าง ขวา บน ลำดับไหนก็ได้) · Esc เริ่มใหม่").arg(bpath.size()).arg(4 - bpath.size()));
+    return true;
+  }
+  auto fail = [&](const QString& why) {
+    bpath.clear();
+    sfN.clear();
+    clearPreview();
+    setStatus(why);
+    return true;
+  };
+  gp_Pnt eo;
+  gp_Dir eye(0, 0, -1);
+  ray(rect().center(), eo, eye);
+  gp_Dir N, x, y;
+  QVector<QPointF> cs;
+  double cx = 0, cy = 0;
+  const QString why = Build::openingFromFaces(bpath, sfN, eye, N, x, y, cs, cx, cy);
+  if (!why.isEmpty()) return fail(why);
+  const gp_Pnt O = bpath[0];
+  // how deep: the glass's face of the wall these faces belong to (its panes on that side), then the distance set
+  const double D = tp.value(pre + "gf", 0);
+  sfHasGlass = false;
+  sfIn = N.Reversed();
+  double target = 0;  // along sfIn from O
+  {
+    gp_Pnt mid = O.Translated(gp_Vec(x) * cx + gp_Vec(y) * cy);
+    for (const Feature& cf : model->feats) {
+      if (cf.type != FT::Curtain || cf.off || !(cf.body == h.body || cf.body3 == h.body || cf.body2 == h.body)) continue;
+      const Build::CwLayout L = Build::curtainLayout(cf, *model);
+      const Build::CwSide* sd = nullptr;
+      double bestD = 1e18;
+      for (const Build::CwSide& sv : L.sides) {
+        const gp_Vec v(sv.A, mid);
+        const double along = v.Dot(gp_Vec(sv.d));
+        const double off = std::abs(v.Dot(gp_Vec(sv.n)));
+        if (along > -100 && along < sv.L + 100 && off < bestD) bestD = off, sd = &sv;
+      }
+      if (!sd) break;
+      sfIn = sd->n;
+      // the panes' outer face on this side: the glass's points nearest the outside, close to the side's line
+      double g = 1e18;
+      const int gb = cf.body2;
+      if (gb && model->shape.contains(gb) && !model->shape[gb].IsNull()) {
+        TopoDS_Shape gs = model->shape[gb];
+        if (const Body* bb = model->body(gb); bb && bb->place.Form() != gp_Identity) gs = gs.Moved(TopLoc_Location(bb->place));
+        for (TopExp_Explorer ex(gs, TopAbs_VERTEX); ex.More(); ex.Next()) {
+          const gp_Pnt v = BRep_Tool::Pnt(TopoDS::Vertex(ex.Current()));
+          const gp_Vec dv(sd->A, v);
+          const double along = dv.Dot(gp_Vec(sd->d)), off = dv.Dot(gp_Vec(sd->n));
+          if (along < -50 || along > sd->L + 50 || std::abs(off) > 400) continue;
+          g = std::min(g, off);
+        }
+      }
+      if (g > 1e17) g = -(cf.p("gy", 15) + L.gt);  // no glass left on this side: where it would be
+      sfHasGlass = true;
+      // the sheet's face at g + D along the way in, measured from the side's line
+      target = g + D - gp_Vec(sd->A, O).Dot(gp_Vec(sd->n));
+      break;
+    }
+    if (!sfHasGlass) {
+      // not a curtain wall: the frontmost face point clicked
+      double front = 1e18;
+      for (const gp_Pnt& p : bpath) front = std::min(front, gp_Vec(O, p).Dot(gp_Vec(sfIn)));
+      target = front + D;
+    }
+  }
+  sfD = D;
+  // the corners on the sheet's face plane: moved along N until they are at the depth wanted along the way in
+  const double k = gp_Vec(N).Dot(gp_Vec(sfIn));
+  QVector<gp_Pnt> corners;
+  for (const QPointF& c : cs) {
+    gp_Pnt P = O.Translated(gp_Vec(x) * c.x() + gp_Vec(y) * c.y());
+    const double now = gp_Vec(O, P).Dot(gp_Vec(sfIn));
+    if (std::abs(k) > 0.2) P.Translate(gp_Vec(N) * ((target - now) / k));
+    corners.push_back(P);
+  }
+  bpath = corners;
+  bplane.n = N;
+  sfN.clear();
+  finishBuild(false);
+  return true;
 }

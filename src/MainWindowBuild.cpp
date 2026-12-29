@@ -2254,10 +2254,20 @@ void MainWindow::fillToolSettings() {
     case Tool::Panel:
     case Tool::Sheet: {
       QString pre = t == Tool::Panel ? "acp." : "sheet.";
-      tchoice("วิธีวาง", pre + "mode", {"คลิก 4 มุมในกรอบ (ได้แผ่นเต็มกรอบ)", "คลิกวางตามขนาด", "วาดหน้าตัดตามเส้นแคด → 3D"}, {1, 0, 2}, true);
-      const int mode = int(std::lround(view->tp.value(pre + "mode")));
+      tchoice("วิธีวาง", pre + "mode", {"คลิกผิวด้านใน 4 ด้านของช่อง (คิดระนาบให้)", "คลิก 4 มุมในกรอบ (ได้แผ่นเต็มกรอบ)", "คลิกวางตามขนาด", "วาดหน้าตัดตามเส้นแคด → 3D"}, {3, 1, 0, 2}, true);
+      const int mode = int(std::lround(view->tp.value(pre + "mode", 3)));
       tnum("ความหนา", pre + "t", 0.3, 50, 2, mm);
-      if (mode == 1) {
+      if (mode == 3) {
+        tnum("หน้าแผ่นห่างจากหน้ากระจก (+ ถอยเข้าใน)", pre + "gf", -500, 2000, 1, mm);
+        tnum("ระยะห่างจากกรอบ (รอบตัว)", pre + "gap", 0, 500, 1, mm);
+        tcheck("พับปีก (ตามค่าปีกด้านล่าง)", pre + "fold4");
+        QLabel* i = new QLabel("คลิกที่ผิวด้านในของช่อง 4 ด้าน คลิกตรงไหนของผิวก็ได้: ผิวข้างเสาซ้าย-ขวา ผิวบนทรานซัมล่าง ผิวล่างทรานซัมบน "
+                               "(หรือผิวคาน) ลำดับไหนก็ได้ · ได้แผ่นเต็มช่องตามระนาบของช่องเอง ช่องเอียงก็ได้ · "
+                               "หน้าแผ่นอยู่ห่างหน้ากระจกของผนังตามที่ตั้ง (0 = แนวเดียวกับหน้ากระจก) · แก้ระยะทีหลังได้ที่แผ่น");
+        i->setObjectName("muted");
+        i->setWordWrap(true);
+        form->addRow(i);
+      } else if (mode == 1) {
         tnum("ระยะห่างจากกรอบ (รอบตัว)", pre + "gap", 0, 500, 1, mm);
         tnum("ถอยลึกจากหน้ากรอบ", pre + "in", -500, 500, 1, mm);
         tcheck("พับปีก (ตามค่าปีกด้านล่าง)", pre + "fold4");
@@ -3220,12 +3230,14 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         pnum("เยื้องปลายตามแนว", "supportB", 0,-1e6,1e6,2,mm);
       }
       // clear sections, each folds away (remembered while the program runs)
-      static QSet<QString> shut;
+      // sections stay folded until clicked open (the one for what was just clicked on the wall opens by itself),
+      // and stay as they were left
+      static QSet<QString> shut, opened;
       bool inBox = false;
       auto head = [&](const QString& title, const QString& key) {
         if (!inBox) propsLay->addLayout(form);
         inBox = true;
-        const bool open = !shut.contains(key);
+        const bool open = key.startsWith("cw.pick") ? !shut.contains(key) : opened.contains(key);
         QToolButton* b = new QToolButton;
         b->setText(title);
         b->setCheckable(true);
@@ -3244,8 +3256,8 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
         connect(b, &QToolButton::toggled, box, [b, box, key](bool on) {
           box->setVisible(on);
           b->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
-          if (on) shut.remove(key);
-          else shut.insert(key);
+          if (on) shut.remove(key), opened.insert(key);
+          else shut.insert(key), opened.remove(key);
         });
         propsLay->addWidget(b);
         propsLay->addWidget(box);
@@ -4007,6 +4019,14 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
       pnum("กว้าง (ด้านหน้า)", "w", 600, 10, 1e5, 1, mm);
       pnum("สูง (ด้านหน้า)", "h", 1200, 10, 1e5, 1, mm);
       pnum("ความหนา", "t", sheet ? 1.5 : 4, 0.3, 50, 2, mm);
+      if (f.P.contains("gf")) {
+        // placed in an opening by its faces: slide it in or out, keeping its distance from the wall's glass
+        num2("หน้าแผ่นห่างจากหน้ากระจก (+ ถอยเข้าใน)", f.p("gf"), -500, 2000, 1, mm, [](Feature& g, double v) {
+          const gp_Vec in(g.p("gfx"), g.p("gfy"), g.p("gfz", 0));
+          if (in.Magnitude() > 0.5) g.pl.o.Translate(in.Normalized() * (v - g.p("gf")));
+          g.P["gf"] = v;
+        });
+      }
       static const char* side[] = {"ปีกล่าง", "ปีกขวา", "ปีกบน", "ปีกซ้าย"};
       for (int i = 0; i < 4; ++i) {
         QString key = QString("e%1").arg(i);

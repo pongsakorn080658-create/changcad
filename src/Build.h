@@ -76,6 +76,11 @@ QVector<QVector<gp_Pnt>> planeLoops(const TopoDS_Shape& s, const gp_Pln& pln);
 // a sheet filling a frame from its corners clicked (4, or 2 opposite): the plane facing the viewer (eye: the view
 // direction), the rectangle inside the corners less gap all round, pushed back by inset. pl.o is its lower left corner.
 bool panelInFrame(const QVector<gp_Pnt>& pts, const gp_Dir& fallback, const gp_Dir& eye, double gap, double inset, Plane3& pl, double& W, double& H);
+// an opening from a point clicked on each of the 4 faces round it (with the faces' normals): the plane square to them
+// facing the viewer (N; x across, y up it), the opening's corners in that plane from pts[0], and its middle (cx, cy).
+// Empty when it works, else why not (in Thai, for the status line).
+QString openingFromFaces(const QVector<gp_Pnt>& pts, const QVector<gp_Dir>& ns, const gp_Dir& eye, gp_Dir& N, gp_Dir& x, gp_Dir& y,
+                         QVector<QPointF>& corners, double& cx, double& cy);
 
 // ---- openings (ตัดเจาะ)
 // the cutting solid of a Cut step: its drawing pushed from `front` mm in front of the face to `back` mm behind it

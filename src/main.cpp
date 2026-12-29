@@ -2088,6 +2088,36 @@ static int selftest(const QString& outDir) {
         const bool fit = Build::panelInFrame(corners, gp_Dir(0, 1, 0), gp_Dir(0, 1, 0), 2, 0, pp, W, H);
         check(fit && std::abs(W - 1196) < 0.01 && std::abs(H - 1996) < 0.01 && pp.n.Y() < -0.99 && pp.o.Distance(gp_Pnt(1002, 0, 502)) < 0.01,
               QString("sheet in frame: %1 x %2 at %3,%4,%5 facing %6").arg(W).arg(H).arg(pp.o.X()).arg(pp.o.Y()).arg(pp.o.Z()).arg(pp.n.Y()));
+        {
+          // the same opening by a point anywhere on each face round it (any order, faces' normals either way),
+          // seen from outside (looking into the building at +y): the sheet faces out, fills between the faces
+          const QVector<gp_Pnt> fp{gp_Pnt(1000, 30, 1500), gp_Pnt(1300, 20, 2500), gp_Pnt(2200, 50, 900), gp_Pnt(1600, 40, 500)};
+          const QVector<gp_Dir> fn{gp_Dir(1, 0, 0), gp_Dir(0, 0, 1), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1)};
+          gp_Dir N, x, y;
+          QVector<QPointF> cs;
+          double cx = 0, cy = 0;
+          const QString why = Build::openingFromFaces(fp, fn, gp_Dir(0, 1, 0), N, x, y, cs, cx, cy);
+          QVector<gp_Pnt> c3;
+          double x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+          for (const QPointF& c : cs) {
+            const gp_Pnt P = fp[0].Translated(gp_Vec(x) * c.x() + gp_Vec(y) * c.y());
+            c3.push_back(P.Translated(gp_Vec(0, -P.Y(), 0)));
+            x0 = std::min(x0, P.X()), x1 = std::max(x1, P.X()), z0 = std::min(z0, P.Z()), z1 = std::max(z1, P.Z());
+          }
+          Plane3 fq;
+          double fw = 0, fh = 0;
+          const bool ok4 = why.isEmpty() && Build::panelInFrame(c3, N, gp_Dir(0, 1, 0), 2, 0, fq, fw, fh);
+          // a face clicked twice on the same side cannot close an opening
+          QVector<gp_Pnt> bad = fp;
+          QVector<gp_Dir> badn = fn;
+          bad[2] = gp_Pnt(1000, 30, 1800), badn[2] = gp_Dir(1, 0, 0);
+          gp_Dir N2, x2, y2;
+          const QString why2 = Build::openingFromFaces(bad, badn, gp_Dir(0, 1, 0), N2, x2, y2, cs, cx, cy);
+          check(ok4 && N.Y() < -0.99 && std::abs(x0 - 1000) < 0.01 && std::abs(x1 - 2200) < 0.01 && std::abs(z0 - 500) < 0.01 &&
+                    std::abs(z1 - 2500) < 0.01 && std::abs(fw - 1196) < 0.01 && std::abs(fh - 1996) < 0.01 && !why2.isEmpty(),
+                QString("sheet by the 4 faces round an opening: x %1..%2 z %3..%4, sheet %5 x %6, facing %7; same face twice refused: %8")
+                    .arg(x0).arg(x1).arg(z0).arg(z1).arg(fw).arg(fh).arg(N.Y()).arg(!why2.isEmpty()));
+        }
       }
       {
         // bays: equal, or full bays of the spacing with the rest at both ends / the first / the last; a side of its own

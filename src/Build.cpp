@@ -4719,6 +4719,60 @@ static double polyArea(const QVector<QPointF>& p) {
   return a / 2;
 }
 
+QString openingFromFaces(const QVector<gp_Pnt>& pts, const QVector<gp_Dir>& ns, const gp_Dir& eye, gp_Dir& N, gp_Dir& x, gp_Dir& y,
+                         QVector<QPointF>& cs, double& cx, double& cy) {
+  cs.clear();
+  cx = cy = 0;
+  if (pts.size() != 4 || ns.size() != 4) return "ต้องคลิก 4 ผิว";
+  // square to the faces clicked (two of them across each other), towards the viewer
+  gp_Vec nv;
+  double best = 0;
+  for (int i = 0; i < 4; ++i)
+    for (int j = i + 1; j < 4; ++j) {
+      const gp_Vec c = gp_Vec(ns[i]).Crossed(gp_Vec(ns[j]));
+      if (c.Magnitude() > best) best = c.Magnitude(), nv = c;
+    }
+  if (best < 0.5) return "ผิวที่คลิกขนานกันหมด · คลิกผิวข้างเสาสองข้าง และผิวทรานซัม / คานบน-ล่าง";
+  N = gp_Dir(nv);
+  if (N.Dot(eye) > 0) N.Reverse();
+  if (std::abs(N.Z()) < 0.9) {
+    y = gp_Dir(gp_Vec(0, 0, 1) - gp_Vec(N) * N.Z());
+    x = y.Crossed(N);
+  } else {
+    x = gp_Dir(gp_Vec(1, 0, 0) - gp_Vec(N) * N.X());
+    y = N.Crossed(x);
+  }
+  const gp_Pnt O = pts[0];
+  struct L2 { double nx, ny, c, a; };  // n·q = c, n into the opening; a: n's angle
+  QVector<L2> ls;
+  QVector<QPointF> q2;
+  for (const gp_Pnt& p : pts) {
+    const gp_Vec d(O, p);
+    q2.push_back(QPointF(d.Dot(gp_Vec(x)), d.Dot(gp_Vec(y))));
+    cx += q2.last().x() / 4, cy += q2.last().y() / 4;
+  }
+  for (int i = 0; i < 4; ++i) {
+    double nx = gp_Vec(ns[i]).Dot(gp_Vec(x)), ny = gp_Vec(ns[i]).Dot(gp_Vec(y));
+    const double m = std::hypot(nx, ny);
+    if (m < 0.3) return "ผิวที่คลิกเป็นผิวหน้า (ขนานกับแผ่น) · คลิกผิวด้านข้างที่ล้อมช่อง";
+    nx /= m, ny /= m;
+    double c = nx * q2[i].x() + ny * q2[i].y();
+    if (nx * cx + ny * cy < c) nx = -nx, ny = -ny, c = -c;  // the opening's middle on the inner side
+    ls.push_back({nx, ny, c, std::atan2(ny, nx)});
+  }
+  std::sort(ls.begin(), ls.end(), [](const L2& a, const L2& b) { return a.a < b.a; });
+  for (int i = 0; i < 4; ++i) {
+    const L2 &a = ls[i], &b = ls[(i + 1) % 4];
+    const double det = a.nx * b.ny - a.ny * b.nx;
+    if (std::abs(det) < 0.2) return "ต้องเป็นผิว 4 ด้านที่ล้อมช่อง (ซ้าย ล่าง ขวา บน) · คลิกใหม่";
+    cs.push_back(QPointF((a.c * b.ny - b.c * a.ny) / det, (a.nx * b.c - b.nx * a.c) / det));
+  }
+  for (const QPointF& c : cs)
+    for (const L2& l : ls)
+      if (l.nx * c.x() + l.ny * c.y() < l.c - 1) return "ผิวที่คลิกไม่ได้ล้อมช่องเดียวกัน · คลิกใหม่ 4 ด้านของช่องเดียว";
+  return QString();
+}
+
 bool panelInFrame(const QVector<gp_Pnt>& pts, const gp_Dir& fallback, const gp_Dir& eye, double gap, double inset, Plane3& pl, double& W, double& H) {
   if (pts.size() < 2) return false;
   // the plane of the corners, facing the viewer

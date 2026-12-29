@@ -493,6 +493,13 @@ private:
   gp_Pnt mvBase, mvLast;
   // building tools: points clicked so far (3D) and the plane they are on
   QVector<gp_Pnt> bpath;
+  // sheet by the faces round an opening: the face normals clicked (with their points in bpath), and once worked out
+  // the way into the building and how far the sheet's face stands behind the glass's face
+  QVector<gp_Dir> sfN;
+  gp_Dir sfIn{0, 1, 0};
+  double sfD = 0;
+  bool sfHasGlass = false;
+  bool sheetFace(const Hit& h, const QPoint& pos);
   Plane3 bplane;
   int weldFirst = 0;
   int dropBody = 0;

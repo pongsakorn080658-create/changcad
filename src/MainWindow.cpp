@@ -295,15 +295,10 @@ const QVector<Ws>& allWorkspaces() {
         {"glass", "กระจก", Tool::Glass, true, ""},
         {"doorset", "ชุดประตูหน้าต่าง", Tool::DoorWin, true, ""},
         {"divide", "แบ่งช่อง", Tool::Divide, true, ""},
-        {"acp", "คอมโพสิต", Tool::Panel, true, ""},
-        {"sheet", "แผ่นชีท", Tool::Sheet, true, ""},
-        {"clad", "หุ้มคอมโพสิต", Tool::Clad, true, ""},
         {"notch", "บาก", Tool::Notch, true, ""},
         {"drill", "เจาะรู", Tool::Drill, true, ""},
         {"plate", "เพลท", Tool::Plate, true, ""},
         {"reinf", "เหล็กเสริม", Tool::Reinf, true, ""},
-        {"arm", "ขาเหล็ก", Tool::Arm, true, ""},
-        {"cutaround", "ตัดหลบ", Tool::CutAround, true, ""},
         {"angle", "เหล็กฉาก", Tool::Select, false, "เหล็กฉากยึดใช้งานทั่วไป รูกลมหรือสลอต พร้อมแบบผลิต · มาในรอบถัดไป"},
         {"wind", "ตรวจแรงลม", Tool::Wind, true, ""},
         {"cutlist", "รายการผลิต", Tool::CutList, true, ""}}},
@@ -2622,6 +2617,21 @@ void MainWindow::toast(const QString& s, bool error) {
 // ---------------------------------------------------------------- panels
 void MainWindow::fillTree() {
   QSignalBlocker block(tree);
+  // groups stay folded until clicked open, and stay as they were left when the tree is made again
+  static QSet<QString> open;
+  {
+    std::function<void(QTreeWidgetItem*, const QString&)> keep = [&](QTreeWidgetItem* it, const QString& path) {
+      for (int i = 0; i < it->childCount(); ++i) {
+        QTreeWidgetItem* c = it->child(i);
+        if (c->childCount() == 0) continue;
+        const QString key = path + "/" + c->text(0).section(" (", 0, 0);
+        if (c->isExpanded()) open.insert(key);
+        else open.remove(key);
+        keep(c, key);
+      }
+    };
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) keep(tree->topLevelItem(i), tree->topLevelItem(i)->text(0).section(" (", 0, 0));
+  }
   tree->clear();
   QTreeWidgetItem* bodies = new QTreeWidgetItem(tree, {QString("ชิ้นงาน (%1)").arg(model.bodies.size())});
   bodies->setFlags(Qt::ItemIsEnabled);
@@ -2679,7 +2689,23 @@ void MainWindow::fillTree() {
     it->setData(0, Qt::UserRole + 1, f.id);
     if (f.id == selFeature) it->setSelected(true);
   }
-  tree->expandAll();
+  // the top headings open; a group opens when remembered open or when it holds the part picked
+  std::function<void(QTreeWidgetItem*, const QString&)> unfold = [&](QTreeWidgetItem* it, const QString& path) {
+    for (int i = 0; i < it->childCount(); ++i) {
+      QTreeWidgetItem* c = it->child(i);
+      if (c->childCount() == 0) continue;
+      const QString key = path + "/" + c->text(0).section(" (", 0, 0);
+      bool want = open.contains(key);
+      for (int k = 0; k < c->childCount() && !want; ++k) want = c->child(k)->isSelected();
+      c->setExpanded(want);
+      unfold(c, key);
+    }
+  };
+  for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+    QTreeWidgetItem* t = tree->topLevelItem(i);
+    t->setExpanded(true);
+    unfold(t, t->text(0).section(" (", 0, 0));
+  }
 }
 
 void MainWindow::fillTimeline() {
