@@ -3371,6 +3371,38 @@ void MainWindow::fillBuildProps(const Feature& f, QFormLayout*& form) {
           toolRow({{"ทำเป็นเสาย่อยเฉพาะช่องนี้ (แล้วยืดได้)", [this, act, us, uz] {
                       act([this, us, uz](Feature& g, QString* w) { return Build::curtainUprightToCell(g, model, us, uz, w); });
                     }}});
+          // this mullion's own ends: cut it to sit on the beam under it / stop under the one over it, or levels by hand
+          int msd = -1, mk = -1;
+          if (!L.unit && Build::mullionAt(L, us, msd, mk) && std::abs(us - (L.sides[msd].s + L.sides[msd].pos[mk])) <= L.wM / 2 + 8) {
+            const double base = Build::curtainBase(f), lo = L.mullLo(msd, mk), hi = L.mullHi(msd, mk);
+            const bool own = L.mendAt(msd, mk) != nullptr;
+            info(QString("ปลายเสาต้นนี้: ล่าง %1 · บน %2 · ยาว %3 มม.%4 · คลิกเสาตรงเหนือคานแล้วกด \"นั่งบนคาน\" โปรแกรมหาคาน / พื้นใต้จุดที่คลิกเอง")
+                     .arg(Build::levelText(lo + base), Build::levelText(hi + base))
+                     .arg(hi - lo, 0, 'f', 0)
+                     .arg(own ? " (ตั้งเฉพาะต้นนี้)" : " (ตามผนัง)"));
+            auto sup = [this, act, us, uz](bool bottom) {
+              return [this, act, us, uz, bottom] {
+                act([this, us, uz, bottom](Feature& g, QString* w) { return Build::curtainMullToSupport(g, model, us, uz, bottom, w); });
+              };
+            };
+            toolRow({{"ตัดล่าง: นั่งบนคาน / พื้นที่อยู่ใต้", sup(true)}, {"ตัดบน: ชนใต้คานที่อยู่เหนือ", sup(false)}});
+            num2("ปลายล่างเสาต้นนี้ (ระดับ)", lo + base, -1e5, 1e5, 0, mm, [this, us, base](Feature& g, double v) {
+              QString w;
+              if (!Build::curtainMullEnds(g, model, us, v - base, NAN, &w)) toast(w, true);
+            });
+            num2("ปลายบนเสาต้นนี้ (ระดับ)", hi + base, -1e5, 1e5, 0, mm, [this, us, base](Feature& g, double v) {
+              QString w;
+              if (!Build::curtainMullEnds(g, model, us, NAN, v - base, &w)) toast(w, true);
+            });
+            if (own)
+              toolRow({{"คืนปลายเสาต้นนี้ตามผนัง", [this, act, us] {
+                          act([this, us](Feature& g, QString* w) {
+                            const bool ok = Build::curtainMullEnds(g, model, us, NAN, NAN, w);
+                            if (ok && w) *w = "ปลายเสาต้นนี้กลับไปตามผนังแล้ว";
+                            return ok;
+                          });
+                        }}});
+          }
         }
         toolRow({{"ลบเสานี้", [this, setDirect, us, uz] {
                     QString w;

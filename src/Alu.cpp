@@ -1600,13 +1600,17 @@ QVector<Piece> pieces(const Model& m) {
       for (int k = 0; k < nl; ++k) {
         double z0 = c.levels[k], z1 = k + 1 < nl ? c.levels[k + 1] : c.H;
         if (!unit) {
-          // the bottom / top piece runs on past the end transoms when set
-          if (k == 0) z0 -= c.me0;
-          if (k + 1 == nl) z1 += c.me1;
+          const double l0 = z0, l1 = z1;
           // each mullion on its own (its bracket holes may differ); the same ones come together in the list
           for (int i = 0; i < c.sides.size(); ++i)
             for (int q = 0; q < c.sides[i].pos.size(); ++q) {
               if (!c.sides[i].mull[q]) continue;
+              // the bottom / top piece runs on past the end transoms when set; a mullion's own ends (cut to sit on a
+              // beam) cut its pieces short, and a piece it no longer reaches is not made
+              const double mLo = c.mullLo(i, q), mHi = c.mullHi(i, q);
+              z0 = k == 0 ? mLo : std::max(l0, mLo);
+              z1 = k + 1 == nl ? mHi : std::min(l1, mHi);
+              if (z1 - z0 < 1) continue;
               piece("", ms, pm.kgm, z1 - z0, 1);
               raw.last().holes = boltHoles(i, q, z0, z1, 0, c.dM);
               // the transoms coming in at its sides on this piece (both bays), drawn on its fab sheet
@@ -1637,6 +1641,9 @@ QVector<Piece> pieces(const Model& m) {
                 piece("ฝาครอบ cover cap (มัลเลียน)", capSpec, secProps(capSpec, m).kgm, g1 - g0, 1);
               }
             }
+          // the wall's ends again (for the corner posts below)
+          z0 = k == 0 ? l0 - c.me0 : l0;
+          z1 = k + 1 == nl ? l1 + c.me1 : l1;
         } else if (mf) {
           piece("มัลเลียนยูนิต ตัวผู้ · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, male);
           piece("มัลเลียนยูนิต ตัวเมีย · " + libLabel(ms), ms, pm.kgm / 2, z1 - z0 - c.ug, female);

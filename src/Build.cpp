@@ -28,6 +28,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBndLib.hxx>
+#include <QSet>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -1190,6 +1191,16 @@ CwLayout curtainLayout(const Feature& f, const Model& m) {
   if (!c.unit) {
     c.me0 = std::max(0.0, f.p("me0", 0));
     c.me1 = std::max(0.0, f.p("me1", 0));
+    for (const QString& part : f.s("mend").split(';', Qt::SkipEmptyParts)) {
+      const QStringList q = part.split('|');
+      if (q.size() < 4) continue;
+      CwLayout::MEnd e;
+      e.side = q[0].toInt();
+      e.x = q[1].toDouble();
+      e.lo = q[2] == "-" ? NAN : q[2].toDouble();
+      e.hi = q[3] == "-" ? NAN : q[3].toDouble();
+      c.mends.push_back(e);
+    }
   }
   c.gy = f.p("gy", 15);
   c.gc = std::max(0.0, f.p("gc", 6));
@@ -1383,6 +1394,21 @@ double CwLayout::transomTo(const CwSide& S, int k) const {
   return k + 2 == S.pos.size() && S.c1 && corner == 2 ? S.L - S.cp1 : s1 - wM / 2;
 }
 
+const CwLayout::MEnd* CwLayout::mendAt(int side, int k) const {
+  if (side < 0 || side >= sides.size() || k < 0 || k >= sides[side].pos.size()) return nullptr;
+  for (const MEnd& e : mends)
+    if (e.side == side && std::abs(e.x - sides[side].pos[k]) < 3) return &e;
+  return nullptr;
+}
+double CwLayout::mullLo(int side, int k) const {
+  const MEnd* e = mendAt(side, k);
+  return e && !std::isnan(e->lo) ? e->lo : -me0;
+}
+double CwLayout::mullHi(int side, int k) const {
+  const MEnd* e = mendAt(side, k);
+  return e && !std::isnan(e->hi) ? e->hi : H + me1;
+}
+
 QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
   QVector<Brk> out;
   if (unit || side < 0 || side >= sides.size()) return out;
@@ -1444,7 +1470,8 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
     b.bb = std::max({b.bb, bo + bd, b.bt + 10});
     b.na = std::clamp(b.na, 1, 6), b.nt = std::clamp(b.nt, 1, 4);
     const double h = b.bh;
-    const double lo = -me0, hi = std::max(lo, H + me1 - h);
+    const double mLo = post ? -me0 : mullLo(side, k), mHi = post ? H + me1 : mullHi(side, k);
+    const double lo = mLo, hi = std::max(lo, mHi - h);
     auto clear = [&](double z) {
       for (const auto& r : busy)
         if (z < r.second && z + h > r.first) return false;
@@ -1454,6 +1481,8 @@ QVector<CwLayout::Brk> CwLayout::bracketsAt(int side, int k) const {
     // mirrors the bottom (over the head on the mullions' extension)
     const double zl = lv < brkF.size() ? brkF[lv] : 0;
     double want = dir == 0 ? zl + bz - h : dir == 1 ? zl - bz : b.kind == 2 ? brkZ[lv] : brkZ[lv] + bh - h;
+    // a mullion cut short (set by hand): the brackets of the levels it no longer reaches go
+    if (!post && mendAt(side, k) && (want + h < mLo - 50 || want > mHi + 50)) continue;
     want = std::clamp(want, lo, hi);
     double best = want;
     if (!clear(want)) {
@@ -2502,7 +2531,7 @@ bool curtainReinf(const Feature& f, const Model& m, double s, double z, const Re
       if (!hollowOf(lm, hole)) return fail("หน้าตัดมัลเลียนนี้ตัน ไม่มีช่องให้ใส่เหล็กเสริม");
       const QString spec = reinfSpec(o, hole.width(), hole.height(), true);
       if (spec.isEmpty()) return fail("ช่องในมัลเลียนเล็กเกินไปสำหรับระยะเผื่อนี้");
-      const double zLo = c.unit ? 0 : -c.me0, zHi = c.unit ? c.H : c.H + c.me1;
+      const double zLo = c.unit ? 0 : c.mullLo(i, k), zHi = c.unit ? c.H : c.mullHi(i, k);
       const gp_Pnt A = S.A.Translated(gp_Vec(S.d) * S.pos[k] + gp_Vec(Z) * zLo), B = A.Translated(gp_Vec(Z) * (zHi - zLo));
       out = Feature();
       out.type = FT::Member;
@@ -3614,6 +3643,119 @@ int mullionKind(const CwLayout& L, int side, int line) {
   return 0;
 }
 
+// ---- one mullion's own ends: stored by side and place along it ("side|x|lo|hi", "-" = as the wall)
+static bool setMullEnds(Feature& f, const CwLayout& c, int sd, int k, double lo, double hi) {
+  const double x = c.sides[sd].pos[k];
+  QStringList keep;
+  for (const QString& part : f.s("mend").split(';', Qt::SkipEmptyParts)) {
+    const QStringList q = part.split('|');
+    if (q.size() >= 4 && q[0].toInt() == sd && std::abs(q[1].toDouble() - x) < 3) continue;
+    keep << part;
+  }
+  auto num = [](double v) { return std::isnan(v) ? QString("-") : QString::number(v, 'f', 1); };
+  if (!std::isnan(lo) || !std::isnan(hi)) keep << QString("%1|%2|%3|%4").arg(sd).arg(x, 0, 'f', 3).arg(num(lo), num(hi));
+  if (keep.isEmpty()) f.S.remove("mend");
+  else f.S["mend"] = keep.join(';');
+  return true;
+}
+
+bool curtainMullEnds(Feature& f, const Model& m, double s, double lo, double hi, QString* what) {
+  auto fail = [&](const QString& w) {
+    if (what) *what = w;
+    return false;
+  };
+  const CwLayout c = curtainLayout(f, m);
+  if (c.unit) return fail("ตั้งปลายเสาทีละต้นได้กับผนังสติ๊กเท่านั้น");
+  int sd = -1, k = -1;
+  if (!mullionAt(c, s, sd, k) || std::abs(s - (c.sides[sd].s + c.sides[sd].pos[k])) > c.wM / 2 + 8) return fail("ไม่พบมัลเลียนตรงนี้");
+  // one end given: the other stays as it is; neither: both back to the wall's
+  const CwLayout::MEnd* old = c.mendAt(sd, k);
+  if (old && !(std::isnan(lo) && std::isnan(hi))) {
+    if (std::isnan(lo)) lo = old->lo;
+    if (std::isnan(hi)) hi = old->hi;
+  }
+  const double l = std::isnan(lo) ? -c.me0 : lo, h = std::isnan(hi) ? c.H + c.me1 : hi;
+  if (h - l < 100) return fail("ปลายบนต้องสูงกว่าปลายล่างอย่างน้อย 100 มม.");
+  // the same as the wall's: nothing kept for that end
+  if (!std::isnan(lo) && std::abs(lo + c.me0) < 0.05) lo = NAN;
+  if (!std::isnan(hi) && std::abs(hi - c.H - c.me1) < 0.05) hi = NAN;
+  setMullEnds(f, c, sd, k, lo, hi);
+  if (what)
+    *what = QString("มัลเลียนด้าน %1 เส้นที่ %2: ปลายล่าง %3 · ปลายบน %4 · ยาว %5 มม.")
+                .arg(sd + 1)
+                .arg(k + 1)
+                .arg(levelText(l + curtainBase(f)), levelText(h + curtainBase(f)))
+                .arg(h - l, 0, 'f', 0);
+  return true;
+}
+
+bool curtainMullToSupport(Feature& f, const Model& m, double s, double z, bool bottom, QString* what) {
+  auto fail = [&](const QString& w) {
+    if (what) *what = w;
+    return false;
+  };
+  const CwLayout c = curtainLayout(f, m);
+  if (c.unit) return fail("ตั้งปลายเสาทีละต้นได้กับผนังสติ๊กเท่านั้น");
+  int sd = -1, k = -1;
+  if (!mullionAt(c, s, sd, k) || std::abs(s - (c.sides[sd].s + c.sides[sd].pos[k])) > c.wM / 2 + 8) return fail("ไม่พบมัลเลียนตรงนี้");
+  const CwSide& S = c.sides[sd];
+  const gp_Dir Z = f.pl.n;
+  const gp_Dir up = bottom ? gp_Dir(-gp_Vec(Z)) : Z;
+  const double reach = 8000;
+  const gp_Pnt at = S.A.Translated(gp_Vec(S.d) * S.pos[k]);
+  // the wall's own parts, the angles clamping it and the steel inside it are not what it sits on
+  QSet<int> mine{f.body, f.body2, f.body3};
+  for (const Feature& g : m.feats)
+    if (g.s("acw").toInt() == f.id || std::lround(g.p("host", 0)) == f.id) mine.insert(g.body);
+  Bnd_Box col;
+  for (double zz : {z, z + (bottom ? -reach : reach)})
+    for (double u : {-c.wM, c.wM})
+      for (double y : {-50.0, c.dM + 50})
+        col.Add(at.Translated(gp_Vec(S.d) * u + gp_Vec(S.n) * y + gp_Vec(Z) * zz));
+  double best = reach;
+  QString hitName;
+  for (auto it = m.shape.constBegin(); it != m.shape.constEnd(); ++it) {
+    if (mine.contains(it.key()) || it.value().IsNull()) continue;
+    const Body* bd = nullptr;
+    for (const Body& q : m.bodies)
+      if (q.id == it.key()) bd = &q;
+    if (bd && (!bd->visible || !m.bodyShown(*bd))) continue;
+    TopoDS_Shape sh = it.value();
+    if (bd && bd->place.Form() != gp_Identity) sh = sh.Moved(TopLoc_Location(bd->place));
+    Bnd_Box b;
+    BRepBndLib::Add(sh, b);
+    if (b.IsVoid() || b.IsOut(col)) continue;
+    IntCurvesFace_ShapeIntersector x;
+    x.Load(sh, 0.01);
+    // a few lines along the mullion through its footprint (its width across, its depth back from the wall line)
+    for (double u : {-0.35, 0.0, 0.35})
+      for (double y : {0.12, 0.5, 0.88}) {
+        const gp_Pnt p = at.Translated(gp_Vec(S.d) * (u * c.wM) + gp_Vec(S.n) * (y * c.dM) + gp_Vec(Z) * z);
+        x.Perform(gp_Lin(p, up), 0.0, best);
+        if (!x.IsDone()) continue;
+        for (int i = 1; i <= x.NbPnt(); ++i)
+          if (x.WParameter(i) < best) best = x.WParameter(i), hitName = bd ? bd->name : QString();
+      }
+  }
+  if (best >= reach)
+    return fail(bottom ? QString("ไม่พบคาน / พื้นใต้เสาตรงที่คลิก (ภายใน 8 ม.) · คลิกเสาตรงเหนือคาน แล้วกดอีกครั้ง")
+                       : QString("ไม่พบคาน / พื้นเหนือเสาตรงที่คลิก (ภายใน 8 ม.) · คลิกเสาตรงใต้คาน แล้วกดอีกครั้ง"));
+  const double e = bottom ? z - best : z + best;
+  const CwLayout::MEnd* old = c.mendAt(sd, k);
+  double lo = old ? old->lo : NAN, hi = old ? old->hi : NAN;
+  (bottom ? lo : hi) = e;
+  const double l = std::isnan(lo) ? -c.me0 : lo, h = std::isnan(hi) ? c.H + c.me1 : hi;
+  if (h - l < 100) return fail("ตัดแล้วเสาสั้นเกินไป (ต่ำกว่า 100 มม.)");
+  setMullEnds(f, c, sd, k, lo, hi);
+  if (what)
+    *what = QString("มัลเลียนด้าน %1 เส้นที่ %2 %3 %4 ที่ระดับ %5 · ยาว %6 มม.")
+                .arg(sd + 1)
+                .arg(k + 1)
+                .arg(bottom ? "นั่งบน" : "ชนใต้", hitName.isEmpty() ? QString("ชิ้นที่พบ") : hitName, levelText(e + curtainBase(f)))
+                .arg(h - l, 0, 'f', 0);
+  return true;
+}
+
 bool mullionAt(const CwLayout& L, double s, int& side, int& line) {
   double best = 1e18;
   side = line = -1;
@@ -4113,13 +4255,15 @@ static Parts curtain(const Feature& f, const Model& m) {
         pl.o = at;
         pl.n = Z;
         pl.x = xM;
-        pl.o = at.Translated(gp_Vec(Z) * zLo);
+        // its own ends (cut to sit on a beam by hand) or the wall's
+        const double mLo = c.mullLo(i, k), mHi = c.mullHi(i, k);
+        pl.o = at.Translated(gp_Vec(Z) * mLo);
         // made once, placed at each mullion (its own nose, or one added)
-        const TopoDS_Shape bar = instanced("mul:" + loopsKey(secM) + numKey({zHi - zLo, cm.nose, c.nose, c.gb}), pl.o, pl.x, gp_Dir(gp_Vec(Z).Crossed(gp_Vec(pl.x))), Z, [&] {
+        const TopoDS_Shape bar = mHi - mLo < 1 ? TopoDS_Shape() : instanced("mul:" + loopsKey(secM) + numKey({mHi - mLo, cm.nose, c.nose, c.gb}), pl.o, pl.x, gp_Dir(gp_Vec(Z).Crossed(gp_Vec(pl.x))), Z, [&] {
           TopoDS_Shape face = sectionFace(secM, pl);
           if (face.IsNull()) return TopoDS_Shape();
-          TopoDS_Shape b = BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (zHi - zLo)).Shape();
-          return cm.nose > 0.5 ? b : withNose(b, pl, gp_Vec(Z) * (zHi - zLo));
+          TopoDS_Shape b = BRepPrimAPI_MakePrism(face, gp_Vec(Z) * (mHi - mLo)).Shape();
+          return cm.nose > 0.5 ? b : withNose(b, pl, gp_Vec(Z) * (mHi - mLo));
         });
         if (!bar.IsNull()) frame.push_back(bar);
         // stick cover: the pressure plate and the cap over it, along the glass

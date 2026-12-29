@@ -267,6 +267,16 @@ struct CwLayout {
   // square); false when it doesn't end on a corner post there or ends on the post's side
   bool mitreReach(int side, int k, bool start, double ylo, double yhi, double& s, double* ang = nullptr) const;
   double me0 = 0, me1 = 0;         // the mullions run on past the bottom / top transom
+  // one mullion's own ends set by hand (cut to sit on a beam, or run on further): side, where along the side (s from
+  // its start), its bottom / top (wall z; NAN: as the wall)
+  struct MEnd {
+    int side = 0;
+    double x = 0, lo = NAN, hi = NAN;
+  };
+  QVector<MEnd> mends;
+  const MEnd* mendAt(int side, int k) const;
+  double mullLo(int side, int k) const;  // the mullion's bottom (wall z): -me0 unless set by hand
+  double mullHi(int side, int k) const;  // its top: H + me1 unless set by hand
   double gy = 15, gc = 6, gb = 12; // glass: back face in front of the mullion face; gap to the frame; the frame's middle web
   // stick system: 0 four-sided (glass bonded on the frame's nose, transoms notched so their nose meets the mullion's),
   // 1 stick cover (pressure plate + cover cap outside, gaskets; transoms butt the mullion sides unless notched)
@@ -530,6 +540,11 @@ TopoDS_Shape angleBracket(const gp_Pnt& heel, const gp_Dir& u1, const gp_Dir& u2
                           const QVector<AngleHole>& h1, const QVector<AngleHole>& h2);
 // the transom of a bay nearest a point of the wall (s along the whole wall, z up)
 bool curtainTransomAt(const Feature& f, const Model& m, double s, double z, int& side, int& bay, CwCut& cut);
+// a full-height mullion's own ends: lo / hi wall z (NAN keeps that end as it is); both NAN = both back to the wall's
+bool curtainMullEnds(Feature& f, const Model& m, double s, double lo, double hi, QString* what = nullptr);
+// cut a mullion to sit on what is under it (bottom = true: the top of the beam / slab below the point clicked at z) or
+// to stop under what is over it (the underside of the beam above); what tells what was found
+bool curtainMullToSupport(Feature& f, const Model& m, double s, double z, bool bottom, QString* what = nullptr);
 // move one transom (this bay, or this level in every bay) and / or give it its own profile; z1 = org and no profile undoes it
 void curtainSetTransom(Feature& f, int side, int bay, double org, double z1, const QString& prof, const CwTrOpt& opt = CwTrOpt());
 // a strip along the wall from (s0, z0) to (s1, z1), for showing a transom before it is made

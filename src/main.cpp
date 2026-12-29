@@ -13,6 +13,7 @@
 #include <QElapsedTimer>
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -918,6 +919,64 @@ static int selftest(const QString& outDir) {
                 Build::angleSizes().size() >= 20,
             QString("angles on a mullion: mullion %1/%2, slab top %3 bottom %4 face %5 (slab %6..%7, y from %8)%9")
                 .arg(side).arg(line).arg(top).arg(bot).arg(face).arg(sz0).arg(sz1).arg(sy0).arg(got));
+    }
+    // one mullion cut to sit on a beam under it (found by itself from the point clicked): only that mullion shorter,
+    // in the model, the piece list and its brackets; set back to the wall's ends
+    {
+      Model bm;
+      Feature w;
+      w.type = FT::Curtain;
+      w.pts = {{0, 0}, {4500, 0}};
+      w.h = 3500;
+      w.P["sp"] = 1500;
+      w.P["br"] = 1;
+      w.body = bm.addBody("cw", "alu_white");
+      w.body2 = bm.addBody("cw glass", "glass_clear");
+      w.body3 = bm.addBody("cw br", "steel");
+      w.id = bm.newId();
+      bm.feats.push_back(w);
+      Feature beam;
+      beam.type = FT::Slab;
+      beam.pl.o = gp_Pnt(1400, -100, 1300);
+      beam.th = 300;
+      beam.pts = {{0, 0}, {200, 0}, {200, 500}, {0, 500}};
+      beam.body = bm.addBody("คาน", "steel");
+      beam.id = bm.newId();
+      bm.feats.push_back(beam);
+      bm.rebuild();
+      const int br0 = Build::curtainLayout(bm.feats[0], bm).bracketsAt(0, 1).size();
+      Feature g = bm.feats[0];
+      QString w1;
+      const bool cut = Build::curtainMullToSupport(g, bm, 1500, 2000, true, &w1);
+      bm.feats[0] = g;
+      bm.rebuild();
+      const Build::CwLayout L = Build::curtainLayout(bm.feats[0], bm);
+      const double lo = L.mullLo(0, 1), other = L.mullLo(0, 2);
+      int shortOnes = 0, fullOnes = 0;
+      for (const Alu::Piece& p : Alu::pieces(bm))
+        if (p.spec.startsWith("MUL")) {
+          if (std::abs(p.len - 2200) < 0.5) shortOnes += p.qty;
+          if (std::abs(p.len - 3500) < 0.5) fullOnes += p.qty;
+        }
+      const int br1 = L.bracketsAt(0, 1).size();
+      // in the model: up a line through the mullion's side wall, the first aluminium is its new bottom
+      double first = -1;
+      if (bm.shape.contains(w.body) && !bm.shape[w.body].IsNull()) {
+        IntCurvesFace_ShapeIntersector x;
+        x.Load(bm.shape[w.body], 0.01);
+        x.Perform(gp_Lin(gp_Pnt(1500 - L.wM / 2 + 1, 75, -500), gp_Dir(0, 0, 1)), 0, 5000);
+        double best = 1e9;
+        if (x.IsDone())
+          for (int i = 1; i <= x.NbPnt(); ++i) best = std::min(best, x.WParameter(i));
+        first = best - 500;
+      }
+      Feature h = bm.feats[0];
+      QString w2;
+      const bool back = Build::curtainMullEnds(h, bm, 1500, NAN, NAN, &w2) && !h.S.contains("mend");
+      check(cut && std::abs(lo - 1300) < 0.5 && std::abs(other) < 0.5 && shortOnes == 1 && fullOnes == 3 && br1 < br0 && std::abs(first - 1300) < 1 && back,
+            QString("mullion cut to sit on a beam: %1 (bottom %2, next one %3), pieces 2200 × %4 / 3500 × %5, brackets %6→%7, "
+                    "model bottom %8, back to the wall %9")
+                .arg(w1).arg(lo).arg(other).arg(shortOnes).arg(fullOnes).arg(br0).arg(br1).arg(first).arg(back));
     }
     // curtain walls round a corner (one mullion, two mullions, a corner post), a sloped transom line, unit sill and gutter
     {
