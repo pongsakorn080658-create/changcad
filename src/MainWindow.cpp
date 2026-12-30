@@ -810,6 +810,7 @@ QWidget* MainWindow::buildHeader() {
   ex->addAction("IGES (.igs)", this, [this] { exportFile("iges"); });
   ex->addAction("STL (.stl) – พิมพ์ 3D", this, [this] { exportFile("stl"); });
   ex->addAction("AutoCAD / CAD · โซลิด 3 มิติ (.dxf) – ทำงานต่อได้ ตำแหน่งตรงเดิม", this, [this] { exportFile("dxfsolid"); });
+  ex->addAction("SketchUp · ส่วนเสริม ChangCAD (.ccsu) – กลุ่ม + Tag ตามชนิด หน้าตัดดันดึงต่อได้", this, [this] { exportFile("ccsu"); });
   ex->addAction("SketchUp · COLLADA (.dae) – ชิ้นละกลุ่ม เป็นโซลิด", this, [this] { exportFile("dae"); });
   ex->addAction("SketchUp Pro · DXF ผิว 3 มิติ (.dxf)", this, [this] { exportFile("dxf3d"); });
   ex->addAction("OBJ + วัสดุ (.obj)", this, [this] { exportFile("obj"); });
@@ -2273,7 +2274,7 @@ void MainWindow::importPath(const QString& path) {
 }
 
 void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
-  static const QMap<QString, QPair<QString, QString>> F{{"ifc", {"ifc", "IFC4 (*.ifc)"}}, {"dae", {"dae", "SketchUp COLLADA (*.dae)"}}, {"dxf3d", {"dxf", "DXF 3 มิติ (*.dxf)"}}, {"dxfsolid", {"dxf", "DXF โซลิด 3 มิติ (*.dxf)"}}, {"step", {"step", "STEP (*.step *.stp)"}}, {"iges", {"igs", "IGES (*.igs *.iges)"}},
+  static const QMap<QString, QPair<QString, QString>> F{{"ifc", {"ifc", "IFC4 (*.ifc)"}}, {"dae", {"dae", "SketchUp COLLADA (*.dae)"}}, {"ccsu", {"ccsu", "ChangCAD สำหรับ SketchUp (*.ccsu)"}}, {"dxf3d", {"dxf", "DXF 3 มิติ (*.dxf)"}}, {"dxfsolid", {"dxf", "DXF โซลิด 3 มิติ (*.dxf)"}}, {"step", {"step", "STEP (*.step *.stp)"}}, {"iges", {"igs", "IGES (*.igs *.iges)"}},
                                                        {"stl", {"stl", "STL (*.stl)"}},           {"obj", {"obj", "OBJ (*.obj)"}},
                                                        {"glb", {"glb", "glTF Binary (*.glb)"}},  {"brep", {"brep", "BREP (*.brep)"}}};
   auto it = F.find(fmtName);
@@ -2292,13 +2293,31 @@ void MainWindow::exportFile(const QString& fmtName, bool selectedOnly) {
   if (ok && fmtName == "dxfsolid")
     toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() + QString(" · โซลิด %1 ชิ้น").arg(FileIO::lastSolids) +
           (FileIO::lastMeshed ? QString(" (ผิวที่ไม่ปิดเป็นก้อน %1 ชิ้นส่งเป็น 3D Face)").arg(FileIO::lastMeshed) : QString()) +
-          " · เปิดใน AutoCAD ได้เลย แก้ต่อด้วย UNION / SUBTRACT / SLICE / PRESSPULL ได้ · หน่วยมิลลิเมตร");
-  else if (ok && fmtName == "dae")
+          " · เลเยอร์ตามชนิด (AL-MULLION, AL-TRANSOM, GLASS, STEEL-BRACKET ...) ชิ้นงานละ GROUP · เปิดใน AutoCAD ได้เลย แก้ต่อด้วย "
+          "UNION / SUBTRACT / SLICE / PRESSPULL ได้ · หน่วยมิลลิเมตร");
+  else if (ok && fmtName == "ccsu") {
+    // the extension that reads it, next to it (installed once in SketchUp)
+    const QString rbz = QFileInfo(path).absolutePath() + "/ChangCAD-SketchUp.rbz";
+    QString e2;
+    const bool ext = MeshImport::writeSketchUpExtension(rbz, &e2);
+    QMessageBox::information(this, "ส่งไป SketchUp",
+                             QString("ส่งออกแล้ว: %1\n\n").arg(QFileInfo(path).fileName()) +
+                                 (ext ? QString("ส่วนเสริม ChangCAD-SketchUp.rbz อยู่โฟลเดอร์เดียวกัน\n\n") : "บันทึกส่วนเสริมไม่ได้: " + e2 + "\n\n") +
+                                 "ครั้งแรกครั้งเดียว: SketchUp › Extensions › Extension Manager › Install Extension › เลือก ChangCAD-SketchUp.rbz "
+                                 "(เครื่องบริษัทอาจต้องให้ IT อนุญาต)\n\n"
+                                 "นำเข้า: File › Import › เลือกชนิดไฟล์ ChangCAD (*.ccsu)\n"
+                                 "• ชิ้นงานละกลุ่ม ในนั้นแต่ละท่อนเป็นกลุ่มของตัวเอง\n"
+                                 "• Tag แยกตามชนิด: มัลเลียน ทรานซัม กระจก เหล็กฉากยึด น็อต-พุก ...\n"
+                                 "• หน้าตัดปลายท่อนเป็นหน้าเดียวมีรูกลวง ดับเบิลคลิกเข้ากลุ่มแล้ว Push/Pull ยืดต่อได้\n"
+                                 "• ตำแหน่งตรงกับในงาน หน่วยมิลลิเมตร");
+  } else if (ok && fmtName == "dae")
     toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
-          " · แต่ละชิ้นเป็นกลุ่มของตัวเองซ้อนในกลุ่มชิ้นงาน (Solid Group ใน SketchUp) · ผิวเรียบส่งเป็นหน้าเต็ม · SketchUp: Import › Options ติ๊ก Merge coplanar faces · ถ้าโมเดลติดเมาส์ให้คลิกวางที่จุดกำเนิด (0,0,0)");
+          " · ชิ้นงาน › กลุ่มตามชนิด › ท่อนละกลุ่ม (Solid Group ใน SketchUp) · SketchUp: Import › Options ติ๊ก Merge coplanar faces · "
+          "อยากได้ Tag ตามชนิดและหน้าตัด Push/Pull ได้ ใช้ ส่วนเสริม ChangCAD (.ccsu) · ถ้าโมเดลติดเมาส์ให้คลิกวางที่จุดกำเนิด (0,0,0)");
   else if (ok && fmtName == "dxf3d")
     toast("ส่งออกแล้ว: " + QFileInfo(path).fileName() +
-          " · SketchUp Pro: Import › Options ติ๊ก Preserve drawing origin และ Merge coplanar faces หน่วยมิลลิเมตร · สีดูได้ด้วย Color by tag");
+          " · ท่อนอยู่บนเลเยอร์ตามชนิด (AL-MULLION, GLASS ...) ในบล็อกของชิ้นงาน · SketchUp Pro: Import › Options ติ๊ก Preserve drawing origin "
+          "และ Merge coplanar faces หน่วยมิลลิเมตร · สีดูได้ด้วย Color by tag");
   else if (ok) toast("ส่งออกแล้ว: " + QFileInfo(path).fileName());
   else QMessageBox::warning(this, "ส่งออก", err);
 }

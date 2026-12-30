@@ -670,6 +670,7 @@ QVector<Feature> roofGutters(const Feature& roof, const Model& m);
 struct Parts {
   TopoDS_Shape a, b, c, env;
   QString err;
+  QVector<SolidTag> ta, tb, tc;  // what each solid of a, b, c is (empty: the part's own kind)
 };
 Parts make(const Feature& f, const Model& m);
 

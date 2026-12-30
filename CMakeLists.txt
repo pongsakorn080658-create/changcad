@@ -31,7 +31,7 @@ add_library(changcore OBJECT
   src/ToyKit.h src/ToyKitIn.h src/ToyKit.cpp src/ToyKitCar.cpp src/ToyKitMore.cpp src/ToyKitBody.cpp src/ToyKitPickup.cpp
     src/ToyKitBike.cpp src/MainWindowKit.cpp
   src/Alu.h src/Alu.cpp src/AluUi.cpp src/Fab.h src/Fab.cpp src/FabSheet.h src/FabSheet.cpp
-  src/MeshImport.h src/MeshImport.cpp
+  src/MeshImport.h src/MeshImport.cpp src/SketchUpExt.cpp
   resources/resources.qrc
 )
 add_executable(changcad WIN32 MACOSX_BUNDLE src/AppCad.cpp $<$<PLATFORM_ID:Windows>:resources/app.rc>)

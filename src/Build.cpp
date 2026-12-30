@@ -325,6 +325,44 @@ static TopoDS_Shape fuseAll(const QVector<TopoDS_Shape>& v) {
   return out.IsNull() ? out : Model::unified(out);
 }
 
+// solids made one after another, each with what it is (a kind key, see Kind:: in FileIO): pushed while `now` says
+// what is being made. tags(): the middle of each solid's box with its kind; a bracket list (now empty) tells its bolts,
+// nuts and anchors (a plain cylinder) from the steel brackets
+struct KindList {
+  QVector<TopoDS_Shape> v;
+  QVector<const char*> k;
+  const char* now = "";
+  void push_back(const TopoDS_Shape& s) {
+    v.push_back(s);
+    k.push_back(now);
+  }
+  QVector<SolidTag> tags() const {
+    QVector<SolidTag> out;
+    for (int i = 0; i < v.size(); ++i) {
+      if (v[i].IsNull()) continue;
+      for (TopExp_Explorer e(v[i], TopAbs_SOLID); e.More(); e.Next()) {
+        Bnd_Box b;
+        BRepBndLib::Add(e.Current(), b, Standard_False);
+        if (b.IsVoid()) continue;
+        double x0, y0, z0, x1, y1, z1;
+        b.Get(x0, y0, z0, x1, y1, z1);
+        QString kind = k[i];
+        if (kind.isEmpty()) {
+          int faces = 0;
+          bool round = false;
+          for (TopExp_Explorer fx(e.Current(), TopAbs_FACE); fx.More(); fx.Next()) {
+            ++faces;
+            if (BRepAdaptor_Surface(TopoDS::Face(fx.Current()), Standard_False).GetType() == GeomAbs_Cylinder) round = true;
+          }
+          kind = round && faces <= 3 ? "fastener" : "bracket";
+        }
+        out.push_back({gp_Pnt((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2), kind});
+      }
+    }
+    return out;
+  }
+};
+
 static TopoDS_Shape compound(const QVector<TopoDS_Shape>& v) {
   BRep_Builder b;
   TopoDS_Compound c;
@@ -4450,11 +4488,13 @@ static Parts curtain(const Feature& f, const Model& m) {
   const double side = f.p("side", 1) >= 0 ? 1 : -1;
   const double gOut = c.gy + gt;
   const double zLo = -c.me0, zHi = H + c.me1;  // the mullions' ends
-  QVector<TopoDS_Shape> frame, panes, brk;
+  KindList frame, panes, brk;  // every solid with what it is (exports: a group and layer per kind)
+  panes.now = "glass";
   // ---- corner posts on the corners' bisectors, front corner on the corner point behind the glass; a solid of each
   // one's outline trims the transoms ending on it. Bracket: a bent steel plate from each slab face along a side of the
   // post, clamped through it with one bolt across the bisector
   QVector<TopoDS_Shape> postCut(c.sides.size());
+  frame.now = "post";
   if (c.corner == 2)
     for (int i = 1; i < c.sides.size(); ++i) {
       const CwSide& S = c.sides[i];
@@ -4628,9 +4668,13 @@ static Parts curtain(const Feature& f, const Model& m) {
       if (run.Magnitude() < 1) return;
       const double yB = -(gOut + c.gk), yP = yB - c.ppT, yF = -c.capFront(), a = c.ppW / 2 + 2, ai = c.ppW / 2 + 0.5;
       TopoDS_Shape plate = rectPrism(pl, run, -c.ppW / 2, c.ppW / 2, yP, yB);
+      const char* was = frame.now;
+      frame.now = "pplate";
       if (!plate.IsNull()) frame.push_back(plate);
+      frame.now = "cap";
       TopoDS_Shape face = sectionFace({polyS({{-a, yB}, {-a, yF}, {a, yF}, {a, yB}, {ai, yB}, {ai, yF + 2}, {-ai, yF + 2}, {-ai, yB}})}, pl);
       if (!face.IsNull()) frame.push_back(BRepPrimAPI_MakePrism(face, run).Shape());
+      frame.now = was;
     };
     // ---- stick brackets: two steel angles on the slab / beam face either side of a mullion (or post), clamping it
     // with a through bolt (slotted for in / out), each angle fixed to the face with anchors
@@ -4709,6 +4753,7 @@ static Parts curtain(const Feature& f, const Model& m) {
     // ---- mullions
     for (int k = 0; k <= nb; ++k) {
       if (!S.mull[k]) continue;
+      frame.now = "mullion";
       const gp_Pnt at = A.Translated(gp_Vec(dd) * S.pos[k]);
       if (!unit) {
         Plane3 pl;
@@ -4772,6 +4817,7 @@ static Parts curtain(const Feature& f, const Model& m) {
           for (int sd : {-1, 1}) {
             if ((sd < 0 && k == 0) || (sd > 0 && k == nb && !(S.c1 && c.corner == 0))) continue;
             const double cc = sd * (ug / 2 + hw / 2);
+            frame.now = "unit";
             frame.push_back(boxAt(at, dd, nn, cc - 30, cc + 30, dM, dM + 10, std::min(zh - 150, zl - ug / 2 - 150), zh));
             frame.push_back(boxAt(at, dd, nn, cc - 30, cc + 30, dM, gs + 50, zh - 12, zh));
             frame.push_back(boxAt(at, dd, nn, cc - 30, cc + 30, gs + 38, gs + 50, zh - 45, zh));
@@ -4783,6 +4829,7 @@ static Parts curtain(const Feature& f, const Model& m) {
     // ---- horizontal members and glass, bay by bay (and unit by unit)
     for (int k = 0; k < nb; ++k) {
       const double s0 = S.pos[k], s1 = S.pos[k + 1];
+      frame.now = "transom";
       // clear span between the mullions (a corner post's face is the bay line itself)
       const double this_m0 = c.transomFrom(S, k), this_m1 = c.transomTo(S, k);
       if (this_m1 - this_m0 < 1) continue;
@@ -4991,6 +5038,7 @@ static Parts curtain(const Feature& f, const Model& m) {
       }
       // short uprights splitting a cell left / right: the transom's section standing between the cell's transoms (one
       // stretched over cells from its lowest cell's bottom transom to its highest one's top transom, in one piece)
+      frame.now = "mullion";
       if (!unit) {
         const QVector<CwCut> cs = c.cuts(i, k, -1);
         for (const CwLayout::SubRun& r : c.subRuns(i, k, cs)) {
@@ -5023,6 +5071,7 @@ static Parts curtain(const Feature& f, const Model& m) {
     }
   // windows in cells: outer frame and sash (butt jointed, front face on the line), glass in front held on the sash;
   // shown open about the hinge line at the glass's outer face
+  frame.now = "vent";
   if (!unit) {
     QMap<QString, QVector<SkShape>> plain;
     auto secPlain = [&](const QString& name) -> const QVector<SkShape>& {
@@ -5182,9 +5231,12 @@ static Parts curtain(const Feature& f, const Model& m) {
     Q_UNUSED(bad);  // the window panel says why a window does not fit
   }
   lap("glass+vents");
-  out.a = compound(frame);
-  out.b = compound(panes);
-  out.c = compound(brk);
+  out.a = compound(frame.v);
+  out.b = compound(panes.v);
+  out.c = compound(brk.v);
+  out.ta = frame.tags();
+  out.tb = panes.tags();
+  out.tc = brk.tags();
   lap("compound");
   if (out.a.IsNull()) out.err = "สร้างผนังกระจกไม่สำเร็จ";
   return out;
@@ -7177,6 +7229,7 @@ bool Model::applyBuild(Feature& f) {
         g.c = p.c;
         g.env = p.env;
         g.err = p.err;
+        g.ta = p.ta, g.tb = p.tb, g.tc = p.tc;
         genCache.insert(key, g);
       }
       f.err = g.err;
@@ -7187,11 +7240,19 @@ bool Model::applyBuild(Feature& f) {
         if (!g.env.IsNull()) envelope[f.body] = g.env;
         else envelope.remove(f.body);
       }
+      if (f.body) {
+        if (g.ta.isEmpty()) tags.remove(f.body);
+        else tags[f.body] = g.ta;
+      }
       if (f.body2 && !g.b.IsNull()) {
+        if (g.tb.isEmpty()) tags.remove(f.body2);
+        else tags[f.body2] = g.tb;
         shape[f.body2] = g.b;
         bodyOwner[f.body2] = f.id;
       }
       if (f.body3 && !g.c.IsNull()) {
+        if (g.tc.isEmpty()) tags.remove(f.body3);
+        else tags[f.body3] = g.tc;
         shape[f.body3] = g.c;
         bodyOwner[f.body3] = f.id;
       }

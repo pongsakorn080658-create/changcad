@@ -642,6 +642,7 @@ void Model::clear() {
   planOrigin = false;
   hiddenLayers.clear();
   envelope.clear();
+  tags.clear();
   nextId = 1;
   stopAt = -1;
   shape.clear();
@@ -770,6 +771,7 @@ void Model::rebuild() {
   usedSketch.clear();
   bodyOwner.clear();
   envelope.clear();
+  tags.clear();
   if (genCache.size() > 4000) genCache.clear();
   int n = stopAt < 0 ? feats.size() : std::min<int>(stopAt, feats.size());
   for (int i = 0; i < feats.size(); ++i) feats[i].err.clear();

@@ -122,6 +122,13 @@ struct Feature {
   QString err;                      // set by rebuild
 };
 
+// what one solid of a part is (a mullion, a transom, glass, a bracket, a bolt ...): the middle of its box in the part's
+// own frame and a kind key (see Kind:: in FileIO), so exports put each kind in its own group and layer
+struct SolidTag {
+  gp_Pnt c;
+  QString kind;
+};
+
 // a piece (one solid) taken out of a part made of many (a curtain wall's frame, brackets, glass) into a part of its own:
 // found again by its centre of mass and volume, left out from the step `at` on (the step that made the new part)
 struct PieceGone {
@@ -225,6 +232,7 @@ public:
   QSet<int> usedSketch;                       // sketches consumed by a later feature
   QMap<int, int> bodyOwner;                   // body id -> feature id that last changed it
   QMap<int, TopoDS_Shape> envelope;           // member body -> filled outline (for trimming others to it)
+  QMap<int, QVector<SolidTag>> tags;         // body id -> what each of its solids is (exports: groups / layers by kind)
 
   int newId() { return nextId++; }
   Feature* feat(int id);
@@ -309,7 +317,7 @@ public:
   QString lastError;
 
   // cache of parts made by steps that do not depend on earlier steps (key: the step's settings)
-  struct Gen { TopoDS_Shape a, b, c, env; QString err; };
+  struct Gen { TopoDS_Shape a, b, c, env; QString err; QVector<SolidTag> ta, tb, tc; };
   QHash<QByteArray, Gen> genCache;
   // the parts a step that changes parts left them as (key: the step and the parts it was given)
   struct StepOut {

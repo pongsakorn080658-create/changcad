@@ -20,6 +20,7 @@ struct Part {
   QString layer;  // the layer its solids go on
   QColor color;   // the layer's colour
   TopoDS_Shape shape;  // where it is in the model
+  int group = -1;      // parts with the same number go in one CAD group (named after the first one's name)
 };
 
 struct Stats {
@@ -28,7 +29,7 @@ struct Stats {
   int layers = 0;
 };
 
-// every solid of every part as its own 3DSOLID on its part's layer
+// every solid of every part as its own 3DSOLID on its part's layer; parts with a group number in a GROUP each (selected together, PICKSTYLE)
 bool writeDxf(const QString& path, const QVector<Part>& parts, QString* err, Stats* st = nullptr);
 
 }  // namespace Sat

@@ -9,6 +9,8 @@
 #include <QHash>
 #include <QSet>
 #include <QTextStream>
+#include <QPointF>
+#include <QRegularExpression>
 #include <QXmlStreamReader>
 
 #include <algorithm>
@@ -18,6 +20,8 @@
 
 #include <gp_GTrsf.hxx>
 #include <QSaveFile>
+
+#include <numeric>
 #include <QDateTime>
 #include <QTextStream>
 #include <gp_Ax1.hxx>
@@ -631,7 +635,7 @@ bool readObj(const QString& path, double scale, bool yUp, QVector<Mesh>& out, QS
 
 namespace MeshImport {
 
-int tidyForExport(Mesh& m, double tol) {
+int tidyForExport(Mesh& m, double tol, bool slivers) {
   const int n = int(m.pts.size());
   if (n == 0) return 0;
   QVector<int> up(n);
@@ -688,7 +692,7 @@ int tidyForExport(Mesh& m, double tol) {
     const gp_Pnt &a = pts[k[0]], &b = pts[k[1]], &c = pts[k[2]];
     const double longest = std::max({a.Distance(b), b.Distance(c), c.Distance(a)});
     const double area2 = gp_Vec(a, b).Crossed(gp_Vec(a, c)).Magnitude();
-    if (longest <= 0 || area2 / longest < tol) {  // a sliver: its tip lies within tol of its long side
+    if (longest <= 0 || (slivers && area2 / longest < tol)) {  // a sliver: its tip lies within tol of its long side
       ++dropped;
       continue;
     }
@@ -1076,7 +1080,10 @@ bool writeDae(const QString& path, const QVector<Mesh>& parts, QString* err) {
   // every part keeps its place: its points are already where they are in the model (no node matrix). The pieces of one
   // part (each a closed solid) are groups inside the part's group, so SketchUp sees each piece as a solid
   auto pieceNode = [&](int i) {
-    out << "<node id=\"n" << i << "\" name=\"" << xmlText(parts[i].name) << "\" type=\"NODE\"><instance_geometry url=\"#g" << i
+    // its kind's CAD layer as the COLLADA layer (programs that read layers make a tag / layer of it)
+    static const QRegularExpression plain("^[A-Za-z][A-Za-z0-9_-]*$");
+    const QString layer = plain.match(parts[i].cad).hasMatch() ? QString(" layer=\"%1\"").arg(parts[i].cad) : QString();
+    out << "<node id=\"n" << i << "\" name=\"" << xmlText(parts[i].name) << "\"" << layer << " type=\"NODE\"><instance_geometry url=\"#g" << i
         << "\"><bind_material><technique_common><instance_material symbol=\"surface\" target=\"#mat" << matOf.value(partKey(parts[i]))
         << "\"/></technique_common></bind_material></instance_geometry></node>\n";
   };
@@ -1085,8 +1092,18 @@ bool writeDae(const QString& path, const QVector<Mesh>& parts, QString* err) {
     while (parts[i].group >= 0 && j < parts.size() && parts[j].group == parts[i].group) ++j;
     if (j - i == 1) pieceNode(i);
     else {
-      out << "<node id=\"p" << i << "\" name=\"" << xmlText(parts[i].name.section(" · ", 0, 0)) << "\" type=\"NODE\">\n";
-      for (int k = i; k < j; ++k) pieceNode(k);
+      // the part, then a group per kind in it (mullions, transoms, brackets ...) when it has more than one kind
+      out << "<node id=\"p" << i << "\" name=\"" << xmlText(parts[i].part.isEmpty() ? parts[i].name : parts[i].part) << "\" type=\"NODE\">\n";
+      QStringList kinds;
+      for (int k = i; k < j; ++k)
+        if (!kinds.contains(parts[k].kind)) kinds << parts[k].kind;
+      for (int q = 0; q < kinds.size(); ++q) {
+        if (kinds.size() > 1)
+          out << "<node id=\"p" << i << "k" << q << "\" name=\"" << xmlText(kinds[q].isEmpty() ? QString("ชิ้น") : kinds[q]) << "\" type=\"NODE\">\n";
+        for (int k = i; k < j; ++k)
+          if (parts[k].kind == kinds[q]) pieceNode(k);
+        if (kinds.size() > 1) out << "</node>\n";
+      }
       out << "</node>\n";
     }
     i = j;
@@ -1143,7 +1160,9 @@ bool writeDxf3d(const QString& path, const QVector<Mesh>& parts, QString* err) {
   QHash<QString, int> layerColor;
   QVector<QString> layerOf;
   for (const Mesh& m : parts) {
-    const QString l = dxfName(m.mat.isEmpty() ? "CHANGCAD" : m.mat);
+    // the piece's kind (mullion, transom, glass ...) as its layer: a tag of its own in SketchUp
+    QString l = dxfName(m.cad);
+    if (m.cad.isEmpty() || l.count('_') == l.size()) l = dxfName(m.mat.isEmpty() ? "CHANGCAD" : m.mat);
     if (!layerColor.contains(l)) {
       layers << l;
       layerColor.insert(l, aciNear(partColor(m)));
@@ -1224,18 +1243,235 @@ bool writeDxf3d(const QString& path, const QVector<Mesh>& parts, QString* err) {
       outer << blocks[r.first];
       continue;
     }
-    const QString b = QString("G%1_%2").arg(r.first + 1, 3, 10, QChar('0')).arg(dxfName(parts[r.first].name.section(" · ", 0, 0))).left(31);
+    const QString b = QString("G%1_%2").arg(r.first + 1, 3, 10, QChar('0')).arg(dxfName(parts[r.first].part.isEmpty() ? parts[r.first].name : parts[r.first].part)).left(31);
     outer << b;
     g(0, "BLOCK"), g(8, "0"), g(2, b), g(70, "0"), gn(10, 0), gn(20, 0), gn(30, 0), g(3, b);
-    for (int k = r.first; k < r.second; ++k) g(0, "INSERT"), g(8, "0"), g(62, "0"), g(2, blocks[k]), gn(10, 0), gn(20, 0), gn(30, 0);
+    for (int k = r.first; k < r.second; ++k) g(0, "INSERT"), g(8, layerOf[k]), g(62, "256"), g(2, blocks[k]), gn(10, 0), gn(20, 0), gn(30, 0);
     g(0, "ENDBLK"), g(8, "0");
   }
   g(0, "ENDSEC");
   g(0, "SECTION"), g(2, "ENTITIES");
   for (int k = 0; k < runs.size(); ++k)
-    g(0, "INSERT"), g(8, layerOf[runs[k].first]), g(62, "256"), g(2, outer[k]), gn(10, 0), gn(20, 0), gn(30, 0);
+    g(0, "INSERT"), g(8, runs[k].second - runs[k].first == 1 ? layerOf[runs[k].first] : QString("0")), g(62, "256"), g(2, outer[k]), gn(10, 0), gn(20, 0),
+        gn(30, 0);
   g(0, "ENDSEC");
   g(0, "EOF");
+  out.flush();
+  if (out.status() == QTextStream::Ok && file.commit()) return true;
+  if (err) *err = file.errorString();
+  return false;
+}
+
+}  // namespace MeshImport
+
+// ---------------------------------------------------------------- SketchUp through the ChangCAD import extension
+namespace MeshImport {
+
+void faceLoops(const Mesh& m, QVector<QVector<QVector<int>>>& flat, QVector<QVector<int>>& tris, QVector<QVector<int>>& curved) {
+  flat.clear(), tris.clear(), curved.clear();
+  auto all = [&](const QVector<int>& T) {
+    QVector<int> v;
+    v.reserve(3 * T.size());
+    for (int t : T) v << m.tris[t][0] << m.tris[t][1] << m.tris[t][2];
+    return v;
+  };
+  if (m.face.size() != m.tris.size()) {
+    QVector<int> T(m.tris.size());
+    std::iota(T.begin(), T.end(), 0);
+    if (!T.isEmpty()) curved << all(T);
+    return;
+  }
+  QMap<int, QVector<int>> byFace;
+  for (int i = 0; i < m.tris.size(); ++i) byFace[m.face[i]] << i;
+  auto ekey = [](int a, int b) { return (quint64(quint32(std::min(a, b))) << 32) | quint32(std::max(a, b)); };
+  for (auto it = byFace.cbegin(); it != byFace.cend(); ++it) {
+    const QVector<int>& T = it.value();
+    const int fid = it.key();
+    if (!(fid >= 0 && fid < m.flat.size() && m.flat[fid])) {
+      curved << all(T);
+      continue;
+    }
+    // the sides used by one triangle of the face: its edge, in the triangles' own direction
+    QHash<quint64, int> uses;
+    gp_XYZ N(0, 0, 0);
+    for (int t : T) {
+      const auto& tr = m.tris[t];
+      for (int k = 0; k < 3; ++k) ++uses[ekey(tr[k], tr[(k + 1) % 3])];
+      N += gp_Vec(m.pts[tr[0]], m.pts[tr[1]]).Crossed(gp_Vec(m.pts[tr[0]], m.pts[tr[2]])).XYZ();
+    }
+    QHash<int, QVector<int>> next;
+    int sides = 0;
+    for (int t : T) {
+      const auto& tr = m.tris[t];
+      for (int k = 0; k < 3; ++k)
+        if (uses.value(ekey(tr[k], tr[(k + 1) % 3])) == 1) next[tr[k]] << tr[(k + 1) % 3], ++sides;
+    }
+    QVector<QVector<int>> loops;
+    bool ok = N.Modulus() > 1e-12 && sides >= 3;
+    while (ok && !next.isEmpty()) {
+      const int start = next.cbegin().key();
+      QVector<int> loop;
+      int v = start;
+      do {
+        loop << v;
+        auto nx = next.find(v);
+        if (nx == next.end() || nx->isEmpty()) {
+          ok = false;
+          break;
+        }
+        const int w = nx->takeLast();
+        if (nx->isEmpty()) next.erase(nx);
+        v = w;
+      } while (v != start && loop.size() <= sides);
+      if (!ok || v != start || loop.size() < 3) {
+        ok = false;
+        break;
+      }
+      loops << loop;
+    }
+    if (!ok || loops.isEmpty()) {
+      curved << all(T);  // as triangles (smoothed: no lines across it)
+      continue;
+    }
+    // outer loops turn about the face's normal, holes the other way; each hole goes with the outer loop round it
+    N.Normalize();
+    auto area = [&](const QVector<int>& l) {
+      gp_XYZ a(0, 0, 0);
+      for (int i = 0; i < l.size(); ++i) a += m.pts[l[i]].XYZ().Crossed(m.pts[l[(i + 1) % l.size()]].XYZ());
+      return a.Dot(N) / 2;
+    };
+    // a plane to test "inside" in: drop the normal's biggest axis
+    const int ax = std::abs(N.X()) > std::abs(N.Y()) ? (std::abs(N.X()) > std::abs(N.Z()) ? 0 : 2) : (std::abs(N.Y()) > std::abs(N.Z()) ? 1 : 2);
+    auto uv = [&](int v) {
+      const gp_Pnt& p = m.pts[v];
+      return ax == 0 ? QPointF(p.Y(), p.Z()) : ax == 1 ? QPointF(p.Z(), p.X()) : QPointF(p.X(), p.Y());
+    };
+    auto inside = [&](const QVector<int>& poly, const QPointF& q) {
+      bool in = false;
+      for (int i = 0, j = int(poly.size()) - 1; i < poly.size(); j = i++) {
+        const QPointF a = uv(poly[i]), b = uv(poly[j]);
+        if ((a.y() > q.y()) != (b.y() > q.y()) && q.x() < (b.x() - a.x()) * (q.y() - a.y()) / (b.y() - a.y()) + a.x()) in = !in;
+      }
+      return in;
+    };
+    QVector<QVector<int>> outers, holes;
+    for (const QVector<int>& l : loops) (area(l) > 0 ? outers : holes) << l;
+    if (outers.isEmpty()) {
+      curved << all(T);
+      continue;
+    }
+    QVector<QVector<QVector<int>>> faces;
+    for (const QVector<int>& o : outers) faces << QVector<QVector<int>>{o};
+    bool placed = true;
+    for (const QVector<int>& h : holes) {
+      int at = -1;
+      if (faces.size() == 1) at = 0;
+      else {
+        // the hole's middle side point, a little way into the face
+        const QPointF q = (uv(h[0]) + uv(h[1])) / 2;
+        for (int k = 0; k < faces.size() && at < 0; ++k)
+          if (inside(faces[k][0], q)) at = k;
+      }
+      if (at < 0) placed = false;
+      else faces[at] << h;
+    }
+    if (!placed) {
+      curved << all(T);
+      continue;
+    }
+    for (const auto& f : faces) {
+      flat << f;
+      tris << (f.size() > 1 ? all(T) : QVector<int>());
+    }
+  }
+}
+
+namespace {
+QString jsonText(const QString& s) {
+  QString o;
+  o.reserve(s.size() + 2);
+  o += '"';
+  for (QChar ch : s) {
+    if (ch == '"' || ch == '\\') o += '\\', o += ch;
+    else if (ch.unicode() < 32) o += QString("\\u%1").arg(ch.unicode(), 4, 16, QChar('0'));
+    else o += ch;
+  }
+  o += '"';
+  return o;
+}
+QString mm3(double v) {
+  if (std::abs(v) < 5e-4) return "0";
+  QString s = QString::number(v, 'f', 3);
+  while (s.endsWith('0')) s.chop(1);
+  if (s.endsWith('.')) s.chop(1);
+  return s;
+}
+}  // namespace
+
+bool writeCcsu(const QString& path, const QVector<Mesh>& parts, QString* err) {
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly)) {
+    if (err) *err = file.errorString();
+    return false;
+  }
+  QTextStream out(&file);
+  out.setEncoding(QStringConverter::Utf8);
+  // materials (one per material key) and tags (one per kind), each coloured as its first piece
+  QStringList keys, tags;
+  QHash<QString, int> matOf;
+  QVector<QColor> matColor, tagColor;
+  QStringList matNames;
+  for (const Mesh& m : parts) {
+    const QString k = partKey(m);
+    if (!matOf.contains(k)) {
+      matOf.insert(k, int(keys.size()));
+      keys << k;
+      matNames << (m.matName.isEmpty() ? k : m.matName);
+      matColor << partColor(m);
+    }
+    if (!m.kind.isEmpty() && !tags.contains(m.kind)) tags << m.kind, tagColor << partColor(m);
+  }
+  auto rgba = [](const QColor& c) { return QString("[%1,%2,%3,%4]").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha()); };
+  out << "{\"format\":\"changcad-sketchup\",\"version\":1,\"unit\":\"mm\",\n\"materials\":[";
+  for (int i = 0; i < keys.size(); ++i) out << (i ? ",\n" : "\n") << "{\"name\":" << jsonText(matNames[i]) << ",\"rgba\":" << rgba(matColor[i]) << "}";
+  out << "],\n\"tags\":[";
+  for (int i = 0; i < tags.size(); ++i) out << (i ? ",\n" : "\n") << "{\"name\":" << jsonText(tags[i]) << ",\"rgba\":" << rgba(tagColor[i]) << "}";
+  out << "],\n\"parts\":[";
+  for (int i = 0; i < parts.size();) {
+    int j = i + 1;
+    while (parts[i].group >= 0 && j < parts.size() && parts[j].group == parts[i].group) ++j;
+    out << (i ? ",\n" : "\n") << "{\"name\":" << jsonText(parts[i].part.isEmpty() ? parts[i].name : parts[i].part) << ",\"pieces\":[";
+    for (int k = i; k < j; ++k) {
+      const Mesh& m = parts[k];
+      QVector<QVector<QVector<int>>> flat;
+      QVector<QVector<int>> tri, curved;
+      faceLoops(m, flat, tri, curved);
+      out << (k > i ? ",\n" : "\n") << "{\"name\":" << jsonText(m.name) << ",\"tag\":" << jsonText(m.kind) << ",\"mat\":" << matOf.value(partKey(m))
+          << ",\"v\":[";
+      for (int v = 0; v < m.pts.size(); ++v) out << (v ? "," : "") << mm3(m.pts[v].X()) << ',' << mm3(m.pts[v].Y()) << ',' << mm3(m.pts[v].Z());
+      out << "],\"f\":[";
+      auto list = [&](const QVector<int>& l) {
+        out << '[';
+        for (int q = 0; q < l.size(); ++q) out << (q ? "," : "") << l[q];
+        out << ']';
+      };
+      for (int f = 0; f < flat.size(); ++f) {
+        out << (f ? "," : "") << '[';
+        for (int l = 0; l < flat[f].size(); ++l) out << (l ? "," : ""), list(flat[f][l]);
+        out << ']';
+      }
+      out << "],\"ft\":{";
+      bool first = true;
+      for (int f = 0; f < flat.size(); ++f)
+        if (!tri[f].isEmpty()) out << (std::exchange(first, false) ? "" : ",") << '"' << f << "\":", list(tri[f]);
+      out << "},\"c\":[";
+      for (int c = 0; c < curved.size(); ++c) out << (c ? "," : ""), list(curved[c]);
+      out << "]}";
+    }
+    out << "]}";
+    i = j;
+  }
+  out << "]}\n";
   out.flush();
   if (out.status() == QTextStream::Ok && file.commit()) return true;
   if (err) *err = file.errorString();

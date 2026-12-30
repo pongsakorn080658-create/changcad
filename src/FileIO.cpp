@@ -69,6 +69,124 @@ static std::string nativePath(const QString& p) { return p.toUtf8().toStdString(
 
 static Quantity_Color qcol(const QColor& c) { return Quantity_Color(c.redF(), c.greenF(), c.blueF(), Quantity_TOC_sRGB); }
 
+// ---------------------------------------------------------------- what each exported solid is
+// kinds: the key the builders tag solids with, the name people see (SketchUp tag) and the CAD layer
+namespace {
+struct KindName {
+  const char* key;
+  const char* label;
+  const char* cad;
+};
+const KindName kKinds[] = {
+    {"mullion", "มัลเลียน", "AL-MULLION"},          {"transom", "ทรานซัม", "AL-TRANSOM"},
+    {"post", "เสามุม", "AL-CORNER-POST"},           {"pplate", "เพรสเชอร์เพลท", "AL-PRESSURE-PLATE"},
+    {"cap", "ฝาครอบ", "AL-COVER-CAP"},              {"vent", "บานเปิด-ประตู", "AL-WINDOW-DOOR"},
+    {"unit", "ขอแขวนยูนิต", "AL-UNIT-HOOK"},          {"glass", "กระจก", "GLASS"},
+    {"bracket", "เหล็กฉากยึด", "STEEL-BRACKET"},      {"fastener", "น็อต-พุก", "BOLT-ANCHOR"},
+    {"column", "เสา", "COLUMN"},                    {"tiecol", "เสาเอ็น", "TIE-COLUMN"},
+    {"beam", "คาน", "BEAM"},                        {"steel", "เหล็กรูปพรรณ", "STEEL-MEMBER"},
+    {"alu", "อลูมิเนียม", "AL-PROFILE"},              {"reinf", "เหล็กเสริม", "STEEL-REINF"},
+    {"plate", "เพลทเหล็ก", "STEEL-PLATE"},            {"slab", "พื้น", "SLAB"},
+    {"wall", "ผนัง", "WALL"},                        {"panel", "แผ่นผนัง", "PANEL"},
+    {"stair", "บันได", "STAIR"},                      {"roof", "หลังคา", "ROOF"},
+    {"gutter", "รางน้ำ", "GUTTER"},                   {"opening", "ประตูหน้าต่าง", "WINDOW-DOOR"},
+    {"other", "อื่นๆ", "OTHER"},
+};
+struct Kind {
+  QString label, cad;
+};
+Kind kindByKey(const QString& key) {
+  for (const KindName& k : kKinds)
+    if (key == k.key) return {QString::fromUtf8(k.label), k.cad};
+  return {QString::fromUtf8("อื่นๆ"), "OTHER"};
+}
+QString asciiLayer(const QString& s) {
+  QString o;
+  for (QChar ch : s) o += (ch.isLetterOrNumber() && ch.unicode() < 128) || ch == '-' || ch == '_' ? ch.toUpper() : QChar('-');
+  while (o.contains("--")) o.replace("--", "-");
+  return o;
+}
+// the kind of each solid of a part: the builder's tag nearest the solid's middle (a curtain wall's mullions, transoms,
+// glass, brackets, bolts ...), else what the step that made the part is, else the part's own layer
+class Kinds {
+ public:
+  Kinds(const Model& m, bool assembled) : m(m), assembled(assembled) {}
+  Kind of(const Body& b, const TopoDS_Shape& solid) const {
+    // a piece taken out of a wall: its own kind, or the one it had in the wall
+    const Feature* own = owner(b.id);
+    int tagBody = b.id;
+    if (own && own->type == FT::Import) {
+      if (own->S.contains("kind")) return kindByKey(own->s("kind"));
+      if (own->S.contains("from")) tagBody = own->s("from").toInt();
+    }
+    if (m.tags.contains(tagBody) && !solid.IsNull()) {
+      Bnd_Box bx;
+      BRepBndLib::Add(solid, bx, Standard_False);
+      if (!bx.IsVoid()) {
+        double x0, y0, z0, x1, y1, z1;
+        bx.Get(x0, y0, z0, x1, y1, z1);
+        gp_Pnt c((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+        if (assembled && tagBody == b.id) c.Transform(m.placed(b.id, 0).Inverted());
+        double best = 1e300;
+        QString key;
+        for (const SolidTag& t : m.tags[tagBody]) {
+          const double d = t.c.SquareDistance(c);
+          if (d < best) best = d, key = t.kind;
+        }
+        if (!key.isEmpty()) return kindByKey(key);
+      }
+    }
+    return ofPart(b, own);
+  }
+
+ private:
+  const Model& m;
+  bool assembled;
+  const Feature* owner(int body) const {
+    for (const Feature& f : m.feats)
+      if (!f.off && (f.body == body || f.body2 == body || f.body3 == body) && f.type != FT::Move && f.type != FT::Cut) return &f;
+    return nullptr;
+  }
+  Kind ofPart(const Body& b, const Feature* f) const {
+    const QString mat = b.mat.toLower();
+    if (mat.contains("glass")) return kindByKey("glass");
+    if (b.layer.contains(QString::fromUtf8("น็อต"))) return kindByKey("fastener");
+    if (f) {
+      const bool first = f->body == b.id;
+      switch (f->type) {
+        case FT::Member: {
+          const QString k = f->s("kind");
+          if (k == "column" || k == "tiecol" || k == "beam" || k == "reinf" || k == "steel" || k == "alu") return kindByKey(k);
+          return kindByKey(mat.contains("alu") ? "alu" : "steel");
+        }
+        case FT::Plate: return kindByKey(first ? "plate" : "fastener");
+        case FT::Slab:
+        case FT::Drop: return kindByKey("slab");
+        case FT::Wall:
+        case FT::Brick: return kindByKey("wall");
+        case FT::Panel:
+        case FT::Clad: return kindByKey("panel");
+        case FT::Stair: return kindByKey("stair");
+        case FT::Roof: return kindByKey("roof");
+        case FT::Gutter: return kindByKey("gutter");
+        case FT::Opening: return kindByKey(first ? "opening" : "glass");
+        case FT::Curtain: return kindByKey(first ? "mullion" : f->body2 == b.id ? "glass" : "bracket");
+        case FT::Part:
+          if (f->s("kind") == "angle" && first) {
+            // each size its own layer, as in ChangCAD
+            const QString sz = f->s("asz", QString("L%1x%2x%3").arg(f->p("a", 100)).arg(f->p("b", 100)).arg(f->p("t", 8)));
+            return {b.layer.isEmpty() ? QString::fromUtf8("เหล็กฉากยึด ") + sz : b.layer, "STEEL-BRACKET-" + asciiLayer(sz)};
+          }
+          break;
+        default: break;
+      }
+    }
+    if (!b.layer.isEmpty()) return {b.layer, b.layer};  // its own layer name (CAD writers spell it as they can)
+    return kindByKey("other");
+  }
+};
+}  // namespace
+
 bool exportModel(const Model& m, const QString& path, const QString& fmt, const QVector<int>& ids, QString* err, bool assembled) {
   QVector<QPair<const Body*, TopoDS_Shape>> items;
   for (const Body& b : m.bodies) {
@@ -85,21 +203,37 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
   try {
     // CAD: every solid as a real 3DSOLID (exact faces and edges), on the part's layer, ready to edit further
     if (fmt == "dxfsolid") {
+      // each solid on its kind's layer (mullions, transoms, glass, brackets, bolts ...), each part's solids one group
+      const Kinds kinds(m, assembled);
       QVector<Sat::Part> sp;
+      int group = 0;
       for (const auto& item : items) {
         Sat::Part p;
         p.name = item.first->name;
-        p.layer = item.first->layer.isEmpty() ? item.first->name : item.first->layer;
+        p.group = group++;
         if (const Mat* mat = MatLib::get().find(item.first->mat)) p.color = mat->color;
-        p.shape = item.second;
-        sp.push_back(p);
+        BRep_Builder rb;
+        TopoDS_Compound rest;
+        rb.MakeCompound(rest);
+        bool loose = false;
+        for (TopExp_Explorer ex(item.second, TopAbs_FACE, TopAbs_SOLID); ex.More(); ex.Next()) rb.Add(rest, ex.Current()), loose = true;
+        for (TopExp_Explorer ex(item.second, TopAbs_SOLID); ex.More(); ex.Next()) {
+          p.shape = ex.Current();
+          p.layer = kinds.of(*item.first, p.shape).cad;
+          sp.push_back(p);
+        }
+        if (loose) {
+          p.shape = rest;
+          p.layer = kinds.of(*item.first, TopoDS_Shape()).cad;
+          sp.push_back(p);
+        }
       }
       Sat::Stats st;
       const bool ok = Sat::writeDxf(path, sp, err, &st);
       lastSolids = st.solids, lastMeshed = st.meshed;
       return ok;
     }
-    if (fmt == "dae" || fmt == "ifc" || fmt == "dxf3d") {
+    if (fmt == "dae" || fmt == "ifc" || fmt == "dxf3d" || fmt == "ccsu") {
       QHash<int,QString> type;
       if(fmt=="ifc") for(const Feature& f:m.feats) {
         if(f.off) continue;
@@ -111,6 +245,7 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
       }
       QStringList classes;
       QVector<MeshImport::Mesh> parts;
+      const Kinds kinds(m, assembled);
       int itemNo = 0;
       for (const auto& item : items) {
         const int group = itemNo++;
@@ -152,10 +287,17 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
           if (loose || subs.isEmpty()) subs << (subs.isEmpty() ? own : TopoDS_Shape(rest));
         }
         int made = 0;
+        QHash<QString, int> kindNo;  // pieces of each kind so far in this part: mullion 1, mullion 2 ...
         for (int si = 0; si < subs.size(); ++si) {
         MeshImport::Mesh piece = part;
         piece.group = group;
-        if (subs.size() > 1) piece.name = part.name + QString(" · %1").arg(si + 1);
+        piece.part = part.name;
+        {
+          const bool solid = subs[si].ShapeType() == TopAbs_SOLID;
+          const Kind k = kinds.of(*item.first, solid ? subs[si] : TopoDS_Shape());
+          piece.kind = k.label, piece.cad = k.cad;
+          if (subs.size() > 1) piece.name = k.label + QString(" %1").arg(++kindNo[k.label]);
+        }
         {
         MeshImport::Mesh& part = piece;
         for (TopExp_Explorer faces(subs[si], TopAbs_FACE); faces.More(); faces.Next()) {
@@ -178,8 +320,8 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
           }
         }
         MeshImport::weld(part);
-        MeshImport::tidyForExport(part);
-        MeshImport::splitHoledFaces(part);  // panels with windows: straight cuts, not lines corner to corner
+        MeshImport::tidyForExport(part, 0.05, fmt != "ccsu");
+        if (fmt != "ccsu") MeshImport::splitHoledFaces(part);  // panels with windows: straight cuts, not lines corner to corner
         }
         if (piece.tris.isEmpty()) continue;
         ++made;
@@ -193,6 +335,7 @@ bool exportModel(const Model& m, const QString& path, const QString& fmt, const 
       }
       if(fmt=="ifc") return Workshop::ifc(path,parts,classes,err);
       if (fmt == "dxf3d") return MeshImport::writeDxf3d(path, parts, err);
+      if (fmt == "ccsu") return MeshImport::writeCcsu(path, parts, err);
       return MeshImport::writeDae(path, parts, err);
     }
     if (fmt == "brep" || fmt == "stl") {

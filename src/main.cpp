@@ -4,7 +4,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFontDatabase>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QScreen>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -3911,6 +3913,72 @@ static int selftest(const QString& outDir) {
                       "pieces is %6 groups in a group %7")
                   .arg(solidsIn).arg(closed).arg(open).arg(faces).arg(wantFaces).arg(groupsInGroup).arg(e));
       }
+      // SketchUp through the ChangCAD extension, CAD layers and groups by kind: a stick curtain wall's mullions,
+      // transoms and glass each a kind (a tag / layer of their own), every piece closed, a hollow profile's end one face
+      // with its hole (Push/Pull works on it), the solids of each part one CAD group
+      {
+        Model kx;
+        Feature w;
+        w.type = FT::Curtain;
+        w.id = kx.newId();
+        w.pts = {{0, 0}, {3000, 0}};
+        w.h = 3500;
+        w.P["sp"] = 1500;
+        w.body = kx.addBody("ผนังกระจก", "alu_white");
+        w.body2 = kx.addBody("กระจก", "glass_clear");
+        w.body3 = kx.addBody("เหล็กฉาก", "steel");
+        kx.feats.push_back(w);
+        kx.rebuild();
+        const QString su = outDir + "/kinds.ccsu", kd = outDir + "/kinds.dxf", rbz = outDir + "/ChangCAD-SketchUp.rbz";
+        const bool ok2 = FileIO::exportModel(kx, su, "ccsu", {}, &e) && FileIO::exportModel(kx, kd, "dxfsolid", {}, &e) &&
+                         MeshImport::writeSketchUpExtension(rbz, &e);
+        QStringList tagNames;
+        int pieces = 0, closedP = 0, holed = 0;
+        QFile jf(su);
+        if (ok2 && jf.open(QIODevice::ReadOnly)) {
+          const QJsonObject d = QJsonDocument::fromJson(jf.readAll()).object();
+          for (const QJsonValue& t : d["tags"].toArray()) tagNames << t.toObject()["name"].toString();
+          for (const QJsonValue& p : d["parts"].toArray())
+            for (const QJsonValue& pv : p.toObject()["pieces"].toArray()) {
+              const QJsonObject pc = pv.toObject();
+              ++pieces;
+              // closed: every side of every face used once each way
+              QHash<quint64, int> use;
+              auto loop = [&](const QVector<int>& l) {
+                for (int i = 0; i < l.size(); ++i) use[(quint64(quint32(l[i])) << 32) | quint32(l[(i + 1) % l.size()])]++;
+              };
+              for (const QJsonValue& f : pc["f"].toArray()) {
+                const QJsonArray loops = f.toArray();
+                if (loops.size() > 1) ++holed;
+                for (const QJsonValue& l : loops) {
+                  QVector<int> v;
+                  for (const QJsonValue& k : l.toArray()) v << k.toInt();
+                  loop(v);
+                }
+              }
+              for (const QJsonValue& c : pc["c"].toArray()) {
+                const QJsonArray t = c.toArray();
+                for (int i = 0; i + 2 < t.size(); i += 3) loop({t[i].toInt(), t[i + 1].toInt(), t[i + 2].toInt()});
+              }
+              bool shut = !use.isEmpty();
+              for (auto it = use.cbegin(); it != use.cend(); ++it) shut = shut && it.value() == 1 && use.value((it.key() << 32) | (it.key() >> 32)) == 1;
+              closedP += shut;
+            }
+        }
+        QByteArray dx, zb;
+        QFile kf(kd), rf(rbz);
+        if (kf.open(QIODevice::ReadOnly)) dx = kf.readAll();
+        if (rf.open(QIODevice::ReadOnly)) zb = rf.readAll();
+        const int groups = int(dx.count("\nGROUP\n"));
+        const bool layers = dx.contains("\nAL-MULLION\n") && dx.contains("\nAL-TRANSOM\n") && dx.contains("\nGLASS\n");
+        const bool ext = zb.startsWith("PK\x03\x04") && zb.contains("changcad_import/main.rb") && zb.contains("register_importer");
+        check(ok2 && tagNames.contains("มัลเลียน") && tagNames.contains("ทรานซัม") && tagNames.contains("กระจก") && pieces > 10 && closedP == pieces &&
+                  holed >= 2 && layers && groups >= 2 && ext,
+              QString("SketchUp / CAD by kind: tags %1 · %2 pieces, %3 closed · %4 faces with holes (profile ends) · CAD layers by kind %5, "
+                      "%6 groups · extension %7 %8")
+                  .arg(tagNames.join(", ")).arg(pieces).arg(closedP).arg(holed).arg(layers ? "yes" : "no").arg(groups)
+                  .arg(ext ? "ok" : "missing").arg(e));
+      }
       TopoDS_Shape sq = FileIO::meshShape(loose, &e);
       solids = 0;
       for (TopExp_Explorer ex(sq, TopAbs_SOLID); ex.More(); ex.Next()) ++solids;
@@ -4083,7 +4151,8 @@ int changMain(int argc, char** argv) {
     if (ext == "dxf") ext = args.contains("--faces") ? "dxf3d" : "dxfsolid";  // AutoCAD solids, or SketchUp faces
     if (ext == "igs") ext = "iges";
     if (ext == "stp") ext = "step";
-    const bool ok = FileIO::exportModel(m, to, ext, {}, &e, args.contains("--assembled"));
+    bool ok = FileIO::exportModel(m, to, ext, {}, &e, args.contains("--assembled"));
+    if (ok && ext == "ccsu") ok = MeshImport::writeSketchUpExtension(QFileInfo(to).absolutePath() + "/ChangCAD-SketchUp.rbz", &e);
     out << (ok ? "exported " : "FAILED ") << to << " " << e << "\n";
     return ok ? 0 : 1;
   }

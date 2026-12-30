@@ -535,6 +535,22 @@ bool writeDxf(const QString& path, const QVector<Part>& parts, QString* err, Sta
     layerOf[i] = layerIdx.value(n.toUpper());
   }
 
+  // groups: the solids of one part selected together in CAD (Ctrl+Shift+A or PICKSTYLE turns it off), named after it
+  struct Group {
+    QByteArray handle, name, desc;
+    QVector<QByteArray> members;
+  };
+  QVector<Group> groups;
+  QHash<int, int> groupOf;
+  for (const Part& p : parts)
+    if (p.group >= 0 && !groupOf.contains(p.group)) {
+      groupOf.insert(p.group, int(groups.size()));
+      Group gr;
+      gr.name = "CC" + QByteArray::number(groups.size() + 1).rightJustified(3, '0');
+      gr.desc = layerName(p.name);
+      groups << gr;
+    }
+
   QByteArray o;
   o.reserve(1 << 20);
   auto g = [&](int code, const QByteArray& v) {
@@ -552,13 +568,25 @@ bool writeDxf(const QString& path, const QVector<Part>& parts, QString* err, Sta
     QByteArray& save = o;
     QByteArray ents;
     std::swap(save, ents);
-    // layer records come first in the handle range
+    // layer records come first in the handle range, then the groups
     QVector<QByteArray> layerHandle;
     for (int i = 0; i < layers.size(); ++i) layerHandle << handle();
+    for (Group& gr : groups) gr.handle = handle();
+    // an entity's own handle, and the group it is in (its reactor back to the group)
+    auto head = [&](const char* type, int part) {
+      const QByteArray h = handle();
+      g(0, type), g(5, h);
+      const int gi = groupOf.value(parts[part].group, -1);
+      if (gi >= 0) {
+        g(102, "{ACAD_REACTORS"), g(330, groups[gi].handle), g(102, "}");
+        groups[gi].members << h;
+      }
+      g(330, "17");
+    };
     for (Piece& p : pieces) {
       const QByteArray& layer = layers[layerOf[p.part]];
       if (!p.sat.isEmpty()) {
-        g(0, "3DSOLID"), g(5, handle()), g(330, "17"), g(100, "AcDbEntity"), g(8, layer), g(100, "AcDbModelerGeometry"), g(70, "1");
+        head("3DSOLID", p.part), g(100, "AcDbEntity"), g(8, layer), g(100, "AcDbModelerGeometry"), g(70, "1");
         satGroups(o, p.sat);
         ++solids;
         continue;
@@ -580,7 +608,7 @@ bool writeDxf(const QString& path, const QVector<Part>& parts, QString* err, Sta
           tri->Triangle(k).Get(a, b, c);
           if (f.Orientation() == TopAbs_REVERSED) std::swap(b, c);
           const gp_Pnt q[3] = {tri->Node(a).Transformed(tr), tri->Node(b).Transformed(tr), tri->Node(c).Transformed(tr)};
-          g(0, "3DFACE"), g(5, handle()), g(330, "17"), g(100, "AcDbEntity"), g(8, layer), g(100, "AcDbFace");
+          head("3DFACE", p.part), g(100, "AcDbEntity"), g(8, layer), g(100, "AcDbFace");
           for (int v = 0; v < 4; ++v) {
             const gp_Pnt& pt = q[std::min(v, 2)];
             gn(10 + v, pt.X()), gn(20 + v, pt.Y()), gn(30 + v, pt.Z());
@@ -683,6 +711,8 @@ bool writeDxf(const QString& path, const QVector<Part>& parts, QString* err, Sta
     g(0, "DICTIONARY"), g(5, "A"), g(330, "0"), g(100, "AcDbDictionary"), g(281, "1");
     g(3, "ACAD_GROUP"), g(350, "C"), g(3, "ACAD_LAYOUT"), g(350, "D"), g(3, "ACAD_MLINESTYLE"), g(350, "10"), g(3, "ACAD_PLOTSTYLENAME"), g(350, "12");
     g(0, "DICTIONARY"), g(5, "C"), g(330, "A"), g(100, "AcDbDictionary"), g(281, "1");
+    for (const Group& gr : groups)
+      if (!gr.members.isEmpty()) g(3, gr.name), g(350, gr.handle);
     g(0, "DICTIONARY"), g(5, "D"), g(330, "A"), g(100, "AcDbDictionary"), g(281, "1"), g(3, "Layout1"), g(350, "1E"), g(3, "Model"), g(350, "1A");
     g(0, "DICTIONARY"), g(5, "10"), g(330, "A"), g(100, "AcDbDictionary"), g(281, "1"), g(3, "Standard"), g(350, "22");
     g(0, "ACDBDICTIONARYWDFLT"), g(5, "12"), g(330, "A"), g(100, "AcDbDictionary"), g(281, "1"), g(3, "Normal"), g(350, "13"),
@@ -697,6 +727,12 @@ bool writeDxf(const QString& path, const QVector<Part>& parts, QString* err, Sta
       g(100, "AcDbLayout"), g(1, name), g(70, "1"), g(71, tab), gn(10, 0), gn(20, 0), gn(11, 420), gn(21, 297), gn(12, 0), gn(22, 0), gn(32, 0),
           g(14, "1e+20"), g(24, "1e+20"), g(34, "1e+20"), g(15, "-1e+20"), g(25, "-1e+20"), g(35, "-1e+20"), gn(146, 0), gn(13, 0), gn(23, 0), gn(33, 0),
           gn(16, 1), gn(26, 0), gn(36, 0), gn(17, 0), gn(27, 1), gn(37, 0), g(76, "1"), g(330, blk);
+    }
+    for (const Group& gr : groups) {
+      if (gr.members.isEmpty()) continue;
+      g(0, "GROUP"), g(5, gr.handle), g(102, "{ACAD_REACTORS"), g(330, "C"), g(102, "}"), g(330, "C"), g(100, "AcDbGroup"), g(300, gr.desc),
+          g(70, "0"), g(71, "1");
+      for (const QByteArray& h : gr.members) g(340, h);
     }
     g(0, "MLINESTYLE"), g(5, "22"), g(102, "{ACAD_REACTORS"), g(330, "10"), g(102, "}"), g(330, "10"), g(100, "AcDbMlineStyle"), g(2, "Standard"),
         g(70, "0"), g(3, ""), g(62, "256"), gn(51, 90), gn(52, 90), g(71, "2"), gn(49, 0.5), g(62, "256"), g(6, "BYLAYER"), gn(49, -0.5), g(62, "256"),
